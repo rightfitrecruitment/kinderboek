@@ -57,7 +57,8 @@ src/kinderboek/
     diffing.py                 versies als tekst + verschillen
     errors.py                  KinderboekError, NotFoundError, ValidationError (NL-boodschappen)
   lab/                         HET PRODUCTION LAB - alleen schermen, roept core aan
-    app.py                     navigatie, zijbalk, actief project
+    app.py                     menu, zijbalk, actief project
+    nav.py                     wisselen van scherm; actief project in de URL
     ui.py                      gedeelde bouwstenen voor de schermen
     views/*.py                 een bestand per scherm, elk met render()
 tests/                         pytest; elke test krijgt een eigen lege datamap
@@ -91,6 +92,9 @@ data/                          database + bestanden (niet in git)
 - Invoerfouten melden met `ValidationError` (Nederlandse tekst die de UI direct toont).
 - Nieuwe core-functionaliteit krijgt tests. Schermen krijgen minimaal een rooktest in `tests/test_ui.py`.
 - Streamlit 1.68: gebruik `width="stretch"` (niet `use_container_width`); schermen zijn functies (`st.Page(render)`).
+- Keuzelijsten die hun keuze moeten onthouden: gebruik `ui.select`, `ui.switch` of `ui.keep_choice`.
+  Streamlit onthoudt een keuze als labeltekst; verandert het label (bijv. "v1 (huidig)"), dan raakt
+  de keuze anders zoek. Dit soort fouten zie je alleen in een echte browser, niet in de rooktests.
 
 ## Commando's
 
