@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kinderboek"
+version = "0.1.0"
+description = "Productiesysteem voor gepersonaliseerde kinderboeken: centrale backend en intern Production Lab"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # De kern (kinderboek.core) gebruikt alleen de standaardbibliotheek plus Pillow.
+    "pillow>=10.0",
+    # Alleen de interface (kinderboek.lab) gebruikt Streamlit.
+    "streamlit>=1.68,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kinderboek"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "ui: tests die de Streamlit-schermen zonder browser doorlopen (iets trager)",
+]
+filterwarnings = [
+    # Streamlit meldt dit bij tests buiten een draaiende server; het is onschuldig.
+    "ignore:.*missing ScriptRunContext.*",
+]

@@ -1,0 +1,32 @@
+# --- Projectdata: database en geïmporteerde afbeeldingen horen NIET in git ---
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# --- Geheimen: API-sleutels komen later in .env, nooit in de broncode ---
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

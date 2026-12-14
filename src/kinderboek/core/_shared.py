@@ -1,0 +1,111 @@
+"""Kleine hulpfuncties die alle services delen."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from .db import utc_now
+from .errors import NotFoundError, ValidationError
+
+MAX_NAME_LENGTH = 200
+
+
+def to_json(value: Any) -> str:
+    """Vaste JSON-vorm: gesorteerde sleutels, geen overbodige spaties, leesbare letters.
+
+    Dezelfde inhoud levert zo altijd exact dezelfde tekst op. Daardoor kunnen we
+    inhoud vergelijken en er een hash van maken.
+    """
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def from_json(text: str | None) -> Any:
+    return json.loads(text) if text else {}
+
+
+def clean_text(value: Any) -> str:
+    """Vrije tekst: nooit None, zonder witruimte aan begin en eind, met uniforme regeleinden."""
+    if value is None:
+        return ""
+    return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def clean_name(value: Any, what: str) -> str:
+    """Een verplichte korte naam of titel."""
+    name = " ".join(clean_text(value).split())
+    if not name:
+        raise ValidationError(f"{what} mag niet leeg zijn.")
+    if len(name) > MAX_NAME_LENGTH:
+        raise ValidationError(f"{what} mag hooguit {MAX_NAME_LENGTH} tekens lang zijn.")
+    return name
+
+
+def clean_settings(value: Any, what: str = "Instellingen") -> dict[str, str]:
+    """Instellingen zijn een platte lijst naam -> waarde (bijv. ``{"seed": "1234"}``)."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValidationError(f"{what} moeten uit namen met waarden bestaan.")
+    clean: dict[str, str] = {}
+    for key, item in value.items():
+        name, text = clean_text(key), clean_text(item)
+        if name and text:
+            clean[name] = text
+    return clean
+
+
+def unique_ids(values: Any) -> tuple[int, ...]:
+    """Een lijst id's zonder dubbelen, oplopend gesorteerd."""
+    return tuple(sorted({int(value) for value in (values or ())}))
+
+
+def require_row(row: sqlite3.Row | None, what: str) -> sqlite3.Row:
+    if row is None:
+        raise NotFoundError(f"{what} bestaat niet.")
+    return row
+
+
+def require_project(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
+    return require_row(
+        conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone(),
+        f"Project {project_id}",
+    )
+
+
+def next_version_no(conn: sqlite3.Connection, table: str, parent_column: str, parent_id: int) -> int:
+    """Het volgende versienummer. Veilig omdat schrijven altijd in een IMMEDIATE-transactie gebeurt.
+
+    ``table`` en ``parent_column`` zijn vaste namen uit onze eigen code, nooit invoer van buiten.
+    """
+    row = conn.execute(
+        f"SELECT COALESCE(MAX(version_no), 0) + 1 FROM {table} WHERE {parent_column} = ?",  # noqa: S608
+        (parent_id,),
+    ).fetchone()
+    return int(row[0])
+
+
+def record_event(
+    conn: sqlite3.Connection,
+    *,
+    project_id: int | None,
+    action: str,
+    subject_type: str = "",
+    subject_id: int | None = None,
+    details: dict | None = None,
+    actor: str = "",
+) -> None:
+    """Schrijf een regel in het logboek en markeer het project als zojuist gewijzigd.
+
+    Elke schrijvende bewerking roept dit aan, binnen dezelfde transactie als de wijziging
+    zelf. Het logboek kan dus nooit iets melden dat niet gebeurd is, of andersom.
+    """
+    now = utc_now()
+    conn.execute(
+        "INSERT INTO events (project_id, action, subject_type, subject_id, details, actor, occurred_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (project_id, action, subject_type, subject_id, to_json(details or {}), clean_text(actor), now),
+    )
+    if project_id is not None:
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))

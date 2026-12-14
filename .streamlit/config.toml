@@ -1,0 +1,27 @@
+# Uiterlijk en gedrag van het Production Lab.
+# Eén rustig, neutraal licht thema: illustraties beoordeel je het best
+# tegen een constante, neutrale achtergrond.
+
+[theme]
+base = "light"
+primaryColor = "#1F7A6D"
+backgroundColor = "#FCFBF8"
+secondaryBackgroundColor = "#F3F0EA"
+textColor = "#27231E"
+borderColor = "#E0DACE"
+baseRadius = "0.6rem"
+showSidebarBorder = true
+
+[theme.sidebar]
+backgroundColor = "#F3F0EA"
+secondaryBackgroundColor = "#E8E3D9"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+# Maximale grootte per geüpload bestand, in MB.
+maxUploadSize = 100
