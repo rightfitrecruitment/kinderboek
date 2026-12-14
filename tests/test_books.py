@@ -11,6 +11,14 @@ from kinderboek.core import Backend, NotFoundError, Project, ValidationError
 from kinderboek.core.taxonomy import DEFAULT_BOOK_LAYOUT, DEFAULT_SCENE_LAYOUT
 
 PRODUCT = "boek_hc_21x21"
+#: Een volledige set maten van de drukker (testwaarden).
+PRINTER_DIMENSIONS = {
+    "page_width_mm": 218.5,
+    "page_height_mm": 216,
+    "cover_base_width_mm": 478.5,
+    "cover_height_mm": 255,
+    "cover_wrap_mm": 20,
+}
 PDF_A = b"%PDF-1.4\n% binnenwerk (testbestand)\n%%EOF\n"
 PDF_B = b"%PDF-1.4\n% omslag (testbestand)\n%%EOF\n"
 
@@ -112,6 +120,17 @@ def test_layout_may_only_refer_to_its_own_project(backend: Backend, project: Pro
         backend.books.save_layout(project.id, {"cover": {"image_id": own_image.id}, "font_size": 18})
 
 
+def test_rejected_image_cannot_be_chosen_for_the_cover(backend: Backend, project: Project) -> None:
+    image = backend.images.import_generated(project.id, png_bytes("blue"), "omslag.png")
+    backend.images.set_status(image.id, "rejected")
+
+    with pytest.raises(ValidationError, match="afgekeurd"):
+        backend.books.save_layout(project.id, {"cover": {"image_id": image.id}})
+
+    backend.images.set_status(image.id, "candidate")
+    assert backend.books.save_layout(project.id, {"cover": {"image_id": image.id}}).data["cover"]["image_id"] == image.id
+
+
 def test_layout_of_unknown_project(backend: Backend) -> None:
     with pytest.raises(NotFoundError):
         backend.books.get_layout(12345)
@@ -139,7 +158,7 @@ def test_print_spec_is_versioned_per_product(backend: Backend) -> None:
     same = backend.books.save_print_spec(PRODUCT, {"page_width_mm": 218.5, "page_height_mm": 216.0}, confirmed=False)
     second = backend.books.save_print_spec(
         PRODUCT,
-        {"page_width_mm": 218.5, "page_height_mm": 216},
+        PRINTER_DIMENSIONS,
         confirmed=True,
         source_note="Productenlijst van de drukker, 14-12-2026",
         actor="Sanne",
@@ -156,8 +175,24 @@ def test_print_spec_is_versioned_per_product(backend: Backend) -> None:
 
 def test_confirming_a_print_spec_requires_a_source(backend: Backend) -> None:
     with pytest.raises(ValidationError, match="waar de maten vandaan komen"):
-        backend.books.save_print_spec(PRODUCT, {"page_width_mm": 218}, confirmed=True)
+        backend.books.save_print_spec(PRODUCT, PRINTER_DIMENSIONS, confirmed=True)
+    with pytest.raises(ValidationError, match="waar de maten vandaan komen"):
+        backend.books.save_print_spec(PRODUCT, PRINTER_DIMENSIONS, confirmed=True, source_note="   ")
     assert backend.books.get_print_spec(PRODUCT) is None
+
+
+@pytest.mark.parametrize("left_out", [*PRINTER_DIMENSIONS, None])
+def test_confirming_requires_every_dimension_of_the_printer(backend: Backend, left_out: str | None) -> None:
+    """Zonder alle maten zou "bevestigd" ook gelden voor waarden die niemand heeft overgenomen."""
+    data = {} if left_out is None else {key: value for key, value in PRINTER_DIMENSIONS.items() if key != left_out}
+
+    with pytest.raises(ValidationError, match="alle maten van de drukker"):
+        backend.books.save_print_spec(PRODUCT, data, confirmed=True, source_note="portal, 15-12-2026")
+    assert backend.books.get_print_spec(PRODUCT) is None
+
+    # Onbevestigd vastleggen mag wél met een deel van de maten; de eigen marges zijn nooit verplicht.
+    assert backend.books.save_print_spec(PRODUCT, data, confirmed=False).is_confirmed is False
+    assert backend.books.save_print_spec(PRODUCT, PRINTER_DIMENSIONS, confirmed=True, source_note="portal").is_confirmed
 
 
 @pytest.mark.parametrize(
@@ -169,6 +204,8 @@ def test_confirming_a_print_spec_requires_a_source(backend: Backend) -> None:
         {"page_width_mm": float("nan")},
         {"page_width_mm": float("inf")},
         {"page_width_mm": True},
+        {"page_width_mm": 2180},  # tikfout: tien keer te groot
+        {"cover_height_mm": 1e9},
         {"dikte": 3},
     ],
 )
@@ -194,7 +231,7 @@ def test_database_refuses_to_change_print_spec_versions(backend: Backend) -> Non
 
 def test_export_is_recorded_with_both_files(backend: Backend, project: Project) -> None:
     layout = backend.books.save_layout(project.id, {})
-    spec = backend.books.save_print_spec(PRODUCT, {"page_width_mm": 218}, confirmed=True, source_note="test")
+    spec = backend.books.save_print_spec(PRODUCT, PRINTER_DIMENSIONS, confirmed=True, source_note="test")
 
     export = backend.books.record_export(
         project.id,
@@ -215,6 +252,7 @@ def test_export_is_recorded_with_both_files(backend: Backend, project: Project) 
     assert (export.layout_version_id, export.print_spec_version_id) == (layout.id, spec.id)
     assert backend.books.export_path(export, "interior").read_bytes() == PDF_A
     assert backend.books.export_path(export, "cover").read_bytes() == PDF_B
+    assert (backend.books.read_export(export, "interior"), backend.books.read_export(export, "cover")) == (PDF_A, PDF_B)
     assert backend.books.get_export(export.id) == export
     assert backend.books.list_exports(project.id) == [export]
     assert backend.projects.events(project.id)[0].action == "book.exported"
@@ -270,7 +308,37 @@ def test_integrity_check_reports_a_missing_export_file(backend: Backend, project
     assert "omslag" in problems[0] and f"#{export.id}" in problems[0]
 
 
+def test_damaged_or_missing_export_file_is_never_handed_out(backend: Backend, project: Project) -> None:
+    """Wat naar de drukker gaat, moet het vastgelegde bestand zijn: liever een foutmelding dan een kapotte PDF."""
+    export = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+    damaged = PDF_A.replace(b"binnenwerk", b"BINNENWERK")  # even groot, andere inhoud
+    backend.books.export_path(export, "interior").write_bytes(damaged)
+    backend.books.export_path(export, "cover").unlink()
+
+    with pytest.raises(ValidationError, match="beschadigd"):
+        backend.books.read_export(export, "interior")
+    with pytest.raises(NotFoundError, match="ontbreekt"):
+        backend.books.read_export(export, "cover")
+
+
+def test_new_export_repairs_a_damaged_file_with_the_same_content(backend: Backend, project: Project) -> None:
+    """Dezelfde inhoud heeft dezelfde bestandsnaam: een nieuwe export mag niet naar een kapot bestand wijzen."""
+    first = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+    path = backend.books.export_path(first, "interior")
+    path.write_bytes(PDF_A.replace(b"binnenwerk", b"BINNENWERK"))
+    assert backend.check_integrity() != []
+
+    second = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+
+    assert second.interior_sha256 == first.interior_sha256
+    assert path.read_bytes() == PDF_A
+    assert backend.books.read_export(first, "interior") == PDF_A
+    assert backend.check_integrity() == []
+
+
 def test_unknown_export_part(backend: Backend, project: Project) -> None:
     export = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
     with pytest.raises(ValidationError):
         backend.books.export_path(export, "rug")
+    with pytest.raises(ValidationError):
+        backend.books.read_export(export, "rug")

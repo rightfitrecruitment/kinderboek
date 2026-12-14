@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, replace
 from typing import TYPE_CHECKING
 
-from ..core.taxonomy import PRINT_SPEC_FIELDS
+from ..core.taxonomy import PRINT_SPEC_FIELDS, PRINT_SPEC_PRINTER_FIELDS
 
 if TYPE_CHECKING:  # alleen voor typecontrole; de engine gebruikt de backend, niet andersom
     from ..core import Backend
@@ -119,7 +119,11 @@ class PrintSpec:
 
     @property
     def bleed_x_mm(self) -> float:
-        """Afloop links en rechts van een binnenwerkpagina (wordt afgesneden)."""
+        """Afloop links en rechts van een binnenwerkpagina (wordt afgesneden).
+
+        Aanname: het boek staat midden op de PDF-pagina, dus de afloop is links en rechts gelijk
+        (en boven en onder gelijk). Een drukker die de afloop ongelijk verdeelt, past hier niet in.
+        """
         return (self.page_width_mm - self.trim_width_mm) / 2
 
     @property
@@ -208,7 +212,8 @@ class PrintSpec:
             ),
             SpecFact(
                 "Binnenwerk: afloop",
-                f"{_mm(self.bleed_x_mm)} mm links en rechts, {_mm(self.bleed_y_mm)} mm boven en onder",
+                f"{_mm(self.bleed_x_mm)} mm links en rechts, {_mm(self.bleed_y_mm)} mm boven en onder "
+                "(berekend: de PDF-pagina min het boek, gelijk verdeeld over beide kanten)",
                 confirmed,
                 portal_source,
                 needs_confirmation=True,
@@ -264,7 +269,11 @@ def load_spec(backend: Backend) -> PrintSpec:
     stored = backend.books.get_print_spec(DEFAULT_SPEC.product_id)
     if stored is None:
         return DEFAULT_SPEC
-    spec = with_dimensions(DEFAULT_SPEC, stored.data, confirmed=stored.is_confirmed, source_note=stored.source_note)
+    # "Bevestigd" geldt alleen voor een volledige set: elke maat van de drukker moet zelf zijn vastgelegd.
+    complete = all(key in stored.data for key in PRINT_SPEC_PRINTER_FIELDS)
+    spec = with_dimensions(
+        DEFAULT_SPEC, stored.data, confirmed=stored.is_confirmed and complete, source_note=stored.source_note
+    )
     return replace(spec, version_id=stored.id, version_no=stored.version_no)
 
 

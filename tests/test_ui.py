@@ -186,6 +186,86 @@ def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
     assert backend.check_integrity() == []
 
 
+def test_book_screen_survives_dimensions_that_cannot_be_right(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Een tikfout in de maten van de drukker is een blokkerende fout in de controle, geen kapot scherm."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    impossible = {"cover_height_mm": 25.5, "page_width_mm": 150, "safe_margin_mm": 0.05}
+    backend.books.save_print_spec(DEFAULT_SPEC.product_id, impossible, confirmed=False)
+
+    for section in BOOK_SECTIONS:
+        at = open_book(project.id, section)
+        assert problems(at) == [], section
+    at = open_book(project.id, "preview", **{f"book_preview_mode_{project.id}": "print"})
+    assert problems(at) == []
+    assert "De drukspecificatie klopt niet" in " ".join(element.value for element in at.markdown)
+
+
+def test_book_screen_reports_damaged_files_instead_of_breaking(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bestanden die buiten het systeem om zijn beschadigd: een melding, en nooit een kapotte PDF als download."""
+    from kinderboek import engine
+
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    data = {key: getattr(DEFAULT_SPEC, key) for key in ("page_width_mm", "page_height_mm", "cover_base_width_mm", "cover_height_mm", "cover_wrap_mm")}
+    backend.books.save_print_spec(DEFAULT_SPEC.product_id, data, confirmed=True, source_note="test: maten uit de portal")
+    export = engine.export_final(backend, project.id)
+    files_ready = {f"book_export_files_{export.id}": True}
+
+    # 1. Een gave export: beide bestanden staan klaar om te downloaden.
+    at = open_book(project.id, "export", **files_ready)
+    assert problems(at) == []
+    assert len(at.get("download_button")) == 2
+
+    # 2. Het vastgelegde omslagbestand is beschadigd (even groot, andere inhoud): geen download, wel een melding.
+    path = backend.books.export_path(export, "cover")
+    damaged = bytearray(path.read_bytes())
+    damaged[len(damaged) // 2] ^= 0xFF
+    path.write_bytes(bytes(damaged))
+    at = open_book(project.id, "export", **files_ready)
+    assert problems(at) == []
+    assert at.get("download_button") == []
+    assert "beschadigd" in " ".join(element.value for element in at.warning)
+
+    # 3. Een illustratie is afgekapt: elk onderdeel van het scherm blijft werken en de controle meldt het.
+    image = engine.build_plan(backend, project.id).book.scenes[0].image
+    source = backend.images.path(image)
+    source.write_bytes(source.read_bytes()[: image.byte_size // 2])
+    for section in BOOK_SECTIONS:
+        at = open_book(project.id, section)
+        assert problems(at) == [], section
+        assert "niet meer het bestand dat is geïmporteerd" in " ".join(element.value for element in at.markdown)
+    assert widget(open_book(project.id, "export").button, "Drukklare PDF's maken").disabled
+
+
+def test_book_layout_form_says_when_the_chosen_cover_image_was_rejected(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Het gekozen omslagbeeld wordt nooit stilletjes vervangen: de controle blokkeert en het formulier zegt waarom."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    cover_id = backend.books.get_layout(project.id).data["cover"]["image_id"]
+    assert cover_id is not None
+    backend.images.set_status(cover_id, "rejected")
+
+    at = open_book(project.id, "layout")
+    assert problems(at) == []
+    assert "afgekeurd" in " ".join(element.value for element in at.markdown)  # de blokkerende fout bij Controle
+    assert any("afgekeurd of gearchiveerd" in element.value for element in at.warning)
+    choice = widget(at.selectbox, "Illustratie op het omslag")
+    assert choice.value is None  # staat op "Automatisch" ...
+    # ... en dat staat er ook: zonder eigen tekst toont de browser hier het Engelse "Choose an option".
+    assert choice.placeholder == "Automatisch: de illustratie van de eerste scène"
+
+    # Opslaan legt de nieuwe, zichtbare keuze vast; daarmee is de blokkade weg.
+    widget(at.button, "Opmaak opslaan").click()
+    at.run()
+    assert problems(at) == []
+    assert backend.books.get_layout(project.id).data["cover"]["image_id"] is None
+    assert "afgekeurd" not in " ".join(element.value for element in open_book(project.id, "layout").markdown)
+
+
 def test_screens_have_no_storage_or_sql_of_their_own() -> None:
     """Harde regel: het Lab is alleen een interface. Opslag en SQL staan uitsluitend in de kern."""
     import kinderboek.lab

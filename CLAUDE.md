@@ -99,10 +99,12 @@ data/                          database + bestanden (niet in git)
 - **Snapshots** leggen de hele Story Bible vast als een zelfstandig JSON-document met hash.
 - **Opmaak van een boek** (`book_layout_versions`) volgt de versieregel: opslaan = nieuwe versie.
 - **Maten van de drukker** (`print_spec_versions`) zijn versies per product. `is_confirmed` mag alleen
-  een mens zetten, met bronvermelding. Wat niet op een openbare pagina van de drukker staat is
+  een mens zetten, met bronvermelding en met alle maten van de drukker erbij
+  (`taxonomy.PRINT_SPEC_PRINTER_FIELDS`). Wat niet op een openbare pagina van de drukker staat is
   "voorlopig" en blokkeert de definitieve export. Verzin of "bevestig" zelf nooit maten.
 - **Exports** (`book_exports`) zijn onveranderlijk: twee PDF-bestanden (sha256) plus een verantwoording
-  (`manifest`) van waarmee het boek is gemaakt. Een nieuwe export vervangt nooit een oude.
+  (`manifest`) van waarmee het boek is gemaakt. Een nieuwe export vervangt nooit een oude. Een bestand
+  uitleveren gaat via `backend.books.read_export`: die rekent de hash na.
 
 ## Codeafspraken
 
@@ -114,6 +116,11 @@ data/                          database + bestanden (niet in git)
 - Een nieuwe controle voor het drukken hoort in `engine/checks.py` (vooraf) of `engine/pdf.py` (nameten),
   niet in een scherm. Blokkerend = `ERROR`: de definitieve export gaat dan niet door.
 - Tekst is in het boek altijd een aparte laag bovenop de illustratie; er wordt nooit tekst in een beeld gebakken.
+- Alle tekst komt via `typeset.set_text` op de pagina. Die schoont eerst op (`print_text`: onzichtbare tekens,
+  regeleinden, spaties, losse accenten); wat dan nog niet te drukken is, meldt `fonts.unprintable_characters`.
+- Niets wordt stilletjes vervangen. Wat een mens kiest (een omslagbeeld, een illustratie) komt in het boek, of
+  er komt een blokkerende fout met de reden. Hetzelfde geldt voor bestanden: bij de definitieve export moet
+  elk beeld nog precies het geïmporteerde bestand zijn (hash), anders gaat de export niet door.
 - Verandert een opmaakregel zo dat een bestaand boek er anders uit gaat zien: verhoog `engine.ENGINE_VERSION`.
 - Een service-methode = een transactie (`with self._db.write() as conn:`). Geen gedeelde verbindingen.
 - Schemawijziging = nieuw migratiebestand. Een toegepaste migratie wordt nooit aangepast.
@@ -125,6 +132,8 @@ data/                          database + bestanden (niet in git)
 - Keuzelijsten die hun keuze moeten onthouden: gebruik `ui.select`, `ui.switch` of `ui.keep_choice`.
   Streamlit onthoudt een keuze als labeltekst; verandert het label (bijv. "v1 (huidig)"), dan raakt
   de keuze anders zoek. Dit soort fouten zie je alleen in een echte browser, niet in de rooktests.
+- Een keuzelijst waarin `None` een geldige keuze is (bijv. "Automatisch") krijgt een Nederlandse `placeholder`:
+  bij `None` toont de browser die tekst, en zonder eigen tekst staat er het Engelse "Choose an option".
 
 ## Commando's
 

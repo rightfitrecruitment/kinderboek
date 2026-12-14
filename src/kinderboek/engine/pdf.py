@@ -37,6 +37,8 @@ from .printspec import MM
 
 #: Hoeveel een gemeten paginamaat mag afwijken van de specificatie (afrondingen in het PDF-formaat).
 SIZE_TOLERANCE_MM = 0.05
+#: Wat er in preview en proef staat op de plek van een illustratie die er niet is.
+MISSING_IMAGE_LABEL = "Hier ontbreekt de illustratie"
 
 PROOF_LABEL = "PROEF · niet voor de drukker"
 _PROOF_BAND: tuple[float, float, float] = (1.0, 0.85, 0.30)
@@ -164,7 +166,10 @@ def _draw_page(
         path = source(placed.image)
         if path not in loaded:
             loaded.clear()
-            loaded[path] = imaging.load_rgb(path)
+            try:
+                loaded[path] = imaging.load_rgb(path)
+            except imaging.READ_ERRORS as exc:
+                raise imaging.ImageUnreadable(placed.image) from exc
         jpeg, box = imaging.crop_to_jpeg(loaded[path], placed.crop, placed.visible, max_dpi=max_dpi, quality=jpeg_quality)
         pdf.drawImage(
             ImageReader(io.BytesIO(jpeg)),
@@ -177,10 +182,12 @@ def _draw_page(
 
     if page.image_missing:
         # Alleen te zien in preview en proef: met een ontbrekend beeld komt er geen definitieve export.
+        # De tekst zegt bewust niet waarom het beeld ontbreekt (niet gekozen, bestand weg of
+        # beschadigd ...): de reden staat bij de controle.
         area = page.guides.trim or page.box
         if page.kind != "cover":
             rect(page.box, PLACEHOLDER_COLOR)
-            _centered(pdf, "Nog geen illustratie gekozen", area.cx, area.cy, height, PLACEHOLDER_TEXT, 13)
+            _centered(pdf, MISSING_IMAGE_LABEL, area.cx, area.cy, height, PLACEHOLDER_TEXT, 13)
 
     for panel in page.panels:
         rect(panel.box, panel.color, panel.radius_mm)

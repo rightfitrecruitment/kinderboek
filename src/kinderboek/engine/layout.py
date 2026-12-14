@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 
 from ..core.models import ImageRecord, Project, Scene
 from .printspec import PrintSpec
-from .typeset import Box, Color, PlacedText, SetText, TextStyle, fit_title, place_text, set_text
+from .typeset import Box, Color, PlacedText, SetText, TextStyle, fit_title, place_text, print_text, set_text
 
 # ----------------------------------------------------------------------------
 # Vormgeving: één plek voor kleuren, lettergroottes en marges
@@ -63,8 +63,13 @@ class SceneInput:
     scene: Scene
     layout: dict  # template, text_page, text_place, text_style
     image: ImageRecord | None  # het gekozen beeld, als dat er is en het bestand bruikbaar is
-    image_problem: str = ""  # "" | "none_selected" | "file_missing" | "file_unreadable"
+    image_problem: str = ""  # "" of waarom er geen bruikbaar beeld is (zie checks.IMAGE_PROBLEMS)
     image_notes: tuple[str, ...] = ()  # bijzonderheden van het bestand (kleurprofiel, transparantie)
+
+    @property
+    def story_text(self) -> str:
+        """De verhaaltekst zoals hij gedrukt wordt. Leeg als er niets drukbaars in staat."""
+        return print_text(self.scene.story_text)
 
 
 @dataclass(frozen=True)
@@ -82,8 +87,13 @@ class BookInput:
     back_text: str
     scenes: tuple[SceneInput, ...]
     cover_image: ImageRecord | None
-    cover_image_problem: str = ""
+    cover_image_problem: str = ""  # "" of waarom er geen bruikbaar omslagbeeld is (zie checks.COVER_IMAGE_PROBLEMS)
     cover_image_notes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # De teksten van het boek zoals ze gedrukt worden; een titel van alleen onzichtbare tekens is géén titel.
+        for name in ("title", "subtitle", "dedication", "closing_text", "back_text"):
+            object.__setattr__(self, name, print_text(getattr(self, name)))
 
 
 # ----------------------------------------------------------------------------
@@ -379,9 +389,9 @@ def _image_page(
     placed = place_image(item.image, frame or page, page) if item.image is not None else None
     texts: tuple[PlacedText, ...] = ()
     panels: tuple[Panel, ...] = ()
-    if with_text and item.scene.story_text:
+    if with_text and item.story_text:
         text, panel = _overlay(
-            item.scene.story_text, body, safe, place=item.layout["text_place"], style_key=item.layout["text_style"]
+            item.story_text, body, safe, place=item.layout["text_place"], style_key=item.layout["text_style"]
         )
         texts = (text,)
         panels = (panel,) if panel is not None else ()
@@ -403,8 +413,8 @@ def _text_page(item: SceneInput, number: int, spec: PrintSpec, body: TextStyle) 
     """Een witte pagina met de verhaaltekst in het midden, tegenover de illustratie."""
     _page, _trim, safe = page_boxes(spec, page_side(number))
     texts: tuple[PlacedText, ...] = ()
-    if item.scene.story_text:
-        set_ = set_text(item.scene.story_text, body, min(safe.w, MAX_TEXT_WIDTH_MM))
+    if item.story_text:
+        set_ = set_text(item.story_text, body, min(safe.w, MAX_TEXT_WIDTH_MM))
         texts = (place_text(set_, safe, role="story", valign="center"),)
     return _plain_page(
         number,

@@ -15,6 +15,7 @@ Drie soorten gegevens:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import sqlite3
@@ -23,7 +24,7 @@ from typing import Any
 
 from ._shared import clean_text, next_version_no, record_event, require_project, require_row, to_json
 from .db import Database, utc_now
-from .errors import ValidationError
+from .errors import NotFoundError, ValidationError
 from .filestore import PDF_EXTENSION, FileStore
 from .models import (
     BookExport,
@@ -42,7 +43,9 @@ from .taxonomy import (
     LAYOUT_TEXT_PAGES,
     LAYOUT_TEXT_PLACES,
     LAYOUT_TEXT_STYLES,
+    MAX_PRINT_SPEC_MM,
     PRINT_SPEC_FIELDS,
+    PRINT_SPEC_PRINTER_FIELDS,
 )
 
 #: De twee bestanden van een export.
@@ -125,7 +128,8 @@ class BookService:
         """Leg de maten van een drukproduct vast als nieuwe versie.
 
         ``confirmed=True`` betekent: deze maten zijn overgenomen uit de officiële
-        aanleverspecificatie. Dat kan alleen een mens verklaren, en alleen met bronvermelding.
+        aanleverspecificatie. Dat kan alleen een mens verklaren, alleen met bronvermelding, en
+        alleen voor een volledige set: alle maten die de drukker bepaalt moeten erbij staan.
         """
         product = " ".join(clean_text(product_id).split())
         if not product:
@@ -137,6 +141,12 @@ class BookService:
                 "Vermeld bij het bevestigen waar de maten vandaan komen "
                 "(bijvoorbeeld: aanleverspecificaties in de productenlijst van de drukker, met datum)."
             )
+        if confirmed:
+            absent = [PRINT_SPEC_FIELDS[key] for key in PRINT_SPEC_PRINTER_FIELDS if key not in clean]
+            if absent:
+                raise ValidationError(
+                    "Bevestigen kan alleen met alle maten van de drukker erbij. Er ontbreekt: " + "; ".join(absent) + "."
+                )
         with self._db.write() as conn:
             current = _current_print_spec(conn, product)
             unchanged = (
@@ -269,6 +279,27 @@ class BookService:
         """Het pad van een van de twee PDF-bestanden (``"interior"`` of ``"cover"``)."""
         return self._files.path(_export_hash(export, part), PDF_EXTENSION)
 
+    def read_export(self, export: BookExport, part: str) -> bytes:
+        """De inhoud van een van de twee PDF-bestanden, nagerekend tegen de vastgelegde hash.
+
+        Gebruik dit voor alles wat naar de drukker gaat: een ontbrekend of beschadigd bestand
+        geeft een foutmelding in plaats van een PDF die niet meer de vastgelegde export is.
+        """
+        sha256 = _export_hash(export, part)
+        label = EXPORT_PARTS[part].lower()
+        try:
+            data = self._files.read(sha256, PDF_EXTENSION)
+        except OSError:
+            raise NotFoundError(
+                f"Het bestand van het {label} van export {export.id} ontbreekt in de opslag. Maak een nieuwe export."
+            ) from None
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ValidationError(
+                f"Het bestand van het {label} van export {export.id} is beschadigd: het is niet meer het bestand "
+                "dat is vastgelegd. Maak een nieuwe export."
+            )
+        return data
+
     def export_file_problems(self) -> list[tuple[BookExport, str, str]]:
         """Controleer of de PDF-bestanden van alle exports er nog zijn en kloppen met hun hash.
 
@@ -377,6 +408,8 @@ def normalize_print_spec(data: Any) -> dict:
                 pass
         if not math.isfinite(number) or number <= 0:
             raise ValidationError(f"'{label}' moet een getal groter dan nul zijn (in millimeters).")
+        if number > MAX_PRINT_SPEC_MM:
+            raise ValidationError(f"'{label}' mag hooguit {MAX_PRINT_SPEC_MM:g} millimeter zijn.")
         clean[key] = round(number, 2)
     return clean
 
@@ -429,11 +462,13 @@ def _check_layout_references(conn: sqlite3.Connection, project_id: int, layout: 
         raise ValidationError(f"Scène {foreign[0]} hoort niet bij dit project.")
     image_id = layout["cover"]["image_id"]
     if image_id is not None:
-        row = conn.execute("SELECT project_id, is_archived FROM images WHERE id = ?", (image_id,)).fetchone()
+        row = conn.execute("SELECT project_id, is_archived, status FROM images WHERE id = ?", (image_id,)).fetchone()
         if row is None or row["project_id"] != project_id:
             raise ValidationError("Het gekozen omslagbeeld hoort niet bij dit project.")
         if row["is_archived"]:
             raise ValidationError("Het gekozen omslagbeeld is gearchiveerd. Kies een ander beeld.")
+        if row["status"] == "rejected":
+            raise ValidationError("Het gekozen omslagbeeld is afgekeurd. Kies een ander beeld.")
 
 
 # ----------------------------------------------------------------------------

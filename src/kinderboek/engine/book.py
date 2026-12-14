@@ -24,13 +24,15 @@ from ..core import Backend, BookExport, BookLayout, ImageRecord, KinderboekError
 from ..core.filestore import PREVIEW_PX
 from ..core.taxonomy import DEFAULT_BOOK_LAYOUT, DEFAULT_SCENE_LAYOUT
 from . import imaging
-from .checks import Finding, check_book
+from .checks import COVER_IMAGE_PROBLEMS, ERROR, IMAGE_PROBLEMS, Finding, check_book, scene_label
 from .layout import BookInput, InteriorLayout, Page, SceneInput, build_cover, build_interior
 from .pdf import PdfReport, inspect_pdf, render_pdf, verify_pdf
 from .printspec import load_spec
+from .typeset import print_text
 
 #: Verhoog dit getal als de opmaakregels zo veranderen dat een bestaand boek er anders uit gaat zien.
-ENGINE_VERSION = 1
+#: 2: tekst wordt vóór het zetten opgeschoond (onzichtbare tekens, bijzondere spaties en regeleinden).
+ENGINE_VERSION = 2
 
 #: Vanaf deze breedte-hoogteverhouding is een beeld "liggend" en krijgt het standaard twee pagina's.
 WIDE_IMAGE_RATIO = 1.4
@@ -149,17 +151,21 @@ def _gather(backend: Backend, project_id: int) -> BookInput:
         image, problem, notes = _usable(backend, selected.get(scene.id))
         scene_inputs.append(SceneInput(scene, settings["scenes"][str(scene.id)], image, problem, notes))
 
-    cover_choice = _cover_choice(backend, project_id, settings["cover"]["image_id"], scenes, selected)
-    cover_image, cover_problem, cover_notes = _usable(backend, cover_choice)
+    cover_choice, choice_problem = _cover_choice(backend, project_id, settings["cover"]["image_id"], scenes, selected)
+    if choice_problem:
+        cover_image, cover_problem, cover_notes = None, choice_problem, ()
+    else:
+        cover_image, cover_problem, cover_notes = _usable(backend, cover_choice)
 
     return BookInput(
         project=project,
         spec=load_spec(backend),
         settings=settings,
         layout_version_id=saved.id if saved else None,
-        title=settings["title"] or story_title or project.title,
+        # Een tekst van alleen onzichtbare tekens is leeg: dan geldt de volgende bron.
+        title=print_text(settings["title"]) or print_text(story_title) or project.title,
         subtitle=settings["subtitle"],
-        dedication=settings["dedication"] or bible_dedication,
+        dedication=print_text(settings["dedication"]) or bible_dedication,
         closing_text=settings["closing_text"],
         back_text=settings["back_text"],
         scenes=tuple(scene_inputs),
@@ -175,29 +181,74 @@ def _cover_choice(
     image_id: int | None,
     scenes: list[Scene],
     selected: dict[int, ImageRecord],
-) -> ImageRecord | None:
-    """Het gekozen omslagbeeld; zonder keuze de illustratie van de eerste scène die er een heeft."""
-    if image_id is not None:
-        try:
-            image = backend.images.get(image_id)
-        except KinderboekError:
-            image = None
-        if image is not None and image.project_id == project_id and not image.is_archived:
-            return image
-    return next((selected[scene.id] for scene in scenes if scene.id in selected), None)
+) -> tuple[ImageRecord | None, str]:
+    """Het beeld voor het omslag, plus de reden als het gekozen beeld niet gebruikt mag worden.
+
+    Zonder eigen keuze: de illustratie van de eerste scène die er een heeft. Is er wél een beeld
+    gekozen, dan komt dát beeld op het omslag of geen enkel. Er wordt nooit stilletjes een ander
+    beeld gedrukt dan de mens heeft gekozen: is de keuze gearchiveerd of afgekeurd, dan is dat
+    een blokkerende fout.
+    """
+    if image_id is None:
+        return next((selected[scene.id] for scene in scenes if scene.id in selected), None), ""
+    try:
+        image = backend.images.get(image_id)
+    except KinderboekError:
+        return None, "chosen_gone"
+    if image.project_id != project_id or image.is_archived:
+        return None, "chosen_gone"
+    if image.status == "rejected":
+        return None, "chosen_rejected"
+    return image, ""
 
 
 def _usable(backend: Backend, image: ImageRecord | None) -> tuple[ImageRecord | None, str, tuple[str, ...]]:
-    """Kan dit beeld gebruikt worden? Geeft (beeld of None, reden waarom niet, bijzonderheden)."""
+    """Kan dit beeld gebruikt worden? Geeft (beeld of None, reden waarom niet, bijzonderheden).
+
+    Dit loopt bij elke opbouw van het boek en is daarom goedkoop: bestaat het bestand, is het nog
+    even groot als bij het importeren, en is de kop leesbaar. De volledige controle (de hash van
+    elk bestand narekenen) gebeurt bij de definitieve export, zie ``_changed_sources``.
+    """
     if image is None:
         return None, "none_selected", ()
     if not backend.images.file_exists(image):
         return None, "file_missing", ()
+    path = backend.images.path(image)
     try:
-        notes = imaging.source_notes(backend.images.path(image))
-    except (OSError, ValueError, SyntaxError):
+        if path.stat().st_size != image.byte_size:
+            return None, "file_changed", ()
+        notes = imaging.source_notes(path)
+    except imaging.UnsupportedImage:
+        return None, "unsupported_format", ()
+    except imaging.READ_ERRORS:
         return None, "file_unreadable", ()
     return image, "", notes
+
+
+def _changed_sources(backend: Backend, plan: BookPlan) -> list[Finding]:
+    """Reken van elk beeld dat in het boek komt de hash na: is het nog het geïmporteerde bestand?
+
+    Zo komt er nooit een ander of beschadigd bestand in de drukklare PDF dan in de verantwoording
+    van de export staat. Dit leest elk bestand helemaal en gebeurt daarom alleen bij de definitieve export.
+    """
+    states: dict[str, str] = {}
+
+    def changed(image: ImageRecord | None) -> bool:
+        if image is None:
+            return False
+        if image.sha256 not in states:
+            states[image.sha256] = backend.files.check(image.sha256, image.file_ext)
+        return states[image.sha256] != "ok"
+
+    found: list[Finding] = []
+    for item, placement in zip(plan.book.scenes, plan.interior.placements, strict=True):
+        if changed(item.image):
+            found.append(
+                Finding(ERROR, "image_missing", IMAGE_PROBLEMS["file_changed"], scene_label(item.scene), placement.pages[0], item.scene.id)
+            )
+    if changed(plan.book.cover_image):
+        found.append(Finding(ERROR, "cover_image_missing", COVER_IMAGE_PROBLEMS["file_changed"], "Omslag", 0))
+    return found
 
 
 def _fingerprint(book: BookInput) -> str:
@@ -295,6 +346,9 @@ def export_final(backend: Backend, project_id: int, *, note: str = "", actor: st
     plan = build_plan(backend, project_id)
     if plan.errors:
         raise ExportBlocked(plan.errors)
+    changed = _changed_sources(backend, plan)
+    if changed:
+        raise ExportBlocked(changed)
 
     interior_pdf = render_interior(backend, plan)
     cover_pdf = render_cover(backend, plan)

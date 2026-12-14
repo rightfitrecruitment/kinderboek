@@ -8,12 +8,15 @@ Uitgangspunten voor een voorleesboek:
   regels past;
 - een Enter in de verhaaltekst is een nieuwe regel, een lege regel is een nieuwe alinea;
 - de tekst wordt nooit automatisch verkleind: het hele boek houdt één lettergrootte. Past een
-  tekst niet, dan is dat een fout die de mens oplost (tekst inkorten of een andere indeling kiezen).
+  tekst niet, dan is dat een fout die de mens oplost (tekst inkorten of een andere indeling kiezen);
+- vóór het zetten wordt de tekst opgeschoond tot wat er gedrukt wordt (``print_text``): onzichtbare
+  tekens uit tekstverwerkers en webpagina's mogen niet als blokje, streepje of gat op papier komen.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from . import fonts
@@ -23,6 +26,42 @@ Color = tuple[float, float, float]
 
 _PARAGRAPH_RE = re.compile(r"\n[ \t]*\n+")
 _WORD_GAP_RE = re.compile(r"[ \t]+")  # een harde spatie (U+00A0) houdt woorden juist bij elkaar
+
+HARD_SPACE = "\u00a0"
+
+#: Alles wat een regel beëindigt (verticale tab, form feed, "next line", regelscheiding ...) is een Enter.
+_LINE_BREAK_RE = re.compile("\r\n|[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028]")
+_PARAGRAPH_BREAK = "\u2029"
+#: Onzichtbare stuurtekens die in druk niets horen te doen: het zachte afbreekstreepje (wij breken
+#: woorden nooit af, dus het mag ook niet als streepje verschijnen), spaties zonder breedte, tekens
+#: voor de leesrichting, variatiekiezers (die telefoons achter een symbool plakken) en het BOM-teken
+#: waarmee sommige bestanden beginnen.
+_INVISIBLE_RE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufe00-\ufe0f\ufeff]")
+#: Tab en alle bijzondere spaties worden een gewone spatie; de twee andere spaties waarop een regel
+#: niet mag breken (cijferspatie, smalle harde spatie) worden een gewone harde spatie.
+_SPACES = str.maketrans(
+    {
+        **dict.fromkeys("\t\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2008\u2009\u200a\u205f\u3000", " "),
+        "\u2007": HARD_SPACE,
+        "\u202f": HARD_SPACE,
+    }
+)
+
+
+def print_text(text: str) -> str:
+    """De tekst zoals hij gedrukt wordt: zelfde woorden, zonder tekens die in druk misgaan.
+
+    - letters met een los accent (e + ´) worden één teken (é), zodat het accent goed boven de letter staat;
+    - elk soort regeleinde wordt een Enter;
+    - onzichtbare stuurtekens verdwijnen, bijzondere spaties worden een gewone (of harde) spatie.
+
+    Wat daarna nog niet gedrukt kan worden, vindt de controle (``fonts.unprintable_characters``).
+    De opgeslagen tekst zelf verandert niet: dit gebeurt alleen op weg naar de pagina.
+    """
+    text = unicodedata.normalize("NFC", text)
+    text = _LINE_BREAK_RE.sub("\n", text).replace(_PARAGRAPH_BREAK, "\n\n")
+    text = _INVISIBLE_RE.sub("", text)
+    return text.translate(_SPACES).strip()
 
 
 @dataclass(frozen=True)
@@ -127,13 +166,16 @@ class PlacedText:
 
 
 def set_text(text: str, style: TextStyle, max_width_mm: float) -> SetText:
-    """Verdeel ``text`` in evenwichtige regels van hooguit ``max_width_mm`` breed."""
+    """Verdeel ``text`` in evenwichtige regels van hooguit ``max_width_mm`` breed.
+
+    Alle tekst in het boek komt hierlangs, en wordt hier eerst opgeschoond (``print_text``).
+    """
     lines: list[SetLine] = []
     too_wide: list[str] = []
     space = fonts.text_width_mm(" ", style.font, style.size_pt)
     gap = style.line_height_mm * style.paragraph_gap
 
-    paragraphs = [part for part in _PARAGRAPH_RE.split(text.strip()) if part.strip()]
+    paragraphs = [part for part in _PARAGRAPH_RE.split(print_text(text)) if part.strip()]
     for paragraph_index, paragraph in enumerate(paragraphs):
         first_of_paragraph = True
         for segment in paragraph.split("\n"):

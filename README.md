@@ -121,7 +121,8 @@ wijzigen zonder een nieuw beeld te maken. Vraag het beeldmodel daarom om illustr
 ### Hoe groot moeten de illustraties zijn
 
 De drukker adviseert 150–300 DPI. Onder 150 DPI houdt de controle de export tegen; tussen 150 en 300
-krijg je een waarschuwing. Beelden worden nooit kunstmatig vergroot.
+krijg je een waarschuwing. De controle rekent met hele DPI, zoals ze in de melding staan: 149,5 telt
+als 150. Beelden worden nooit kunstmatig vergroot.
 
 | Gebruik | Minimaal (150 DPI) | Voor de scherpste druk (300 DPI) | Verhouding |
 |---------|--------------------|-----------------------------------|------------|
@@ -137,13 +138,26 @@ controle dat.
 
 Blokkerend (geen definitieve export): maten van de drukker niet bevestigd of ongeldig · ongeldig aantal
 pagina's · de inhoud past niet in het aantal pagina's · geen scènes · een scène van twee pagina's begint
-op een rechterpagina · illustratie ontbreekt of het bestand is weg · resolutie onder 150 DPI · tekst
-past niet in zijn vak · een teken dat niet in het lettertype zit · geen titel · geen omslagbeeld.
-Ná het maken wordt de PDF zelf nagemeten: aantal pagina's, paginamaten (tot op 0,05 mm), ingesloten
-lettertypen, kleurruimte (alleen RGB), geen transparantie, geen lagen, geen beveiliging, bestandsgrootte.
+op een rechterpagina · illustratie ontbreekt, of het bestand is weg, beschadigd of vervangen · een beeld
+met grijswaarden van 16 bits (zou wit in de PDF komen) · resolutie onder 150 DPI · tekst past niet in
+zijn vak · een teken dat niet goed gedrukt kan worden · geen titel · geen omslagbeeld, of het gekozen
+omslagbeeld is gearchiveerd of afgekeurd (er komt nooit stilletjes een ander beeld voor in de plaats).
+
+Bij de **definitieve export** gebeurt er nog meer. Vooraf wordt van elk beeld dat in het boek komt de
+hash nagerekend: het moet nog precies het geïmporteerde bestand zijn. Ná het maken wordt de PDF zelf
+nagemeten: aantal pagina's, paginamaten (tot op 0,05 mm), ingesloten lettertypen, kleurruimte (alleen
+RGB), geen transparantie, geen lagen, geen beveiliging, bestandsgrootte. Wie een vastgelegde export
+downloadt, krijgt het nagerekende bestand of een foutmelding, nooit een beschadigde PDF.
 
 Waarschuwing (jij beslist): lege pagina's · resolutie tussen 150 en 300 DPI · veel bijgesneden · beeld
 is omgezet naar sRGB of een transparante achtergrond is wit gemaakt · scène zonder tekst.
+
+**Tekst wordt opgeschoond op weg naar de pagina.** Tekst die uit een tekstverwerker of van een webpagina
+is geplakt, bevat vaak onzichtbare tekens. Die komen niet in druk: een zacht afbreekstreepje en andere
+onzichtbare stuurtekens verdwijnen, elk soort regeleinde wordt een Enter, bijzondere spaties worden een
+gewone spatie, en een letter met een los accent wordt één teken (é). De opgeslagen tekst zelf verandert
+niet. Wat daarna nog niet gedrukt kan worden (emoji, symbolen die het lettertype mist, overige
+stuurtekens) is een blokkerende fout, met het teken of zijn nummer (U+…) in de melding.
 
 Dit zijn **technische** controles. Of een illustratie inhoudelijk klopt, beoordeel je bij *Beoordelen*.
 
@@ -174,8 +188,14 @@ Gecontroleerd op de openbare pagina's van Print API (gelezen op 14 december 2026
 
 De echte waarden staan in de omgeving van Print API (portal.printapi.nl → productenlijst →
 aanleverspecificaties van "Boek Hardcover 21 x 21 cm"; alleen na inloggen). Neem ze over in
-*Opmaak en export → Drukspecificatie*, vermeld de bron en vink de bevestiging aan. Wijken ze af, dan
-past de opmaak zich aan; controleer daarna de preview opnieuw.
+*Opmaak en export → Drukspecificatie*, vermeld de bron en vink de bevestiging aan. Bevestigen kan
+alleen met alle vijf de maten erbij. Wijken ze af, dan past de opmaak zich aan; controleer daarna de
+preview opnieuw.
+
+**Let op de afloop.** De opmaak gaat ervan uit dat het boek van 210 × 210 mm midden op de PDF-pagina
+van het binnenwerk staat: de afloop is links en rechts gelijk, en boven en onder ook. Schrijft de
+drukker een andere verdeling voor (bijvoorbeeld geen afloop aan de rugkant), bevestig dan niet: dat
+vraagt eerst een aanpassing van de opmaak.
 
 De veilige zone voor tekst is een eigen keuze: 12 mm vanaf de snijlijn en 16 mm aan de rugkant
 (binnenwerk), 10 mm vanaf rand, omvouw en kneep (omslag). Ook die pas je aan bij *Drukspecificatie*.
@@ -202,17 +222,34 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 - **Production Lab** (`src/kinderboek/lab/`): de veertien schermen uit de tabel hierboven.
 - **Voorbeelden**: `python -m kinderboek.demo` (onaf project) en `python -m kinderboek.demo_book`
   (compleet boek). Fictief, met getekende placeholders die duidelijk als "geen AI" zijn gemarkeerd.
-- **Automatische tests** (`python -m pytest`): 275 tests, alle geslaagd. 144 voor opslag, versiebeheer
-  en de regels van het datamodel, 95 voor opmaak, controle en PDF, en 36 voor de schermen (waaronder
+- **Automatische tests** (`python -m pytest`): 327 tests, alle geslaagd. 155 voor opslag, versiebeheer
+  en de regels van het datamodel, 133 voor opmaak, controle en PDF, en 39 voor de schermen (waaronder
   één die via het scherm een compleet boek exporteert).
-- **Controle van de tests zelf**: 28 fouten zijn met opzet in de opmaakcode gezet (bijvoorbeeld een
-  verschoven beeldhelft of een overgeslagen controle). De tests vingen ze alle 28.
+- **Onafhankelijke nalezing** (14 december 2026): de opmaak en de export zijn daarna door een tweede,
+  onafhankelijke controle nagelopen met eigen proefbestanden. Die vond negen gebreken bij ongewone
+  invoer. Acht zijn opgelost en hebben elk een test: een gekozen omslagbeeld dat stilletjes werd
+  vervangen, een beeld dat wit in de PDF kwam, beschadigde bestanden die niet werden opgemerkt,
+  onzichtbare tekens die als blokje of streepje in druk kwamen, een kleurprofiel dat werd
+  overgeslagen, maten die onvolledig bevestigd konden worden, een beschadigde export die toch werd
+  uitgeleverd, en schermen die vastliepen op onmogelijke maten. De negende (`INSERT OR REPLACE`)
+  staat bij de beperkingen. Een boek zonder deze uitzonderingen komt er byte voor byte hetzelfde uit
+  als vóór de verbeteringen.
+- **Controle van de tests zelf**: 60 fouten zijn met opzet in de code gezet (28 in de opmaak,
+  bijvoorbeeld een verschoven beeldhelft of een overgeslagen controle, en 32 in de verbeteringen na de
+  nalezing). De tests vingen ze alle 60, elk met een test die erbij hoort. Deze proef draait op een
+  aparte kopie van de code en zonder de tussenbestanden van Python (`__pycache__`). Dat laatste is
+  nodig: een eerdere ronde liet een oud tussenbestand achter, waardoor een test bleef falen en
+  fouten onterecht als "gevangen" telden. Die ronde is daarom overgedaan.
 - **Visuele controle** (14 december 2026): alle pagina's van het voorbeeldboek zijn als beeld
   bekeken, in boekweergave en als drukbestand met hulplijnen, plus uitvergrotingen van tekst en omslag.
   Het scherm *Opmaak en export* is in een echte browser doorlopen: proef maken, maten bevestigen,
   exporteren, downloaden, opmaak wijzigen en terugzetten. De gedownloade bestanden zijn nagemeten:
   24 pagina's van 218 × 216 mm en een omslag van 478,5 × 255 mm, alle lettertypen ingesloten.
-- **Snelheid** (voorbeeldboek, 24 pagina's op 300 DPI): definitieve export ruim 3 seconden;
+  Na de nalezing zijn ook de foutsituaties in de browser doorlopen: een beschadigde export (geen
+  downloadknop, wel een melding), een afgekeurd omslagbeeld, geplakte tekst met onzichtbare tekens
+  naast een afgekapte illustratie, en onmogelijke maten. Het scherm bleef steeds werken en zei wat er
+  aan de hand was.
+- **Snelheid** (voorbeeldboek, 24 pagina's op 300 DPI): definitieve export ongeveer 3 seconden;
   binnenwerk 5,5 MB, omslag 0,5 MB.
 
 ### Nog niet gebouwd
@@ -232,6 +269,14 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 - Eén lettertype (Andika) en vaste lettergroottes (14, 16, 18 of 20 punten). Tekst wordt niet
   afgebroken met een streepje en nooit automatisch verkleind: past het niet, dan meldt de controle dat.
 - De PDF bevat geen kleurprofiel; beelden worden wel naar sRGB omgezet, zoals de drukker vraagt.
+- De afloop van het binnenwerk wordt gelijk over beide kanten verdeeld; een drukspecificatie met een
+  ongelijke afloop kan nog niet worden ingevoerd (zie [Maten van de drukker](#maten-van-de-drukker)).
+- Tijdens het opmaken wordt van elk beeld alleen gecontroleerd of het bestand er is, even groot is als
+  bij het importeren en een leesbare kop heeft. De volledige controle (de hash narekenen) gebeurt bij de
+  definitieve export en in het scherm *Systeem*, omdat die elk bestand helemaal moet lezen.
+- De database weigert het verwijderen en wijzigen van vastgelegde geschiedenis, maar een rechtstreekse
+  SQL-opdracht `INSERT OR REPLACE` omzeilt die bescherming. De applicatie gebruikt zo'n opdracht nergens;
+  het speelt alleen als iemand buiten de applicatie om in de database schrijft.
 - Geen schutbladen, paginanummers of colofon.
 - Bedoeld voor één gebruiker op één computer; er is geen login.
 - Alleen getest op Linux met Python 3.13; nog niet op Windows of macOS.

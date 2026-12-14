@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from engine_helpers import PAGE_150, SPREAD_150, SPREAD_300, add_scene, codes, confirm_spec, make_book, picture, set_layout
+from engine_helpers import (
+    PAGE_150,
+    SPREAD_150,
+    SPREAD_300,
+    add_scene,
+    codes,
+    confirm_spec,
+    grey16_png,
+    make_book,
+    picture,
+    set_layout,
+)
 
 from kinderboek import engine
 from kinderboek.core import Backend, Project
@@ -16,7 +28,7 @@ from kinderboek.core.taxonomy import PRINT_SPEC_FIELDS
 from kinderboek.engine import DEFAULT_SPEC, fonts
 from kinderboek.engine.layout import cover_geometry, page_boxes
 from kinderboek.engine.printspec import PrintSpec, load_spec
-from kinderboek.engine.typeset import Box, TextStyle, fit_title, place_text, set_text
+from kinderboek.engine.typeset import Box, TextStyle, fit_title, place_text, print_text, set_text
 
 BLACK = (0.0, 0.0, 0.0)
 BODY = TextStyle("regular", 16, BLACK)
@@ -179,8 +191,57 @@ def test_title_gets_the_largest_size_that_fits() -> None:
 
 
 def test_font_has_dutch_characters_but_no_symbols_or_emoji() -> None:
-    assert fonts.missing_characters("Zoë zei: “één café, alsjeblieft” – voor € 2,50 …", "regular") == []
-    assert fonts.missing_characters("een ster ★ en een vos 🦊", "bold") == ["★", "🦊"]
+    assert fonts.unprintable_characters("Zoë zei: “één café, alsjeblieft” – voor € 2,50 …", "regular") == []
+    assert fonts.unprintable_characters("een ster ★ en een vos 🦊", "bold") == ["★", "🦊"]
+
+
+@pytest.mark.parametrize("char", ["\x0b", "\x0c", "\x85", "\u3000", "\t", "\x00", "\x92", "\u2028", "\u200b", "\u00ad", "\u0301"])
+def test_only_space_and_enter_are_taken_on_trust(char: str) -> None:
+    """Python noemt veel tekens "witruimte" die het lettertype niet heeft, of die in druk iets anders doen."""
+    assert fonts.unprintable_characters(f"een{char}twee", "regular") == [char]
+
+
+def test_hard_space_is_in_the_font() -> None:
+    assert fonts.unprintable_characters("10\u00a0jaar\nen verder", "regular") == []
+
+
+def test_invisible_characters_are_shown_by_their_number() -> None:
+    assert fonts.show_character("★") == "★"
+    assert fonts.show_character("\u2028") == "U+2028"
+    assert fonts.show_character("\x0b") == "U+000B"
+    assert fonts.show_character("\u0301") == "U+0301"  # een los accent zie je niet zonder letter
+
+
+def test_text_is_cleaned_before_it_is_printed() -> None:
+    # Letter + los accent wordt één teken; elk soort regeleinde wordt een Enter.
+    assert print_text("cafe\u0301") == "café"
+    assert print_text("een\r\ntwee\rdrie\x0bvier\x0cvijf\x85zes\u2028zeven") == "een\ntwee\ndrie\nvier\nvijf\nzes\nzeven"
+    assert print_text("alinea een\u2029alinea twee") == "alinea een\n\nalinea twee"
+    # Onzichtbare stuurtekens verdwijnen: het zachte afbreekstreepje mag geen streepje in druk worden.
+    assert print_text("\ufeffvoor\u00adlees\u200bboek\u200e") == "voorleesboek"
+    assert print_text("© 2026\ufe0f") == "© 2026"  # een variatiekiezer, zoals telefoons achter een symbool plakken
+    # Bijzondere spaties worden een gewone spatie; een spatie waarop niet gebroken mag worden blijft hard.
+    assert print_text("een\ttwee\u3000drie\u2003vier") == "een twee drie vier"
+    assert print_text("10\u202fjaar en 5\u2007km en 3\u00a0m") == "10\u00a0jaar en 5\u00a0km en 3\u00a0m"
+    assert print_text(" \u200b\n\u00a0 ") == ""
+    once = print_text("Zoe\u0308 zei:\x0b“hoi”\u00ad")
+    assert print_text(once) == once
+
+
+def test_every_kind_of_line_break_starts_a_new_line() -> None:
+    plain = set_text("Een regel.\nNog een regel.\n\nEen nieuwe alinea.", BODY, 150)
+    odd = set_text("Een regel.\u2028Nog een regel.\u2029Een nieuwe alinea.", BODY, 150)
+
+    assert odd == plain
+    assert [line.text for line in odd.lines] == ["Een regel.", "Nog een regel.", "Een nieuwe alinea."]
+
+
+def test_cleaned_text_has_the_width_of_what_is_printed() -> None:
+    clean = set_text("voorleesboek café", BODY, 150)
+    messy = set_text("voor\u00adlees\u200bboek cafe\u0301", BODY, 150)
+
+    assert [line.text for line in messy.lines] == ["voorleesboek café"]
+    assert messy.width_mm == clean.width_mm
 
 
 # ------------------------------------------------------------------ paginering
@@ -459,6 +520,57 @@ def test_cover_without_own_image_uses_the_first_illustration(backend: Backend, p
     assert "cover_image_missing" not in codes(plan.errors)
 
 
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [
+        (lambda backend, image_id: backend.images.set_archived(image_id, True), "gearchiveerd"),
+        (lambda backend, image_id: backend.images.set_status(image_id, "rejected"), "afgekeurd"),
+    ],
+)
+def test_chosen_cover_image_is_never_silently_replaced(backend: Backend, project: Project, change, words: str) -> None:
+    """Valt het gekozen omslagbeeld weg, dan komt er géén ander beeld voor in de plaats: het boek is geblokkeerd."""
+    make_book(backend, project, ["spread"])
+    cover_id = backend.books.get_layout(project.id).data["cover"]["image_id"]
+    assert engine.build_plan(backend, project.id).can_export
+
+    change(backend, cover_id)
+    plan = engine.build_plan(backend, project.id)
+
+    assert [finding.message for finding in plan.errors if finding.code == "cover_image_missing"] != []
+    assert words in next(finding.message for finding in plan.errors if finding.code == "cover_image_missing")
+    assert plan.book.cover_image is None  # dus ook niet de illustratie van de eerste scène
+    assert plan.cover.images == ()
+    with pytest.raises(engine.ExportBlocked):
+        engine.export_final(backend, project.id)
+
+
+@pytest.mark.parametrize("which", ["unknown", "foreign"])
+def test_cover_choice_that_does_not_belong_to_the_book_is_not_replaced_either(
+    backend: Backend, project: Project, which: str
+) -> None:
+    """Een opmaak die naar een onbekend beeld of naar een beeld van een ander project wijst.
+
+    De backend weigert zo'n opmaak; hier staat hij rechtstreeks in de database, zoals na een fout
+    buiten de applicatie om. Ook dan komt er geen ander beeld op het omslag.
+    """
+    make_book(backend, project, ["spread"])
+    other = backend.projects.create("Ander boek")
+    foreign = backend.images.import_generated(other.id, picture(PAGE_150, "#663399"), "elders.png")
+    layout = backend.books.get_layout(project.id)
+    data = {**layout.data, "cover": {**layout.data["cover"], "image_id": 999_999 if which == "unknown" else foreign.id}}
+    with backend.db.write() as conn:
+        conn.execute(
+            "INSERT INTO book_layout_versions (project_id, version_no, data, change_note, created_by, created_at)"
+            " VALUES (?, ?, ?, '', '', '2026-12-14T00:00:00.000Z')",
+            (project.id, layout.version_no + 1, json.dumps(data)),
+        )
+    plan = engine.build_plan(backend, project.id)
+
+    assert "bestaat niet meer" in next(f.message for f in plan.errors if f.code == "cover_image_missing")
+    assert plan.book.cover_image is None
+    assert plan.cover.images == ()
+
+
 # ------------------------------------------------------------------- controles
 
 
@@ -479,6 +591,29 @@ def test_impossible_confirmed_dimensions_block_the_export(backend: Backend, proj
     confirm_spec(backend, page_width_mm=200)  # smaller dan het boek zelf
 
     assert "spec_invalid" in codes(engine.build_plan(backend, project.id).errors)
+
+
+def test_confirmation_only_counts_for_a_complete_set_of_dimensions(backend: Backend, project: Project) -> None:
+    """Een vastgelegde versie die "bevestigd" heet maar niet alle maten bevat, geldt niet als bevestigd.
+
+    Via de backend kan zo'n versie niet meer ontstaan; hier staat hij rechtstreeks in de database.
+    """
+    make_book(backend, project, ["spread"], confirm=False)
+    with backend.db.write() as conn:
+        conn.execute(
+            "INSERT INTO print_spec_versions (product_id, version_no, data, is_confirmed, source_note, created_by, created_at)"
+            " VALUES (?, 1, ?, 1, 'onvolledig', '', '2026-12-14T00:00:00.000Z')",
+            (DEFAULT_SPEC.product_id, '{"page_width_mm": 218.0}'),
+        )
+
+    assert backend.books.get_print_spec(DEFAULT_SPEC.product_id).is_confirmed
+    assert not load_spec(backend).dimensions_confirmed
+    assert "spec_unconfirmed" in codes(engine.build_plan(backend, project.id).errors)
+
+
+def test_overview_says_that_the_bleed_is_assumed_to_be_centred() -> None:
+    bleed = next(fact for fact in DEFAULT_SPEC.facts() if fact.label == "Binnenwerk: afloop")
+    assert "gelijk verdeeld" in bleed.value
 
 
 def test_missing_illustration_blocks_the_export(backend: Backend, project: Project) -> None:
@@ -505,6 +640,46 @@ def test_illustration_file_that_disappeared_is_reported(backend: Backend, projec
     assert finding.scene_id == scene.id
     assert "ontbreekt" in finding.message
     assert "cover_image_missing" in codes(plan.errors)  # het omslag zou hetzelfde beeld gebruiken
+
+
+def test_illustration_file_that_changed_size_is_reported(backend: Backend, project: Project) -> None:
+    """Een afgekapt of vervangen bestand: de vastgelegde maten kloppen dan niet meer met wat er gedrukt zou worden."""
+    scene, image = add_scene(backend, project, size=SPREAD_150, color="#445566")
+    path = backend.images.path(image)
+    path.write_bytes(picture((400, 300), "#aa0000"))  # een ander, veel kleiner beeld op dezelfde plek
+    plan = engine.build_plan(backend, project.id)
+    finding = next(finding for finding in plan.errors if finding.code == "image_missing")
+
+    assert finding.scene_id == scene.id
+    assert "niet meer het bestand dat is geïmporteerd" in finding.message
+    assert plan.interior.pages[1].images == ()  # het verkeerde bestand komt niet op de pagina
+    assert "niet meer het bestand" in next(f.message for f in plan.errors if f.code == "cover_image_missing")
+
+    path.write_bytes(path.read_bytes()[: image.byte_size // 2])  # afgekapt
+    assert "image_missing" in codes(engine.build_plan(backend, project.id).errors)
+
+
+def test_illustration_file_that_is_no_image_anymore_is_reported(backend: Backend, project: Project) -> None:
+    scene, image = add_scene(backend, project, size=SPREAD_150, color="#445566")
+    backend.images.path(image).write_bytes(b"x" * image.byte_size)  # even groot, maar geen beeld meer
+    finding = next(f for f in engine.build_plan(backend, project.id).errors if f.code == "image_missing")
+
+    assert finding.scene_id == scene.id
+    assert "beschadigd of onleesbaar" in finding.message
+
+
+def test_sixteen_bit_greyscale_is_refused_instead_of_printed_white(backend: Backend, project: Project) -> None:
+    """Zo'n beeld zou zonder melding als witte pagina in de PDF komen."""
+    scene, image = add_scene(backend, project, data=grey16_png(PAGE_150))
+    cover = backend.images.import_generated(project.id, grey16_png((1366, 1506), 20000), "omslag.png")
+    set_layout(backend, project, {scene.id: {"template": "page"}}, cover={"image_id": cover.id})
+    plan = engine.build_plan(backend, project.id)
+
+    assert image is not None
+    assert "16 bits" in next(f.message for f in plan.errors if f.code == "image_missing")
+    assert "16 bits" in next(f.message for f in plan.errors if f.code == "cover_image_missing")
+    assert plan.interior.pages[1].images == () and plan.cover.images == ()
+    assert not plan.can_export
 
 
 def test_resolution_too_low_blocks_and_below_target_warns(backend: Backend, project: Project) -> None:
@@ -551,6 +726,17 @@ def test_text_that_does_not_fit_blocks_the_export(backend: Backend, project: Pro
     assert "past niet" in finding.message
 
 
+def test_overflow_message_counts_the_lines_in_proper_dutch(backend: Backend, project: Project) -> None:
+    """Een omslag dat (door een tikfout in de maten) veel te laag is: geen enkele tekst past er nog op."""
+    make_book(backend, project, ["spread"], confirm=False, title="Mila en de verdwenen ster", subtitle="Voor Mila")
+    backend.books.save_print_spec("boek_hc_21x21", {"cover_height_mm": 25.5}, confirmed=False)
+    messages = [f.message for f in engine.build_plan(backend, project.id).errors if f.code == "text_overflow"]
+
+    assert any("De ondertitel past niet in de beschikbare ruimte (1 regel)." in message for message in messages)
+    assert any("De titel past niet in de beschikbare ruimte (2 regels)." in message for message in messages)
+    assert not any("(1 regels)" in message for message in messages)
+
+
 def test_text_fits_better_on_its_own_page(backend: Backend, project: Project) -> None:
     text = " ".join(["Mila kijkt omhoog en telt de sterren, één voor één."] * 9)
     scene, _image = add_scene(backend, project, text=text, size=PAGE_150)
@@ -577,6 +763,52 @@ def test_characters_the_font_lacks_block_the_export(backend: Backend, project: P
     assert finding.scene_id == scene.id
     assert "★" in finding.message
     assert "🦊" in finding.message
+
+
+def test_characters_that_would_print_wrong_never_reach_the_page(backend: Backend, project: Project) -> None:
+    """Tekst uit een tekstverwerker of webpagina: wat op te schonen is, wordt opgeschoond en gedrukt."""
+    messy = "Mila zei:\u2028“Kom, Pip\u00ad!”\u200b\x0bZoe\u0308 lacht.\u3000Klaar."
+    scene, _image = add_scene(backend, project, text=messy)
+    set_layout(backend, project, {scene.id: {"template": "image_right"}})
+    plan = engine.build_plan(backend, project.id)
+    story = next(text for page in plan.interior.pages for text in page.texts if text.role == "story")
+
+    assert "character_not_in_font" not in codes(plan.findings)
+    assert story.text == "Mila zei:\n“Kom, Pip!”\nZoë lacht. Klaar."
+
+
+@pytest.mark.parametrize(("char", "shown"), [("\x92", "U+0092"), ("\x00", "U+0000"), ("x\u0301", "U+0301")])
+def test_what_cannot_be_cleaned_blocks_the_export(backend: Backend, project: Project, char: str, shown: str) -> None:
+    """Een stuurteken of een accent zonder eigen letter komt er niet stilletjes door."""
+    scene, _image = add_scene(backend, project, text=f"Kijk{char} daar!")
+    set_layout(backend, project, {scene.id: {"template": "spread"}})
+    finding = next(f for f in engine.build_plan(backend, project.id).errors if f.code == "character_not_in_font")
+
+    assert finding.scene_id == scene.id
+    assert shown in finding.message
+
+
+def test_text_of_only_invisible_characters_counts_as_no_text(backend: Backend, project: Project) -> None:
+    scene, _image = add_scene(backend, project, text="\u200b\u00ad\ufeff")
+    make_cover = backend.images.import_generated(project.id, picture(PAGE_150, "#1B2A4E"), "omslag.png")
+    set_layout(
+        backend,
+        project,
+        {scene.id: {"template": "page"}},
+        title="\u200b",
+        subtitle="\u00ad",
+        closing_text="\u200b\ufeff",
+        cover={"image_id": make_cover.id},
+    )
+    backend.bible.save_singleton(project.id, "story", {"book_title": "\u2060\u200b"})
+    plan = engine.build_plan(backend, project.id)
+
+    assert "scene_without_text" in codes(plan.warnings)
+    assert all(page.texts == () and page.panels == () for page in plan.interior.pages if page.kind == "scene")
+    assert plan.book.title == project.title  # de onzichtbare "titels" tellen niet: de projectnaam geldt
+    assert (plan.book.subtitle, plan.book.closing_text) == ("", "")
+    assert [text.role for text in plan.interior.pages[0].texts] == ["title"]  # geen lege ondertitel op de titelpagina
+    assert plan.interior.pages[-1].texts == ()  # en geen lege slottekst
 
 
 def test_scene_without_text_is_only_a_warning(backend: Backend, project: Project) -> None:

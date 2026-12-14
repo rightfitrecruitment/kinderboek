@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from ..core.models import Scene
 from . import fonts
 from .layout import TEMPLATE_PAGES, BookInput, InteriorLayout, Page, PlacedImage
 from .printspec import SOURCE_PORTAL
@@ -25,10 +26,35 @@ WARNING = "warning"
 #: Vanaf dit deel van het beeld dat buiten de pagina valt, krijgt de mens een waarschuwing.
 CROP_WARNING_SHARE = 0.15
 
-_IMAGE_PROBLEMS = {
+_REIMPORT = "Importeer het beeld opnieuw bij Gegenereerde beelden en kies het daarna."
+_UNSUPPORTED = (
+    "heeft grijswaarden van 16 bits per pixel; die kunnen we niet betrouwbaar drukken (de pagina zou wit "
+    "worden). Sla het beeld op als gewone PNG of JPEG in RGB (8 bits per kleur) en importeer het opnieuw."
+)
+
+#: Waarom er voor een scène geen bruikbare illustratie is: reden -> melding.
+IMAGE_PROBLEMS = {
     "none_selected": "Er is nog geen illustratie gekozen. Kies er een bij Gegenereerde beelden of Beoordelen.",
     "file_missing": "Het bestand van de gekozen illustratie ontbreekt in de opslag.",
     "file_unreadable": "Het bestand van de gekozen illustratie is beschadigd of onleesbaar.",
+    "file_changed": "Het bestand van de gekozen illustratie is niet meer het bestand dat is geïmporteerd: het is "
+    f"beschadigd of vervangen. {_REIMPORT}",
+    "unsupported_format": f"De gekozen illustratie {_UNSUPPORTED}",
+}
+
+#: Hetzelfde voor het omslag.
+COVER_IMAGE_PROBLEMS = {
+    "none_selected": "Er is geen beeld voor het omslag. Kies eerst een illustratie voor de eerste scène, of kies bij de "
+    "opmaak een omslagbeeld.",
+    "file_missing": "Het bestand van het omslagbeeld ontbreekt in de opslag.",
+    "file_unreadable": "Het bestand van het omslagbeeld is beschadigd of onleesbaar.",
+    "file_changed": "Het bestand van het omslagbeeld is niet meer het bestand dat is geïmporteerd: het is beschadigd of "
+    f"vervangen. {_REIMPORT}",
+    "unsupported_format": f"Het omslagbeeld {_UNSUPPORTED}",
+    "chosen_gone": "Het beeld dat voor het omslag is gekozen, is gearchiveerd of bestaat niet meer. Er wordt niet "
+    "stilletjes een ander beeld gebruikt: kies bij de opmaak een ander omslagbeeld.",
+    "chosen_rejected": "Het beeld dat voor het omslag is gekozen, is afgekeurd. Kies bij de opmaak een ander "
+    "omslagbeeld, of geef het beeld bij Beoordelen weer een andere status.",
 }
 
 
@@ -103,7 +129,7 @@ def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[F
 
     # --- per scène
     for item, placement in zip(book.scenes, interior.placements, strict=True):
-        where = f"Scène {item.scene.position}: {item.scene.title}"
+        where = scene_label(item.scene)
         first_page = placement.pages[0]
         if placement.misaligned:
             found.append(
@@ -119,11 +145,11 @@ def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[F
                 )
             )
         if item.image is None:
-            message = _IMAGE_PROBLEMS.get(item.image_problem, _IMAGE_PROBLEMS["none_selected"])
+            message = IMAGE_PROBLEMS.get(item.image_problem, IMAGE_PROBLEMS["none_selected"])
             found.append(Finding(ERROR, "image_missing", message, where, first_page, item.scene.id))
         for note in item.image_notes:
             found.append(Finding(WARNING, "image_converted", note, where, first_page, item.scene.id))
-        if not item.scene.story_text:
+        if not item.story_text:
             extra = " De tekstpagina blijft dan leeg." if TEMPLATE_PAGES[placement.template] == 2 and placement.template != "spread" else ""
             found.append(
                 Finding(WARNING, "scene_without_text", f"Deze scène heeft geen verhaaltekst.{extra}", where, first_page, item.scene.id)
@@ -140,11 +166,7 @@ def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[F
             Finding(ERROR, "title_missing", "Het boek heeft geen titel. Vul die in bij de opmaak of in de Story Bible (Verhaal).", "Omslag", 0)
         )
     if book.cover_image is None:
-        message = {
-            "none_selected": "Er is geen beeld voor het omslag. Kies eerst een illustratie voor de eerste scène, of kies hier een omslagbeeld.",
-            "file_missing": "Het bestand van het omslagbeeld ontbreekt in de opslag.",
-            "file_unreadable": "Het bestand van het omslagbeeld is beschadigd of onleesbaar.",
-        }.get(book.cover_image_problem, "Er is geen beeld voor het omslag.")
+        message = COVER_IMAGE_PROBLEMS.get(book.cover_image_problem, COVER_IMAGE_PROBLEMS["none_selected"])
         found.append(Finding(ERROR, "cover_image_missing", message, "Omslag", 0))
     for note in book.cover_image_notes:
         found.append(Finding(WARNING, "image_converted", note, "Omslag", 0))
@@ -166,6 +188,8 @@ def _check_page(page: Page, book: BookInput, seen: set[tuple]) -> list[Finding]:
         needed_min = _needed_pixels(placed, spec.dpi_min)
         needed_target = _needed_pixels(placed, spec.dpi_target)
         size = f"{placed.image.width} × {placed.image.height} pixels"
+        # De halve DPI speling hoort bij het afronden in de melding: een beeld dat "op 150 DPI" komt
+        # (149,6 afgerond) keuren we niet af met de tekst "150 DPI; het minimum is 150".
         if placed.dpi < spec.dpi_min - 0.5:
             found.append(
                 Finding(
@@ -225,20 +249,24 @@ def _check_page(page: Page, book: BookInput, seen: set[tuple]) -> list[Finding]:
                 Finding(
                     ERROR,
                     "text_overflow",
-                    f"{what} past niet in de beschikbare ruimte ({len(text.lines)} regels). {_OVERFLOW_ADVICE.get(text.role, 'Kort de tekst in.')}",
+                    f"{what} past niet in de beschikbare ruimte ({_line_count(len(text.lines))}). "
+                    f"{_OVERFLOW_ADVICE.get(text.role, 'Kort de tekst in.')}",
                     where,
                     page.number,
                     page.scene_id,
                 )
             )
-        missing = fonts.missing_characters(text.text, text.style.font)
-        if missing:
+        unprintable = fonts.unprintable_characters(text.text, text.style.font)
+        if unprintable:
+            shown = " ".join(fonts.show_character(char) for char in unprintable[:12])
             found.append(
                 Finding(
                     ERROR,
                     "character_not_in_font",
-                    f"{what} bevat tekens die het lettertype niet heeft: {' '.join(missing[:12])}. "
-                    "In druk worden dat lege blokjes. Haal ze weg of vervang ze.",
+                    f"{what} bevat tekens die niet goed gedrukt kunnen worden: {shown}. Het lettertype heeft ze "
+                    "niet (in druk worden dat lege blokjes), of het zijn onzichtbare stuurtekens of losse accenten. "
+                    "Haal ze weg of vervang ze; een teken dat je niet ziet (U+…) verdwijnt als je het woord "
+                    "eromheen opnieuw typt.",
                     where,
                     page.number,
                     page.scene_id,
@@ -264,6 +292,15 @@ _OVERFLOW_ADVICE = {
     "closing": "Kort de slottekst in.",
     "back": "Kort de tekst op de achterkant in.",
 }
+
+
+def scene_label(scene: Scene) -> str:
+    """Hoe een scène in een bevinding heet: "Scène 3: De tuin"."""
+    return f"Scène {scene.position}: {scene.title}"
+
+
+def _line_count(count: int) -> str:
+    return "1 regel" if count == 1 else f"{count} regels"
 
 
 def _needed_pixels(placed: PlacedImage, dpi: int) -> str:

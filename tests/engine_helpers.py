@@ -7,6 +7,7 @@ illustratie over twee pagina's 428 × 216 mm.
 from __future__ import annotations
 
 import io
+import struct
 from collections.abc import Sequence
 from functools import lru_cache
 
@@ -41,6 +42,58 @@ def picture(size: tuple[int, int], color: str = "#2F5D3A", *, pattern: bool = Fa
     buffer = io.BytesIO()
     image.save(buffer, "PNG", compress_level=1)
     return buffer.getvalue()
+
+
+def encoded(image: Image.Image, image_format: str = "PNG", **options) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, image_format, **options)
+    return buffer.getvalue()
+
+
+def grey16_png(size: tuple[int, int], value: int = 30000) -> bytes:
+    """Een PNG met grijswaarden van 16 bits per pixel (middengrijs bij de standaardwaarde)."""
+    return encoded(Image.frombytes("I;16", size, struct.pack("<H", value) * (size[0] * size[1])))
+
+
+def wide_gamut_profile() -> bytes:
+    """Een klein ICC-kleurprofiel met de kleurruimte van Adobe RGB (1998): níét sRGB.
+
+    Zelf opgebouwd (ICC-versie 2, matrixprofiel), zodat de tests geen profielbestand van buiten nodig hebben.
+    """
+
+    def fixed(value: float) -> bytes:
+        return struct.pack(">i", round(value * 65536))
+
+    def xyz(x: float, y: float, z: float) -> bytes:
+        return b"XYZ " + bytes(4) + fixed(x) + fixed(y) + fixed(z)
+
+    name = b"Testprofiel breed kleurbereik\0"
+    description = b"desc" + bytes(4) + struct.pack(">I", len(name)) + name + bytes(78)
+    curve = b"curv" + bytes(4) + struct.pack(">IH", 1, round(563 / 256 * 256)) + bytes(2)  # gamma 2,2
+    tags = [
+        (b"desc", description),
+        (b"cprt", b"text" + bytes(4) + b"test\0"),
+        (b"wtpt", xyz(0.9642, 1.0, 0.8249)),
+        (b"rXYZ", xyz(0.60974, 0.31111, 0.01947)),
+        (b"gXYZ", xyz(0.20528, 0.62567, 0.06087)),
+        (b"bXYZ", xyz(0.14919, 0.06322, 0.74457)),
+        (b"rTRC", curve),
+        (b"gTRC", curve),
+        (b"bTRC", curve),
+    ]
+    table, body, offset = b"", b"", 128 + 4 + 12 * len(tags)
+    for signature, data in tags:
+        data += bytes(-len(data) % 4)
+        table += signature + struct.pack(">II", offset, len(data))
+        body += data
+        offset += len(data)
+    header = (
+        struct.pack(">I", offset) + b"lcms" + struct.pack(">I", 0x02100000) + b"mntrRGB XYZ "
+        + struct.pack(">6H", 2026, 12, 14, 0, 0, 0) + b"acspAPPL" + bytes(24)
+        + fixed(0.9642) + fixed(1.0) + fixed(0.8249) + b"lcms" + bytes(44)
+    )
+    assert len(header) == 128
+    return header + struct.pack(">I", len(tags)) + table + body
 
 
 def add_scene(

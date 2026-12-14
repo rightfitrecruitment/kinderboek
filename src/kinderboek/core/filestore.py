@@ -146,7 +146,9 @@ class FileStore:
     def put_pdf(self, data: bytes) -> tuple[str, int]:
         """Bewaar een PDF-bestand en geef ``(sha256, grootte in bytes)`` terug.
 
-        Net als bij afbeeldingen: dezelfde inhoud wordt maar één keer opgeslagen en nooit overschreven.
+        Net als bij afbeeldingen wordt dezelfde inhoud maar één keer opgeslagen. Staat het bestand
+        er al, dan rekenen we na of het nog klopt: een beschadigd bestand wordt hersteld, zodat een
+        nieuwe export nooit naar een kapotte PDF verwijst.
         """
         if not isinstance(data, bytes) or not data.startswith(b"%PDF-"):
             raise ValidationError("Dit is geen PDF-bestand.")
@@ -154,9 +156,8 @@ class FileStore:
             limit_mb = MAX_PDF_BYTES // (1024 * 1024)
             raise ValidationError(f"Het PDF-bestand is groter dan {limit_mb} MB.")
         sha256 = hashlib.sha256(data).hexdigest()
-        target = self.path(sha256, PDF_EXTENSION)
-        if not (target.is_file() and target.stat().st_size == len(data)):
-            _write_atomically(target, data)
+        if self.check(sha256, PDF_EXTENSION) != "ok":
+            _write_atomically(self.path(sha256, PDF_EXTENSION), data)
         return sha256, len(data)
 
     # ------------------------------------------------------------------- lezen

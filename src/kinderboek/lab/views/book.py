@@ -34,9 +34,8 @@ _FACT_STATUS = {
     "own": ("Eigen keuze", "gray"),
 }
 
-#: De maten die de drukker bepaalt, en de marges die we zelf kiezen (sleutels uit taxonomy.PRINT_SPEC_FIELDS).
-_PRINTER_FIELDS = ("page_width_mm", "page_height_mm", "cover_base_width_mm", "cover_height_mm", "cover_wrap_mm")
-_OWN_FIELDS = ("safe_margin_mm", "cover_safe_margin_mm")
+#: De marges die we zelf kiezen; de maten die de drukker bepaalt staan in taxonomy.PRINT_SPEC_PRINTER_FIELDS.
+_OWN_FIELDS = tuple(key for key in taxonomy.PRINT_SPEC_FIELDS if key not in taxonomy.PRINT_SPEC_PRINTER_FIELDS)
 
 
 def render() -> None:
@@ -154,7 +153,11 @@ def _preview(b: Backend, project: Project, plan: BookPlan) -> None:
             "snijlijn. De preview wordt gemaakt met dezelfde code als de drukklare PDF, alleen met verkleinde beelden."
         )
 
-    items = _preview_items(str(b.data_dir), project.id, plan.fingerprint, mode == "print")
+    try:
+        items = _preview_items(str(b.data_dir), project.id, plan.fingerprint, mode == "print")
+    except KinderboekError as exc:  # bijvoorbeeld een bronbestand dat niet meer te lezen is
+        st.error(ui.esc(exc), icon=":material/error:")
+        return
     (cover_label, cover_pages, cover_image), spreads = items[0], items[1:]
     with st.container(border=True):
         st.image(cover_image, caption=cover_label, width="stretch")
@@ -269,17 +272,27 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
         )
 
         st.markdown("**Het omslag**")
-        images = b.images.list(project.id, kind="generated")
+        images = [image for image in b.images.list(project.id, kind="generated") if image.status != "rejected"]
         _scene_ids, scene_name = ui.scene_choices(project.id)
         image_labels = {image.id: ui.image_label(image, scene_name) for image in images}
         image_options = [None, *image_labels]
         image_key = f"{prefix}__cover_image"
         ui.keep_choice(image_key, image_options, cover["image_id"] if cover["image_id"] in image_labels else None)
+        if cover["image_id"] is not None and cover["image_id"] not in image_labels:
+            st.warning(
+                "Het beeld dat voor het omslag was gekozen, is afgekeurd of gearchiveerd. Er wordt niet stilletjes "
+                "een ander beeld gebruikt: kies hieronder een ander beeld (of “Automatisch”) en sla de opmaak op.",
+                icon=":material/image_not_supported:",
+            )
         columns = st.columns(2)
+        # "Geen keuze" (None) betekent hier: automatisch. Streamlit toont bij None de tekst van
+        # ``placeholder`` (standaard Engels), daarom staat dezelfde tekst er twee keer.
+        automatic = "Automatisch: de illustratie van de eerste scène"
         cover_image_id = columns[0].selectbox(
             "Illustratie op het omslag",
             image_options,
-            format_func=lambda image_id: image_labels.get(image_id, "Automatisch: de illustratie van de eerste scène"),
+            format_func=lambda image_id: image_labels.get(image_id, automatic),
+            placeholder=automatic,
             key=image_key,
             help="Importeer een apart omslagbeeld bij Gegenereerde beelden (zonder scène) en kies het hier. "
             "Voor alleen de voorkant is een staand beeld het mooist.",
@@ -420,18 +433,30 @@ def _spec(b: Backend, plan: BookPlan) -> None:
             icon=":material/straighten:",
         )
 
+    st.caption(
+        "Let op bij het overnemen: de opmaak gaat ervan uit dat het boek midden op de PDF-pagina van het binnenwerk "
+        "staat, dus dat de afloop links en rechts gelijk is, en boven en onder ook. Verdeelt de drukker de afloop "
+        "anders (bijvoorbeeld geen afloop aan de rugkant), bevestig dan niet: dat vraagt eerst een aanpassing van "
+        "de opmaak. Bevestigen kan alleen met alle vijf de maten van de drukker."
+    )
+
     stored = b.books.get_print_spec(spec.product_id)
     prefix = f"book_spec_v{stored.version_no if stored else 0}"
     values: dict[str, float] = {}
+    lowest, highest = 0.1, taxonomy.MAX_PRINT_SPEC_MM
+    sections = (
+        ("Maten van de drukker (in millimeters)", taxonomy.PRINT_SPEC_PRINTER_FIELDS),
+        ("Eigen veiligheidsmarges voor tekst", _OWN_FIELDS),
+    )
     with st.form(f"form_{prefix}"):
-        for heading, keys in (("Maten van de drukker (in millimeters)", _PRINTER_FIELDS), ("Eigen veiligheidsmarges voor tekst", _OWN_FIELDS)):
+        for heading, keys in sections:
             st.markdown(f"**{heading}**")
             for column, key in ui.grid(keys, 3):
                 values[key] = column.number_input(
                     taxonomy.PRINT_SPEC_FIELDS[key],
-                    min_value=0.1,
-                    max_value=2000.0,
-                    value=float(getattr(spec, key)),
+                    min_value=lowest,
+                    max_value=highest,
+                    value=min(max(float(getattr(spec, key)), lowest), highest),
                     step=0.5,
                     format="%.2f",
                     key=f"{prefix}__{key}",
@@ -497,8 +522,12 @@ def _export(b: Backend, project: Project, plan: BookPlan) -> None:
         proof_key = f"book_proof_{project.id}"
         if st.button("Proef maken", key=f"{proof_key}_make", icon=":material/draft:"):
             st.session_state[proof_key] = plan.fingerprint
+        proof = None
         if st.session_state.get(proof_key) == plan.fingerprint:
-            interior, cover = _proof_pdfs(str(b.data_dir), project.id, plan.fingerprint)
+            with ui.error_box():  # bijvoorbeeld een bronbestand dat niet meer te lezen is
+                proof = _proof_pdfs(str(b.data_dir), project.id, plan.fingerprint)
+        if proof is not None:
+            interior, cover = proof
             with st.container(horizontal=True):
                 st.download_button(
                     f"Binnenwerk ({ui.fmt_bytes(len(interior))})",
@@ -547,7 +576,7 @@ def _export(b: Backend, project: Project, plan: BookPlan) -> None:
                 with st.spinner("De drukklare PDF's worden gemaakt en nagemeten …"):
                     export = engine.export_final(b, project.id, note=note, actor=ui.actor())
             except engine.ExportBlocked as exc:
-                # De bestanden zijn gemaakt maar bij het nameten afgekeurd: er is niets vastgelegd.
+                # Tegengehouden bij het narekenen van de bronbestanden of het nameten van de PDF's: er is niets vastgelegd.
                 st.error(ui.esc(exc), icon=":material/error:")
                 for finding in exc.findings:
                     st.markdown(_finding_line(finding))
@@ -595,12 +624,12 @@ def _exports(b: Backend, project: Project, plan: BookPlan, title: str) -> None:
 
 
 def _export_downloads(b: Backend, export: BookExport, title: str) -> None:
-    paths = {part: b.books.export_path(export, part) for part in ("interior", "cover")}
-    missing = [part for part, path in paths.items() if not path.is_file()]
-    if missing:
+    """Zet de twee bestanden klaar. De backend rekent ze na: wat je downloadt is de vastgelegde export."""
+    try:
+        files = {part: b.books.read_export(export, part) for part in ("interior", "cover")}
+    except KinderboekError as exc:
         st.warning(
-            "Een bestand van deze export ontbreekt in de opslag. Kijk bij Systeem (controle van de opslag) "
-            "en maak zo nodig een nieuwe export.",
+            f"{ui.esc(exc)} Kijk ook bij Systeem (controle van de opslag).",
             icon=":material/broken_image:",
         )
         return
@@ -608,7 +637,7 @@ def _export_downloads(b: Backend, export: BookExport, title: str) -> None:
         for part, label in (("interior", "Binnenwerk"), ("cover", "Omslag")):
             st.download_button(
                 f"{label} (PDF)",
-                paths[part].read_bytes(),
+                files[part],
                 file_name=engine.export_filename(title, part),
                 mime="application/pdf",
                 key=f"book_export_{export.id}_{part}",

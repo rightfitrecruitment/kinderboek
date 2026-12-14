@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PIL import Image, ImageCms, ImageOps
 
+from ..core.errors import KinderboekError
+from ..core.models import ImageRecord
 from .typeset import Box
 
 JPEG_QUALITY_PRINT = 95
@@ -25,14 +27,41 @@ JPEG_QUALITY_PREVIEW = 82
 
 _SRGB_PROFILE = ImageCms.createProfile("sRGB")
 
+#: De soorten beeld die we betrouwbaar naar sRGB omzetten: zwart-wit, grijs, palet, RGB en CMYK,
+#: met of zonder transparantie. Wat hier niet bij staat (grijswaarden van 16 bits per pixel) zou
+#: zonder foutmelding als een volledig witte pagina in de PDF komen, en wordt daarom geweigerd.
+SUPPORTED_MODES = frozenset({"1", "L", "LA", "P", "PA", "RGB", "RGBA", "CMYK"})
+
+#: Wat Pillow kan melden bij een beschadigd of afgekapt bestand.
+READ_ERRORS = (OSError, SyntaxError, ValueError, Image.DecompressionBombError)
+
+
+class UnsupportedImage(ValueError):
+    """Het bestand is leesbaar, maar heeft een soort pixels die we niet goed kunnen drukken."""
+
+
+class ImageUnreadable(KinderboekError):
+    """Een bronbestand kon bij het maken van de PDF niet worden ingelezen."""
+
+    def __init__(self, image: ImageRecord) -> None:
+        self.image = image
+        name = f" ({image.original_filename})" if image.original_filename else ""
+        super().__init__(
+            f"Beeld {image.id}{name} kon niet worden ingelezen: het bestand is beschadigd of heeft een formaat dat "
+            "niet gedrukt kan worden. Controleer de opslag bij Systeem en importeer het beeld zo nodig opnieuw."
+        )
+
 
 def source_notes(path: Path) -> tuple[str, ...]:
     """Bijzonderheden van een bronbestand die de mens moet weten vóór het drukken.
 
-    Leest alleen de kop van het bestand, niet de pixels. Een onleesbaar bestand geeft een ``OSError``.
+    Leest alleen de kop van het bestand, niet de pixels. Een onleesbaar bestand geeft een ``OSError``,
+    een soort beeld dat we niet goed kunnen drukken een ``UnsupportedImage``.
     """
     notes: list[str] = []
     with Image.open(path) as image:
+        if image.mode not in SUPPORTED_MODES:
+            raise UnsupportedImage(image.mode)
         if _has_alpha(image):
             notes.append("Het beeld heeft doorzichtige delen; die worden wit in druk.")
         if image.mode == "CMYK":
@@ -47,6 +76,8 @@ def source_notes(path: Path) -> tuple[str, ...]:
 def load_rgb(path: Path) -> Image.Image:
     """Open een beeld zoals je het ziet (EXIF-draaiing toegepast), als sRGB zonder transparantie."""
     with Image.open(path) as opened:
+        if opened.mode not in SUPPORTED_MODES:
+            raise UnsupportedImage(opened.mode)
         image = ImageOps.exif_transpose(opened)
         image.load()
     icc = image.info.get("icc_profile")
@@ -55,6 +86,8 @@ def load_rgb(path: Path) -> Image.Image:
         flattened = Image.new("RGB", rgba.size, "white")
         flattened.paste(rgba, mask=rgba.getchannel("A"))
         image = flattened
+    elif image.mode in ("P", "1"):
+        image = image.convert("RGB")  # een palet eerst uitschrijven, anders kan het kleurprofiel niet worden toegepast
     name = _profile_name(icc)
     if icc and name and "srgb" not in name.lower() and image.mode in ("RGB", "CMYK", "L"):
         try:

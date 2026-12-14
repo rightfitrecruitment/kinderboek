@@ -8,17 +8,29 @@ import re
 
 import numpy as np
 import pytest
-from engine_helpers import PAGE_150, SPREAD_150, SPREAD_300, add_scene, codes, confirm_spec, make_book, picture, set_layout
+from engine_helpers import (
+    PAGE_150,
+    SPREAD_300,
+    add_scene,
+    codes,
+    confirm_spec,
+    encoded,
+    grey16_png,
+    make_book,
+    picture,
+    set_layout,
+    wide_gamut_profile,
+)
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, RectangleObject
 from reportlab.pdfgen import canvas
 
 from kinderboek import engine
-from kinderboek.core import Backend, Project, ValidationError
+from kinderboek.core import Backend, KinderboekError, Project, ValidationError
 from kinderboek.demo_book import create_demo_book
 from kinderboek.engine import book as book_module
-from kinderboek.engine import fonts, preview
+from kinderboek.engine import fonts, imaging, preview
 from kinderboek.engine.layout import cover_geometry
 from kinderboek.engine.pdf import PROOF_LABEL, inspect_pdf, verify_pdf
 from kinderboek.engine.printspec import MM
@@ -124,6 +136,16 @@ def test_story_text_is_real_text_on_top_of_the_untouched_illustration(backend: B
     assert pixels.reshape(-1, 3).mean(axis=0) == pytest.approx((0x2F, 0x5D, 0x3A), abs=2)
 
 
+def test_messy_text_is_printed_clean(backend: Backend, project: Project) -> None:
+    """Onzichtbare tekens uit een tekstverwerker komen niet als blokje, streepje of gat in de PDF."""
+    messy = "Mila zei:\u2028“Kom, Pip\u00ad!”\u200b\x0bZoe\u0308 lacht.\u3000Klaar."
+    scene, _image = add_scene(backend, project, text=messy, size=PAGE_150)
+    set_layout(backend, project, {scene.id: {"template": "page"}})
+    plan = engine.build_plan(backend, project.id)
+
+    assert page_text(engine.render_interior(backend, plan), 2) == "Mila zei: “Kom, Pip!” Zoë lacht. Klaar."
+
+
 def test_text_panel_is_drawn_between_illustration_and_text(backend: Backend, project: Project) -> None:
     scene, _image = add_scene(backend, project, size=PAGE_150, color="#1F3B73")
     set_layout(backend, project, {scene.id: {"template": "page", "text_place": "bottom", "text_style": "panel"}})
@@ -223,6 +245,37 @@ def test_transparent_and_cmyk_images_are_converted_to_plain_rgb(backend: Backend
     assert pixels[800, 800] == pytest.approx((200, 30, 30), abs=6)
     ((cmyk_pixels, _, _),) = placed_images(pdf, 3)
     assert cmyk_pixels[600, 600, 0] > 180 > cmyk_pixels[600, 600, 1]  # rood gebleven, als RGB
+
+
+def test_colour_profile_is_applied_to_palette_images_too(backend: Backend, project: Project) -> None:
+    """Een beeld met een eigen kleurprofiel wordt omgerekend naar sRGB, ook als het een palet-PNG is."""
+    profile = wide_gamut_profile()
+    plain = Image.new("RGB", PAGE_150, (200, 60, 40))
+    full, _ = add_scene(backend, project, "RGB met profiel", data=encoded(plain, icc_profile=profile, compress_level=1))
+    palette, _ = add_scene(backend, project, "Palet met profiel", data=encoded(plain.quantize(8), icc_profile=profile))
+    without, _ = add_scene(backend, project, "Zonder profiel", data=encoded(plain.quantize(4)))
+    set_layout(backend, project, {scene.id: {"template": "page"} for scene in (full, palette, without)})
+
+    plan = engine.build_plan(backend, project.id)
+    notes = {finding.scene_id: finding.message for finding in plan.warnings if finding.code == "image_converted"}
+    assert "Testprofiel" in notes[full.id] and "Testprofiel" in notes[palette.id]
+    assert without.id not in notes
+
+    pdf = engine.render_interior(backend, plan)
+    colours = [placed_images(pdf, number)[0][0][600, 600] for number in (2, 3, 4)]
+    assert colours[0] == pytest.approx((231, 57, 34), abs=4)  # (200, 60, 40) in het brede profiel is dit in sRGB
+    assert colours[1] == pytest.approx(colours[0], abs=4)  # het paletbeeld krijgt dezelfde omrekening
+    assert colours[2] == pytest.approx((200, 60, 40), abs=4)  # zonder profiel blijft de kleur wat hij is
+
+
+def test_unsupported_pixels_never_become_a_white_page(backend: Backend, project: Project, tmp_path) -> None:
+    path = tmp_path / "grijs16.png"
+    path.write_bytes(grey16_png((64, 64)))
+
+    with pytest.raises(imaging.UnsupportedImage):
+        imaging.load_rgb(path)
+    with pytest.raises(imaging.UnsupportedImage):
+        imaging.source_notes(path)
 
 
 # ------------------------------------------------------------------- nameten
@@ -397,6 +450,60 @@ def test_export_is_refused_when_a_file_does_not_measure_up(
     assert backend.books.list_exports(project.id) == []
 
 
+def test_export_checks_every_source_file_against_its_recorded_hash(backend: Backend, project: Project) -> None:
+    """Een bestand dat na het importeren is veranderd (zelfde grootte, andere pixels) komt nooit in de drukklare PDF."""
+    scenes = make_book(backend, project, ["spread", "page"])
+    image = engine.build_plan(backend, project.id).book.scenes[1].image
+    path = backend.images.path(image)
+    original = path.read_bytes()
+    damaged = bytearray(original)
+    damaged[len(damaged) // 2] ^= 0xFF  # één byte anders, midden in het bestand
+    path.write_bytes(bytes(damaged))
+
+    assert engine.build_plan(backend, project.id).can_export  # de snelle controle ziet dit niet ...
+    with pytest.raises(engine.ExportBlocked) as blocked:  # ... de export rekent elk bestand na
+        engine.export_final(backend, project.id)
+
+    assert codes(blocked.value.findings) == ["image_missing"]
+    assert blocked.value.findings[0].scene_id == scenes[1].id
+    assert "niet meer het bestand dat is geïmporteerd" in blocked.value.findings[0].message
+    assert backend.books.list_exports(project.id) == []
+    assert list(backend.data_dir.rglob("*.pdf")) == []
+
+    path.write_bytes(original)
+    assert engine.export_final(backend, project.id).page_count == 24
+
+
+def test_export_checks_the_cover_image_against_its_recorded_hash(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread"])
+    cover = engine.build_plan(backend, project.id).book.cover_image
+    data = bytearray(backend.images.path(cover).read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    backend.images.path(cover).write_bytes(bytes(data))
+
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id)
+
+    assert codes(blocked.value.findings) == ["cover_image_missing"]
+    assert backend.books.list_exports(project.id) == []
+
+
+def test_unreadable_source_gives_a_clear_error_instead_of_a_crash(backend: Backend, project: Project) -> None:
+    """Een bestand dat even groot is gebleven maar niet meer te decoderen is: een nette melding, geen ruwe fout."""
+    scene, image = add_scene(backend, project, data=picture(PAGE_150, "#335577", pattern=True))
+    set_layout(backend, project, {scene.id: {"template": "page"}})
+    plan = engine.build_plan(backend, project.id)
+    path = backend.images.path(image)
+    data = bytearray(path.read_bytes())
+    data[200 : len(data) - 200] = bytes(len(data) - 400)  # de kop blijft heel, de pixels zijn weg
+    path.write_bytes(bytes(data))
+
+    for quality in ("print", "preview"):
+        with pytest.raises(imaging.ImageUnreadable, match=f"Beeld {image.id}"):
+            engine.render_interior(backend, plan, quality=quality)
+    assert issubclass(imaging.ImageUnreadable, KinderboekError)  # het Production Lab toont dit als melding
+
+
 def test_export_filenames_are_plain() -> None:
     assert engine.export_filename("Mila en de verdwenen ster", "interior") == "mila-en-de-verdwenen-ster-binnenwerk.pdf"
     assert engine.export_filename("Zoë's café!", "cover", proof=True) == "zoe-s-cafe-omslag-PROEF.pdf"
@@ -422,7 +529,7 @@ def test_preview_of_an_incomplete_book_shows_what_is_missing(backend: Backend, p
     plan = engine.build_plan(backend, project.id)
     pdf = engine.render_interior(backend, plan, quality="preview")
 
-    assert "Nog geen illustratie gekozen" in page_text(pdf, 2)
+    assert "Hier ontbreekt de illustratie" in page_text(pdf, 2)
     assert inspect_pdf(engine.render_cover(backend, plan, quality="preview")).page_count == 1
 
 
@@ -460,6 +567,18 @@ def test_preview_lays_the_pages_side_by_side_like_the_book(backend: Backend, pro
     as_file = preview.book_view(plan.interior.pages, rasters, guides=True)
     assert as_file[1].image.width == 2 * rasters[0].width + 6  # volledige pagina's, met wit ertussen
     assert as_file[1].image.height == rasters[0].height
+
+
+def test_preview_survives_dimensions_that_cannot_be_right(backend: Backend, project: Project) -> None:
+    """Met onmogelijke maten (een tikfout) meldt de controle een fout; de preview mag daar niet op stuklopen."""
+    make_book(backend, project, ["spread"], confirm=False)
+    backend.books.save_print_spec("boek_hc_21x21", {"cover_height_mm": 25.5}, confirmed=False)
+    plan = engine.build_plan(backend, project.id)
+    assert "spec_invalid" in codes(plan.errors)
+
+    raster = preview.rasterize(engine.render_cover(backend, plan, quality="preview"))[0]
+    assert preview.cover_view(plan.cover, raster).image.size == raster.size  # niet bij te snijden: zoals hij is
+    assert preview.cover_view(plan.cover, raster, guides=True).image.size == raster.size
 
 
 def test_cover_preview_shows_the_outside_of_the_book(backend: Backend, project: Project) -> None:

@@ -1,4 +1,4 @@
-"""Lettertypen: aanmelden bij ReportLab, tekst meten en ontbrekende tekens opsporen.
+"""Lettertypen: aanmelden bij ReportLab, tekst meten en niet-drukbare tekens opsporen.
 
 De lettertypebestanden staan in ``fonts/`` naast dit bestand en worden altijd **ingesloten** in de
 PDF. De veertien standaardlettertypen van PDF (Helvetica, Times ...) gebruiken we nooit: die worden
@@ -8,6 +8,7 @@ niet ingesloten, en dan bepaalt de drukker hoe de tekst eruitziet.
 from __future__ import annotations
 
 import threading
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,7 +74,32 @@ def descent_mm(key: str, size_pt: float) -> float:
     return abs(_face(key).descent) / 1000 * size_pt / MM
 
 
-def missing_characters(text: str, key: str) -> list[str]:
-    """Tekens die het lettertype niet heeft. In druk zouden dat lege blokjes worden."""
+def unprintable_characters(text: str, key: str) -> list[str]:
+    """Tekens in ``text`` die niet goed gedrukt kunnen worden.
+
+    Drie soorten:
+
+    - tekens die het lettertype niet heeft (emoji, symbolen): in druk worden dat lege blokjes;
+    - stuurtekens en onzichtbare opmaaktekens: die horen niet op papier, en wat ze in druk doen
+      (niets, een blokje, twee woorden aan elkaar) is niet te voorspellen;
+    - losse accenten die niet met hun letter tot één teken zijn samengevoegd: die kunnen we niet
+      netjes boven de letter zetten.
+
+    Bedoeld voor tekst die al door ``typeset.print_text`` is gegaan: alleen de gewone spatie en de
+    Enter worden overgeslagen. Elke andere "witruimte" moet dus echt in het lettertype zitten.
+    """
     glyphs = _face(key).charToGlyph
-    return sorted({char for char in text if not char.isspace() and ord(char) not in glyphs})
+    found: set[str] = set()
+    for char in text:
+        if char in " \n":
+            continue
+        category = unicodedata.category(char)
+        if ord(char) not in glyphs or category in ("Cc", "Cf", "Zl", "Zp") or category.startswith("M"):
+            found.add(char)
+    return sorted(found)
+
+
+def show_character(char: str) -> str:
+    """Een teken zoals je het in een melding kunt lezen: zichtbaar als zichzelf, anders als U+2028."""
+    visible = char.isprintable() and not unicodedata.category(char).startswith("M")
+    return char if visible else f"U+{ord(char):04X}"

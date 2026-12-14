@@ -94,8 +94,16 @@ def _prepare(page: Page, raster: Image.Image, *, guides: bool) -> Image.Image:
     def px(box: Box) -> tuple[int, int, int, int]:
         return (round(box.x * scale), round(box.y * scale), round(box.right * scale) - 1, round(box.bottom * scale) - 1)
 
+    def drawable(box: Box | None) -> bool:
+        # Bij maten die niet kunnen kloppen (een tikfout in de drukspecificatie) kan een vlak
+        # "binnenstebuiten" staan. De controle meldt dat; de preview slaat zo'n vlak dan over.
+        if box is None:
+            return False
+        left, top, right, bottom = px(box)
+        return right >= left and bottom >= top
+
     if not guides:
-        if page.guides.trim is None:
+        if not drawable(page.guides.trim):
             return raster
         left, top, right, bottom = px(page.guides.trim)
         return raster.crop((left, top, right + 1, bottom + 1))
@@ -105,8 +113,9 @@ def _prepare(page: Page, raster: Image.Image, *, guides: bool) -> Image.Image:
     for x in page.guides.folds:
         draw.line((round(x * scale), 0, round(x * scale), image.height), fill=FOLD_COLOR, width=1)
     for safe in page.guides.safe:
-        draw.rectangle(px(safe), outline=SAFE_COLOR, width=1)
-    if page.guides.trim is not None:
+        if drawable(safe):
+            draw.rectangle(px(safe), outline=SAFE_COLOR, width=1)
+    if drawable(page.guides.trim):
         draw.rectangle(px(page.guides.trim), outline=TRIM_COLOR, width=2)
     return image
 

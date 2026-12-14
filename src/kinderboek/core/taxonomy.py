@@ -430,6 +430,20 @@ PRINT_SPEC_FIELDS: dict[str, str] = {
     "cover_safe_margin_mm": "Omslag: veilige marge voor tekst",
 }
 
+#: De maten die de drukker bepaalt. Bevestigen kan alleen als ze er alle vijf bij staan: anders zou
+#: iemand "bevestigd" kunnen zetten op maten die niemand heeft overgenomen. De andere twee velden
+#: zijn onze eigen veiligheidsmarges.
+PRINT_SPEC_PRINTER_FIELDS: tuple[str, ...] = (
+    "page_width_mm",
+    "page_height_mm",
+    "cover_base_width_mm",
+    "cover_height_mm",
+    "cover_wrap_mm",
+)
+
+#: Ruime bovengrens voor één maat van een drukproduct, om tikfouten (2180 in plaats van 218) te weigeren.
+MAX_PRINT_SPEC_MM = 2000.0
+
 # ----------------------------------------------------------------------------
 # Logboek
 # ----------------------------------------------------------------------------
