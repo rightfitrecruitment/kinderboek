@@ -26,7 +26,9 @@ packages = ["src/kinderboek"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = "-ra --strict-markers"
+# tests/adversarial bevat geparkeerde, niet nagekeken stresstests (zie de README in die map).
+# Draai ze bewust met: python -m pytest tests/adversarial
+addopts = "-ra --strict-markers --ignore=tests/adversarial"
 markers = [
     "ui: tests die de Streamlit-schermen zonder browser doorlopen (iets trager)",
 ]
