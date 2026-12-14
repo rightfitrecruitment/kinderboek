@@ -306,10 +306,14 @@ ISSUE_SEVERITIES: dict[str, str] = {
     "high": "Ernstig",
 }
 
+#: Afhandeling van een geconstateerde fout. 'wont_fix' = bewust zo gelaten; 'withdrawn' = de
+#: melding bleek achteraf onterecht. Dat onderscheid is nodig om straks eerlijk te kunnen
+#: meten wat een automatische controle heeft gemist.
 ISSUE_STATUSES: dict[str, str] = {
     "open": "Open",
     "resolved": "Opgelost",
     "wont_fix": "Geaccepteerd",
+    "withdrawn": "Ingetrokken",
 }
 
 # ----------------------------------------------------------------------------
@@ -345,6 +349,44 @@ ISSUE_DETECTORS: dict[str, str] = {
 
 SCORE_MIN = 1
 SCORE_MAX = 5
+
+# ----------------------------------------------------------------------------
+# Logboek
+# ----------------------------------------------------------------------------
+
+#: Leesbare omschrijving per soort gebeurtenis in het logboek (tabel ``events``).
+EVENT_LABELS: dict[str, str] = {
+    "project.created": "Project aangemaakt",
+    "project.updated": "Projectgegevens gewijzigd",
+    "project.archived": "Project gearchiveerd",
+    "project.unarchived": "Project teruggezet",
+    "entity.created": "Story Bible-onderdeel toegevoegd",
+    "entity.version_added": "Story Bible-onderdeel gewijzigd",
+    "entity.restored": "Oude versie hersteld",
+    "entity.archived": "Story Bible-onderdeel gearchiveerd",
+    "entity.unarchived": "Story Bible-onderdeel teruggezet",
+    "scene.created": "Scène toegevoegd",
+    "scene.version_added": "Scène gewijzigd",
+    "scene.restored": "Oude scèneversie hersteld",
+    "scene.reordered": "Volgorde van scènes gewijzigd",
+    "scene.archived": "Scène gearchiveerd",
+    "scene.unarchived": "Scène teruggezet",
+    "prompt.created": "Prompt aangemaakt",
+    "prompt.updated": "Promptgegevens gewijzigd",
+    "prompt.version_added": "Promptversie toegevoegd",
+    "prompt_version.status_changed": "Status van promptversie gewijzigd",
+    "prompt.archived": "Prompt gearchiveerd",
+    "prompt.unarchived": "Prompt teruggezet",
+    "image.imported": "Afbeelding geïmporteerd",
+    "image.updated": "Gegevens van afbeelding gewijzigd",
+    "image.status_changed": "Status van afbeelding gewijzigd",
+    "image.archived": "Afbeelding gearchiveerd",
+    "image.unarchived": "Afbeelding teruggezet",
+    "review.added": "Beoordeling vastgelegd",
+    "issue.added": "Fout vastgelegd",
+    "issue.status_changed": "Afhandeling van fout gewijzigd",
+    "snapshot.created": "Snapshot van de Story Bible gemaakt",
+}
 
 
 def require_choice(value: str, choices: dict[str, str], what: str) -> str:
