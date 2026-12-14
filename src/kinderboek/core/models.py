@@ -209,6 +209,54 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
+class BookLayout:
+    """Eén opgeslagen versie van de opmaak van een boek (zie ``taxonomy.DEFAULT_BOOK_LAYOUT``)."""
+
+    id: int
+    project_id: int
+    version_no: int
+    data: dict
+    change_note: str
+    created_by: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class PrintSpecVersion:
+    """Eén vastgelegde versie van de aanleverspecificatie van de drukker voor een product."""
+
+    id: int
+    product_id: str
+    version_no: int
+    data: dict  # maten in millimeters, sleutels uit taxonomy.PRINT_SPEC_FIELDS
+    is_confirmed: bool
+    source_note: str
+    created_by: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class BookExport:
+    """Een definitieve export: twee PDF-bestanden plus de verantwoording van wat erin zit."""
+
+    id: int
+    project_id: int
+    layout_version_id: int | None  # None: het boek is gemaakt met de standaardopmaak
+    print_spec_version_id: int | None
+    page_count: int
+    interior_sha256: str
+    interior_bytes: int
+    cover_sha256: str
+    cover_bytes: int
+    fingerprint: str
+    manifest: dict
+    note: str
+    is_archived: bool
+    created_by: str
+    created_at: str
+
+
+@dataclass(frozen=True)
 class Event:
     id: int
     project_id: int | None
@@ -418,4 +466,49 @@ def event_from_row(row: sqlite3.Row) -> Event:
         details=from_json(row["details"]),
         actor=row["actor"],
         occurred_at=row["occurred_at"],
+    )
+
+
+def book_layout_from_row(row: sqlite3.Row) -> BookLayout:
+    return BookLayout(
+        id=row["id"],
+        project_id=row["project_id"],
+        version_no=row["version_no"],
+        data=from_json(row["data"]),
+        change_note=row["change_note"],
+        created_by=row["created_by"],
+        created_at=row["created_at"],
+    )
+
+
+def print_spec_version_from_row(row: sqlite3.Row) -> PrintSpecVersion:
+    return PrintSpecVersion(
+        id=row["id"],
+        product_id=row["product_id"],
+        version_no=row["version_no"],
+        data=from_json(row["data"]),
+        is_confirmed=bool(row["is_confirmed"]),
+        source_note=row["source_note"],
+        created_by=row["created_by"],
+        created_at=row["created_at"],
+    )
+
+
+def book_export_from_row(row: sqlite3.Row) -> BookExport:
+    return BookExport(
+        id=row["id"],
+        project_id=row["project_id"],
+        layout_version_id=row["layout_version_id"],
+        print_spec_version_id=row["print_spec_version_id"],
+        page_count=row["page_count"],
+        interior_sha256=row["interior_sha256"],
+        interior_bytes=row["interior_bytes"],
+        cover_sha256=row["cover_sha256"],
+        cover_bytes=row["cover_bytes"],
+        fingerprint=row["fingerprint"],
+        manifest=from_json(row["manifest"]),
+        note=row["note"],
+        is_archived=bool(row["is_archived"]),
+        created_by=row["created_by"],
+        created_at=row["created_at"],
     )

@@ -12,11 +12,14 @@ Gebruik van buitenaf loopt via ``Backend``:
 from .backend import Backend, SystemInfo
 from .errors import KinderboekError, NotFoundError, ValidationError
 from .models import (
+    BookExport,
+    BookLayout,
     Entity,
     EntityVersion,
     Event,
     ImageRecord,
     Issue,
+    PrintSpecVersion,
     Project,
     ProjectStats,
     Prompt,
@@ -29,6 +32,8 @@ from .models import (
 
 __all__ = [
     "Backend",
+    "BookExport",
+    "BookLayout",
     "Entity",
     "EntityVersion",
     "Event",
@@ -36,6 +41,7 @@ __all__ = [
     "Issue",
     "KinderboekError",
     "NotFoundError",
+    "PrintSpecVersion",
     "Project",
     "ProjectStats",
     "Prompt",

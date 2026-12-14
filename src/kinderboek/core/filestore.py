@@ -1,4 +1,4 @@
-"""Bestandsopslag voor afbeeldingen.
+"""Bestandsopslag voor afbeeldingen (en voor de PDF-bestanden van een export).
 
 Kernidee: *inhoud-geadresseerd* opslaan. De bestandsnaam is de SHA-256-hash van de inhoud:
 
@@ -41,6 +41,11 @@ ALLOWED_FORMATS: dict[str, tuple[str, str]] = {
     "WEBP": ("webp", "image/webp"),
 }
 ALLOWED_EXTENSIONS = frozenset(ext for ext, _ in ALLOWED_FORMATS.values())
+
+#: Drukklare PDF-bestanden van een export staan in dezelfde opslag, met dezelfde garanties.
+PDF_EXTENSION = "pdf"
+MAX_PDF_BYTES = 500 * 1024 * 1024
+STORED_EXTENSIONS = ALLOWED_EXTENSIONS | {PDF_EXTENSION}
 
 #: Standaardmaten (langste zijde in pixels) voor verkleinde kopieën.
 THUMBNAIL_PX = 480
@@ -138,12 +143,28 @@ class FileStore:
             is_new=not already_stored,
         )
 
+    def put_pdf(self, data: bytes) -> tuple[str, int]:
+        """Bewaar een PDF-bestand en geef ``(sha256, grootte in bytes)`` terug.
+
+        Net als bij afbeeldingen: dezelfde inhoud wordt maar één keer opgeslagen en nooit overschreven.
+        """
+        if not isinstance(data, bytes) or not data.startswith(b"%PDF-"):
+            raise ValidationError("Dit is geen PDF-bestand.")
+        if len(data) > MAX_PDF_BYTES:
+            limit_mb = MAX_PDF_BYTES // (1024 * 1024)
+            raise ValidationError(f"Het PDF-bestand is groter dan {limit_mb} MB.")
+        sha256 = hashlib.sha256(data).hexdigest()
+        target = self.path(sha256, PDF_EXTENSION)
+        if not (target.is_file() and target.stat().st_size == len(data)):
+            _write_atomically(target, data)
+        return sha256, len(data)
+
     # ------------------------------------------------------------------- lezen
 
     def path(self, sha256: str, ext: str) -> Path:
         """Het pad van een opgeslagen bestand. Controleert de invoer, zodat een pad
         nooit buiten de opslagmap kan wijzen."""
-        if not _SHA256_RE.match(sha256) or ext not in ALLOWED_EXTENSIONS:
+        if not _SHA256_RE.match(sha256) or ext not in STORED_EXTENSIONS:
             raise ValidationError("Ongeldige bestandsverwijzing.")
         return self.files_dir / sha256[:2] / f"{sha256}.{ext}"
 

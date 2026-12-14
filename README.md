@@ -2,10 +2,15 @@
 
 Productiesysteem voor hoogwaardige, volledig gepersonaliseerde kinderboeken.
 
-**Stand van zaken:** de centrale opslag met versiebeheer en het interne *Production Lab* werken.
-Je kunt er een boek mee **voorbereiden, vastleggen en beoordelen**. Het systeem **genereert zelf nog
-niets**: er zijn geen AI-koppelingen, er is geen opmaak en geen PDF. Teksten schrijf je zelf; beelden
-maak je buiten het systeem en importeer je met de hand. Zie [Voortgang](#voortgang).
+**Stand van zaken:** de centrale opslag met versiebeheer, het interne *Production Lab* en de
+**opmaak met PDF-export** werken. Je kunt een boek voorbereiden, beoordelen, opmaken, als preview
+bekijken en exporteren als twee drukklare PDF-bestanden (binnenwerk en omslag) voor een hardcover van
+21 × 21 cm. Het systeem **genereert zelf nog niets**: er zijn geen AI-koppelingen. Teksten schrijf je
+zelf; beelden maak je buiten het systeem en importeer je met de hand. Zie [Voortgang](#voortgang).
+
+> **Eerst doen vóór het eerste echte boek:** de exacte PDF-maten van de drukker staan alleen in de
+> besloten omgeving van Print API. Tot je die hebt overgenomen en bevestigd, maakt het systeem wel
+> previews en proeven, maar geen definitieve export. Zie [Maten van de drukker](#maten-van-de-drukker).
 
 Alle gegevens in dit project zijn fictief.
 
@@ -17,7 +22,8 @@ Nodig: Python 3.11 of nieuwer.
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-python -m kinderboek.demo          # optioneel: maakt een fictief voorbeeldproject aan
+python -m kinderboek.demo          # optioneel: fictief voorbeeldproject (onaf, om de schermen te leren kennen)
+python -m kinderboek.demo_book     # optioneel: fictief voorbeeldboek dat compleet is (12 scènes, 24 pagina's)
 streamlit run app.py               # opent het Production Lab op http://localhost:8501
 ```
 
@@ -38,18 +44,22 @@ Tests draaien: `python -m pytest`
 | Kwaliteit | Vergelijken | Beelden naast elkaar zetten (per onderdeel, per scène, hele boek) |
 | | Beoordelen | Oordeel en scores per beeld; afwijkingen vastleggen |
 | | Fouten | Alle geconstateerde fouten met afhandeling |
+| Boek | Opmaak en export | Het boek opmaken, als preview bekijken, controleren en exporteren als drukklare PDF |
 | Beheer | Versies en logboek | Momentopnamen van de hele Story Bible; wie deed wat wanneer |
 | | Systeem | Waar staat de data, reservekopie maken, gegevens controleren |
 
 ## Hoe zit het in elkaar
 
 ```
-Production Lab (Streamlit)        later: webshop, orchestrator, production engine
-            \                          /
-             v                        v
-        kinderboek.core.Backend    <- de enige toegang tot de data
-             |             |
-     SQLite-database    afbeeldingen op schijf
+Production Lab (Streamlit)              later: webshop, orchestrator
+        |            \                      /            |
+        |             v                    v             |
+        |     kinderboek.engine  (opmaak, controle, PDF) |
+        |                      |                         |
+        v                      v                         v
+            kinderboek.core.Backend    <- de enige toegang tot de data
+                  |             |
+          SQLite-database    afbeeldingen en PDF-bestanden op schijf
 ```
 
 De belangrijkste keuzes, met de reden erbij:
@@ -57,6 +67,10 @@ De belangrijkste keuzes, met de reden erbij:
 - **Eén backend voor alles.** Het Lab bevat alleen schermen. Alle regels en alle opslag zitten in
   `kinderboek.core`, dat niets van Streamlit weet. De latere webshop gebruikt dus exact dezelfde code
   en dezelfde data; het Lab kan geen apart productiesysteem worden.
+- **Eén engine voor elk boek.** Opmaak, controle en PDF zitten in `kinderboek.engine`. Die heeft geen
+  eigen opslag en geen eigen schermen: hij leest de scènes, teksten en gekozen illustraties uit de
+  backend en legt een export daar ook weer vast. Het Lab roept dezelfde functies aan als later de
+  webshop.
 - **SQLite plus bestanden.** Eén databasebestand en een map met afbeeldingen: niets te installeren,
   makkelijk te kopiëren. Overstappen naar een databaseserver kan later zonder de schermen te raken.
 - **Opslaan maakt een nieuwe versie.** Oude versies blijven staan en zijn terug te zetten. Zo kun je
@@ -70,10 +84,106 @@ De belangrijkste keuzes, met de reden erbij:
 
 De mappenstructuur en de werkafspraken staan in [CLAUDE.md](CLAUDE.md).
 
+## Van scènes naar een drukklaar boek
+
+Product: **Print API "Boek Hardcover 21 x 21 cm"** (productcode `boek_hc_21x21`), voorlopig 24 pagina's.
+
+### Werkwijze
+
+1. *Verhaal en scènes*: de tekst per scène. Het aantal scènes is vrij.
+2. *Gegenereerde beelden*: importeer per scène een illustratie en **kies** er één. Importeer een apart
+   omslagbeeld zonder scène.
+3. *Opmaak en export → Opmaak*: titel, omslag en per scène een indeling. Opslaan maakt een nieuwe versie.
+4. *Preview*: het hele boek als dubbele pagina's, of als drukbestand met hulplijnen (snijlijn, veilige
+   zone, vouwen). Onder elke dubbele pagina staat wat de controle ervan vindt.
+5. *Drukspecificatie*: eenmalig de maten van de drukker overnemen en bevestigen (zie hieronder).
+6. *Export*: een **proef** kan altijd (verkleinde beelden, gele balk "PROEF"). De **definitieve export**
+   kan alleen zonder blokkerende fouten. Die maakt twee PDF-bestanden, meet ze na en legt ze vast.
+   De bestanden lever je zelf aan bij de drukker; er is geen koppeling.
+
+### De vier indelingen per scène
+
+| Indeling | Pagina's | Illustratie | Tekst |
+|----------|----------|-------------|-------|
+| Twee pagina's, tekst in het beeld | 2 | één beeld over beide pagina's | in het beeld, links of rechts, boven of onder |
+| Illustratie links, tekst rechts | 2 | linkerpagina | op de witte rechterpagina |
+| Tekst links, illustratie rechts | 2 | rechterpagina | op de witte linkerpagina |
+| Eén pagina, tekst in het beeld | 1 | één pagina | in het beeld, boven of onder |
+
+Pagina 1 is de titelpagina, de laatste pagina de slotpagina; de scènes staan ertussen. Een scène van
+twee pagina's moet op een even (linker)pagina beginnen, anders liggen de helften niet naast elkaar. De
+controle meldt dat.
+
+**Tekst is altijd een aparte laag.** De illustratie komt ongewijzigd in de PDF; de tekst wordt er als
+echte, doorzoekbare tekst overheen gezet (lettertype Andika, ingesloten). Je kunt de tekst dus blijven
+wijzigen zonder een nieuw beeld te maken. Vraag het beeldmodel daarom om illustraties **zonder tekst**.
+
+### Hoe groot moeten de illustraties zijn
+
+De drukker adviseert 150–300 DPI. Onder 150 DPI houdt de controle de export tegen; tussen 150 en 300
+krijg je een waarschuwing. Beelden worden nooit kunstmatig vergroot.
+
+| Gebruik | Minimaal (150 DPI) | Voor de scherpste druk (300 DPI) | Verhouding |
+|---------|--------------------|-----------------------------------|------------|
+| Eén pagina | 1288 × 1276 pixels | 2575 × 2552 pixels | bijna vierkant |
+| Twee pagina's | 2528 × 1276 pixels | 5056 × 2552 pixels | ongeveer 2 : 1 |
+| Omslag, alleen voorkant | 1366 × 1506 pixels | 2732 × 3012 pixels | staand |
+
+Deze getallen horen bij de voorlopige maten hieronder en veranderen mee als je andere maten bevestigt.
+Een beeld met een andere verhouding wordt vanuit het midden bijgesneden; vanaf 15 % verlies meldt de
+controle dat.
+
+### Wat de controle doet
+
+Blokkerend (geen definitieve export): maten van de drukker niet bevestigd of ongeldig · ongeldig aantal
+pagina's · de inhoud past niet in het aantal pagina's · geen scènes · een scène van twee pagina's begint
+op een rechterpagina · illustratie ontbreekt of het bestand is weg · resolutie onder 150 DPI · tekst
+past niet in zijn vak · een teken dat niet in het lettertype zit · geen titel · geen omslagbeeld.
+Ná het maken wordt de PDF zelf nagemeten: aantal pagina's, paginamaten (tot op 0,05 mm), ingesloten
+lettertypen, kleurruimte (alleen RGB), geen transparantie, geen lagen, geen beveiliging, bestandsgrootte.
+
+Waarschuwing (jij beslist): lege pagina's · resolutie tussen 150 en 300 DPI · veel bijgesneden · beeld
+is omgezet naar sRGB of een transparante achtergrond is wit gemaakt · scène zonder tekst.
+
+Dit zijn **technische** controles. Of een illustratie inhoudelijk klopt, beoordeel je bij *Beoordelen*.
+
+### Maten van de drukker
+
+Gecontroleerd op de openbare pagina's van Print API (gelezen op 14 december 2026):
+
+| Onderdeel | Waarde | Bron |
+|-----------|--------|------|
+| Formaat van het boek | 210 × 210 mm, hardcover | printapi.nl/drukwerk/hardcover-boeken |
+| Aantal pagina's | 24 t/m 200, in stappen van 2 | printapi.nl/drukwerk/hardcover-boeken |
+| Aanleveren | twee losse PDF's: omslag en binnenwerk; binnenwerk als losse pagina's | printapi.nl/faq |
+| Snijtekens | niet plaatsen | printapi.nl/faq |
+| Kleur | sRGB | printapi.nl/faq |
+| Resolutie | advies 150–300 DPI | printapi.nl/faq |
+| Bestandsgrootte | richtlijn: hooguit 500 MB | printapi.nl/faq |
+| Rugdikte | 6 mm bij 24–36 pagina's, oplopend tot 18 mm bij 192–200 | printapi.nl/rugdiktes |
+| Kneep | 10 mm aan weerszijden van de rug | printapi.nl/faq |
+| Omslagbreedte | basisbreedte + wat de rug dikker is dan de dunste rug; afwijking tot 1,5 mm toegestaan | printapi.nl/rugdiktes |
+
+**Niet openbaar, dus voorlopig** (afgeleid van het officiële A5-voorbeeldbestand):
+
+| Onderdeel | Voorlopige waarde | Aanname |
+|-----------|-------------------|---------|
+| Binnenwerk, één PDF-pagina | 218 × 216 mm | 4 mm afloop links en rechts, 3 mm boven en onder |
+| Omslag-PDF bij 24–36 pagina's | 478,5 × 255 mm | |
+| Omgevouwen rand van het omslag | 20 mm rondom | |
+
+De echte waarden staan in de omgeving van Print API (portal.printapi.nl → productenlijst →
+aanleverspecificaties van "Boek Hardcover 21 x 21 cm"; alleen na inloggen). Neem ze over in
+*Opmaak en export → Drukspecificatie*, vermeld de bron en vink de bevestiging aan. Wijken ze af, dan
+past de opmaak zich aan; controleer daarna de preview opnieuw.
+
+De veilige zone voor tekst is een eigen keuze: 12 mm vanaf de snijlijn en 16 mm aan de rugkant
+(binnenwerk), 10 mm vanaf rand, omvouw en kneep (omslag). Ook die pas je aan bij *Drukspecificatie*.
+
 ## Waar staat je data
 
-In de map `data/` van dit project (database `kinderboek.db` en de map `files/`). Die map staat niet
-in git. Een andere plek kies je met de omgevingsvariabele `KINDERBOEK_DATA_DIR`. Een reservekopie van
+In de map `data/` van dit project (database `kinderboek.db` en de map `files/` met afbeeldingen en
+geëxporteerde PDF-bestanden). Die map staat niet in git. Een andere plek kies je met de omgevingsvariabele `KINDERBOEK_DATA_DIR`. Een reservekopie van
 de database maak je in het scherm *Systeem*; neem voor een volledige kopie de hele datamap mee.
 
 API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-bestand (staat in
@@ -84,36 +194,58 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 ### Gebouwd en getest
 
 - **Centrale backend** (`src/kinderboek/core/`): projecten, Story Bible met versies, scènes,
-  prompts met statussen, beelden met herkomst, beoordelingen, fouten, momentopnamen, logboek.
-- **Production Lab** (`src/kinderboek/lab/`): de dertien schermen uit de tabel hierboven.
-- **Voorbeeldproject** (`python -m kinderboek.demo`): fictief, met getekende placeholders die
-  duidelijk als "geen AI" zijn gemarkeerd.
-- **Automatische tests** (`python -m pytest`): 131 tests, alle geslaagd. 104 voor opslag, versiebeheer
-  en de regels van het datamodel (waaronder een test die het programma echt afsluit en opnieuw start)
-  en 27 rooktests voor de schermen.
-- **Eenmalige controle in een echte browser** (14 december 2026): een klikroute van 40 stappen door
-  alle schermen, van project aanmaken tot reservekopie, is geslaagd. Na het stoppen en opnieuw starten
-  van de applicatie stonden alle gegevens er nog. Het klikscript zit niet in deze repository.
+  prompts met statussen, beelden met herkomst, beoordelingen, fouten, momentopnamen, logboek, en
+  sinds deze stap ook de opmaak per boek (met versies), de maten van de drukker en de exports.
+- **Opmaak en PDF-export** (`src/kinderboek/engine/`): paginering voor een variabel aantal scènes,
+  vier indelingen, tekst als aparte laag, omslag met rug en kneep, de controle vóór het drukken, twee
+  drukklare PDF-bestanden, een proef en de preview.
+- **Production Lab** (`src/kinderboek/lab/`): de veertien schermen uit de tabel hierboven.
+- **Voorbeelden**: `python -m kinderboek.demo` (onaf project) en `python -m kinderboek.demo_book`
+  (compleet boek). Fictief, met getekende placeholders die duidelijk als "geen AI" zijn gemarkeerd.
+- **Automatische tests** (`python -m pytest`): 275 tests, alle geslaagd. 144 voor opslag, versiebeheer
+  en de regels van het datamodel, 95 voor opmaak, controle en PDF, en 36 voor de schermen (waaronder
+  één die via het scherm een compleet boek exporteert).
+- **Controle van de tests zelf**: 28 fouten zijn met opzet in de opmaakcode gezet (bijvoorbeeld een
+  verschoven beeldhelft of een overgeslagen controle). De tests vingen ze alle 28.
+- **Visuele controle** (14 december 2026): alle pagina's van het voorbeeldboek zijn als beeld
+  bekeken, in boekweergave en als drukbestand met hulplijnen, plus uitvergrotingen van tekst en omslag.
+  Het scherm *Opmaak en export* is in een echte browser doorlopen: proef maken, maten bevestigen,
+  exporteren, downloaden, opmaak wijzigen en terugzetten. De gedownloade bestanden zijn nagemeten:
+  24 pagina's van 218 × 216 mm en een omslag van 478,5 × 255 mm, alle lettertypen ingesloten.
+- **Snelheid** (voorbeeldboek, 24 pagina's op 300 DPI): definitieve export ruim 3 seconden;
+  binnenwerk 5,5 MB, omslag 0,5 MB.
 
 ### Nog niet gebouwd
 
 - Koppelingen met taal- en beeldmodellen (er wordt niets gegenereerd).
-- Opmaak en PDF: er komt nog geen boek uit het systeem.
-- Orchestrator, production engine en automatische kwaliteitscontrole.
-- Webshop, betalingen en drukwerk.
+- Automatische kwaliteitscontrole van de illustraties.
+- Orchestrator en de rest van de production engine (personalisatie, verhaal, storyboard).
+- Webshop, betalingen en automatisch bestellen bij de drukker.
 
 ### Bekende beperkingen
 
+- **De definitieve export is geblokkeerd tot de maten van de drukker zijn bevestigd.** Zie
+  [Maten van de drukker](#maten-van-de-drukker). De voorlopige maten zijn niet officieel.
+- Er is nog **geen echt boek gedrukt**. De PDF's zijn nagemeten en bekeken, niet door Print API
+  gecontroleerd. Bestel eerst één proefexemplaar.
+- De rug is effen: er komt geen tekst op (bij 24 pagina's is de rug 6 mm).
+- Eén lettertype (Andika) en vaste lettergroottes (14, 16, 18 of 20 punten). Tekst wordt niet
+  afgebroken met een streepje en nooit automatisch verkleind: past het niet, dan meldt de controle dat.
+- De PDF bevat geen kleurprofiel; beelden worden wel naar sRGB omgezet, zoals de drukker vraagt.
+- Geen schutbladen, paginanummers of colofon.
 - Bedoeld voor één gebruiker op één computer; er is geen login.
 - Alleen getest op Linux met Python 3.13; nog niet op Windows of macOS.
-- De schermen zijn alleen met rooktests afgedekt. Klikgedrag is één keer met de hand in een browser
-  gecontroleerd; die controle zit niet in de automatische tests.
+- Klikgedrag van de schermen is met de hand in een browser gecontroleerd; die controle zit niet in
+  de automatische tests. Het klikscript zit niet in deze repository.
 - In `tests/adversarial/` staan automatisch geschreven stresstests die niet zijn nagekeken. Ze wijzen
   op ongeveer 38 mogelijke zwakke plekken bij uitzonderlijke invoer. Geen daarvan is bevestigd en
-  geen daarvan staat het maken van een boek in de weg. `python -m pytest` slaat deze map over.
+  geen daarvan staat het maken van een boek in de weg. `python -m pytest` slaat deze map over; ze
+  blijven bewaard voor latere beoordeling (stand: 268 geslaagd, 80 verwacht mislukt).
 
-### Voorgestelde volgende stap (nog niet akkoord)
+### Kortste weg naar het eerste gedrukte boek
 
-De kortste weg naar een eerste compleet boek is **PDF-export**: het boek samenstellen uit de
-scèneteksten en de gekozen beelden in één vaste opmaak. Tekst en beelden komen dan nog met de hand
-in het systeem; daarna volgt als eerste automatisering het genereren van beelden via één beeldmodel.
+1. Maten overnemen uit de omgeving van Print API en bevestigen bij *Drukspecificatie*.
+2. Verhaal en scèneteksten invoeren; illustraties (zonder tekst) laten maken op de maten uit de tabel
+   hierboven, importeren en per scène kiezen.
+3. Opmaken, preview nalopen, proef laten lezen.
+4. Definitief exporteren en één proefexemplaar bestellen.

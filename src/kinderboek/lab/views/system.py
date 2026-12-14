@@ -28,7 +28,8 @@ def render() -> None:
         st.subheader("Opslag", anchor=False)
         st.caption(
             "Alles staat lokaal in één map: de database met alle gegevens en versies, en de map files met de "
-            "afbeeldingen. De map cache bevat alleen verkleinde kopieën en mag altijd weg."
+            "afbeeldingen en de geëxporteerde PDF-bestanden. De map cache bevat alleen verkleinde kopieën en mag "
+            "altijd weg."
         )
         st.code(str(info.data_dir), language=None)
         st.caption(
@@ -37,8 +38,8 @@ def render() -> None:
 
         st.subheader("Reservekopie", anchor=False)
         st.caption(
-            "Maakt een veilige kopie van de database in de submap backups. De afbeeldingen zitten daar niet in: "
-            "kopieer voor een volledige back-up de hele gegevensmap."
+            "Maakt een veilige kopie van de database in de submap backups. De afbeeldingen en PDF-bestanden zitten "
+            "daar niet in: kopieer voor een volledige back-up de hele gegevensmap."
         )
         if st.button("Reservekopie van de database maken", icon=":material/backup:"):
             with ui.error_box():
@@ -47,7 +48,8 @@ def render() -> None:
 
         st.subheader("Controle", anchor=False)
         st.caption(
-            "Controleert de database en rekent van elke afbeelding na of het bestand nog aanwezig en ongewijzigd is."
+            "Controleert de database en rekent van elke afbeelding en elke geëxporteerde PDF na of het bestand nog "
+            "aanwezig en ongewijzigd is."
         )
         if st.button("Gegevens controleren", icon=":material/fact_check:"):
             with st.spinner("Bezig met controleren"):
@@ -67,16 +69,17 @@ def render() -> None:
             "- Prompts met versies: experimenteel en goedgekeurd voor productie zijn gescheiden\n"
             "- Referentiebeelden en handmatig geïmporteerde generaties, met herkomst\n"
             "- Vergelijken, beoordelen en fouten vastleggen\n"
-            "- Snapshots van de hele Story Bible en een onveranderlijk logboek"
+            "- Snapshots van de hele Story Bible en een onveranderlijk logboek\n"
+            "- Het boek opmaken, als preview bekijken en exporteren als drukklare PDF (binnenwerk en omslag), "
+            "met een controle die de export tegenhoudt bij blokkerende fouten"
         )
         st.subheader("Wat nog niet is gebouwd", anchor=False)
         st.markdown(
             "- Koppelingen met taalmodellen en beeldmodellen (genereren gebeurt nu buiten dit systeem)\n"
-            "- Automatische vergelijkende kwaliteitscontrole\n"
-            "- Opmaak en PDF-export\n"
-            "- Webshop, betalingen en print-on-demand"
+            "- Automatische vergelijkende kwaliteitscontrole van de illustraties\n"
+            "- Webshop, betalingen en automatisch bestellen bij de drukker (de PDF's lever je nu zelf aan)"
         )
         st.caption(
-            "Het Production Lab en de latere webshop gebruiken dezelfde backend (kinderboek.core). "
-            "Dit scherm heeft geen eigen opslag of productielogica."
+            "Het Production Lab en de latere webshop gebruiken dezelfde backend (kinderboek.core) en dezelfde "
+            "Production Engine (kinderboek.engine). Het Lab heeft geen eigen opslag of productielogica."
         )

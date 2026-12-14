@@ -351,6 +351,86 @@ SCORE_MIN = 1
 SCORE_MAX = 5
 
 # ----------------------------------------------------------------------------
+# Opmaak van het boek
+# ----------------------------------------------------------------------------
+
+#: Indeling van één scène in het boek. Wat een indeling precies doet (aantal pagina's,
+#: plaats van beeld en tekst) staat in ``kinderboek.engine.layout``.
+LAYOUT_TEMPLATES: dict[str, str] = {
+    "spread": "Twee pagina's, tekst in het beeld",
+    "image_left": "Illustratie links, tekst rechts",
+    "image_right": "Tekst links, illustratie rechts",
+    "page": "Eén pagina, tekst in het beeld",
+}
+
+#: Op welke pagina van een dubbele pagina de tekst staat (alleen bij "spread").
+LAYOUT_TEXT_PAGES: dict[str, str] = {
+    "left": "Linkerpagina",
+    "right": "Rechterpagina",
+}
+
+#: Waar de tekst in het beeld staat (bij "spread" en "page", en voor de titel op het omslag).
+LAYOUT_TEXT_PLACES: dict[str, str] = {
+    "top": "Boven",
+    "bottom": "Onder",
+}
+
+#: Hoe tekst in een beeld leesbaar blijft. Er wordt nooit iets in de illustratie zelf gebakken.
+LAYOUT_TEXT_STYLES: dict[str, str] = {
+    "panel": "Licht vlak, donkere tekst",
+    "dark": "Donkere tekst op het beeld",
+    "light": "Witte tekst op het beeld",
+}
+
+COVER_LAYOUTS: dict[str, str] = {
+    "front": "Illustratie op de voorkant, effen achterkant",
+    "wrap": "Eén illustratie over voor- en achterkant",
+}
+
+#: Lettergrootte van de verhaaltekst in punten. Eén grootte voor het hele boek.
+LAYOUT_FONT_SIZES: tuple[int, ...] = (14, 16, 18, 20)
+
+#: De opmaak van een scène waarvoor nog niets is gekozen.
+DEFAULT_SCENE_LAYOUT: dict[str, str] = {
+    "template": "spread",
+    "text_page": "right",
+    "text_place": "bottom",
+    "text_style": "panel",
+}
+
+#: De opmaak van een boek waarvoor nog niets is opgeslagen. Lege teksten betekenen:
+#: neem de titel en de opdracht over uit de Story Bible.
+DEFAULT_BOOK_LAYOUT: dict = {
+    "page_count": 24,
+    "font_size": 16,
+    "title": "",
+    "subtitle": "",
+    "dedication": "",
+    "closing_text": "",
+    "back_text": "",
+    "cover": {
+        "image_id": None,
+        "layout": "front",
+        "color": "#22304A",
+        "title_place": "top",
+        "title_style": "light",
+    },
+    "scenes": {},
+}
+
+#: De maten uit de aanleverspecificatie van de drukker die per product vastgelegd kunnen worden
+#: (alles in millimeters). De betekenis en de standaardwaarden staan in ``kinderboek.engine.printspec``.
+PRINT_SPEC_FIELDS: dict[str, str] = {
+    "page_width_mm": "Binnenwerk: breedte van één PDF-pagina",
+    "page_height_mm": "Binnenwerk: hoogte van één PDF-pagina",
+    "cover_base_width_mm": "Omslag: breedte van de PDF bij de dunste rug",
+    "cover_height_mm": "Omslag: hoogte van de PDF",
+    "cover_wrap_mm": "Omslag: rand die wordt omgevouwen (afloop)",
+    "safe_margin_mm": "Binnenwerk: veilige marge voor tekst vanaf de snijlijn",
+    "cover_safe_margin_mm": "Omslag: veilige marge voor tekst",
+}
+
+# ----------------------------------------------------------------------------
 # Logboek
 # ----------------------------------------------------------------------------
 
@@ -386,6 +466,9 @@ EVENT_LABELS: dict[str, str] = {
     "issue.added": "Fout vastgelegd",
     "issue.status_changed": "Afhandeling van fout gewijzigd",
     "snapshot.created": "Snapshot van de Story Bible gemaakt",
+    "book.layout_saved": "Opmaak van het boek opgeslagen",
+    "book.exported": "Drukklare PDF's geëxporteerd",
+    "print_spec.saved": "Drukspecificatie vastgelegd",
 }
 
 

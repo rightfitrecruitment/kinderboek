@@ -19,6 +19,7 @@ from pathlib import Path
 
 from ..config import default_data_dir
 from .bible import BibleService
+from .books import EXPORT_PARTS, BookService
 from .db import Database
 from .errors import KinderboekError
 from .filestore import FileStore
@@ -89,6 +90,7 @@ class Backend:
         self.images = ImageService(self.db, self.files)
         self.reviews = ReviewService(self.db)
         self.snapshots = SnapshotService(self.db)
+        self.books = BookService(self.db, self.files)
         self.settings = SettingsService(self.db)
 
     # ------------------------------------------------------------------ beheer
@@ -122,4 +124,7 @@ class Backend:
         for image, problem in self.images.file_problems():
             description = "ontbreekt" if problem == "missing" else "is beschadigd (hash klopt niet)"
             problems.append(f"Bestand van afbeelding #{image.id} {description}.")
+        for export, part, problem in self.books.export_file_problems():
+            description = "ontbreekt" if problem == "missing" else "is beschadigd (hash klopt niet)"
+            problems.append(f"PDF-bestand ({EXPORT_PARTS[part].lower()}) van export #{export.id} {description}.")
         return problems

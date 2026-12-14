@@ -1,0 +1,502 @@
+"""Tests voor de PDF-export: tekenen, nameten, de definitieve export, de proef en de preview."""
+
+from __future__ import annotations
+
+import dataclasses
+import io
+import re
+
+import numpy as np
+import pytest
+from engine_helpers import PAGE_150, SPREAD_150, SPREAD_300, add_scene, codes, confirm_spec, make_book, picture, set_layout
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, RectangleObject
+from reportlab.pdfgen import canvas
+
+from kinderboek import engine
+from kinderboek.core import Backend, Project, ValidationError
+from kinderboek.demo_book import create_demo_book
+from kinderboek.engine import book as book_module
+from kinderboek.engine import fonts, preview
+from kinderboek.engine.layout import cover_geometry
+from kinderboek.engine.pdf import PROOF_LABEL, inspect_pdf, verify_pdf
+from kinderboek.engine.printspec import MM
+
+_IMAGE_RE = re.compile(rb"([-\d.]+) 0 0 ([-\d.]+) ([-\d.]+) ([-\d.]+) cm\s+/(\S+) Do")
+
+
+def placed_images(pdf: bytes, page_number: int) -> list[tuple[np.ndarray, float, float]]:
+    """De beelden op een pagina zoals ze in de PDF staan: (pixels, x in mm, breedte in mm)."""
+    page = PdfReader(io.BytesIO(pdf)).pages[page_number - 1]
+    xobjects = page["/Resources"].get("/XObject", {})
+    found = []
+    for width, _height, x, _y, name in _IMAGE_RE.findall(page.get_contents().get_data()):
+        stream = xobjects["/" + name.decode()].get_object()
+        assert stream["/Filter"] == ["/DCTDecode"]  # de JPEG staat ongewijzigd in het bestand
+        pixels = np.asarray(Image.open(io.BytesIO(stream.get_data())).convert("RGB")).astype(int)
+        found.append((pixels, float(x) / MM, float(width) / MM))
+    return found
+
+
+def page_text(pdf: bytes, page_number: int) -> str:
+    return " ".join(PdfReader(io.BytesIO(pdf)).pages[page_number - 1].extract_text().split())
+
+
+def plain_pdf(width_mm: float, height_mm: float, pages: int = 1, draw=None) -> bytes:
+    """Een PDF buiten de engine om, om de nameting mee op de proef te stellen."""
+    fonts.register_fonts()
+    buffer = io.BytesIO()
+    # ReportLab zet op elke pagina een beginlettertype; met het eigen lettertype is dat een ingesloten lettertype.
+    font = fonts.pdf_name("regular")
+    pdf = canvas.Canvas(buffer, pagesize=(width_mm * MM, height_mm * MM), invariant=1, initialFontName=font)
+    for _ in range(pages):
+        if draw is not None:
+            draw(pdf)
+        pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
+
+
+def rewritten(pdf: bytes, change) -> bytes:
+    """Dezelfde PDF, nadat ``change(writer)`` er iets aan heeft veranderd."""
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf)))
+    change(writer)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def measured(pdf: bytes, **expected) -> list[str]:
+    defaults = {"what": "Binnenwerk", "expected_pages": 1, "expected_width_mm": 218, "expected_height_mm": 216, "max_file_mb": 500}
+    return codes(verify_pdf(inspect_pdf(pdf), **{**defaults, **expected}))
+
+
+# ------------------------------------------------------------------- de PDF's
+
+
+def test_interior_pdf_matches_the_spec(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread", "image_right", "page"], dedication="Voor Mila", closing_text="Einde.")
+    plan = engine.build_plan(backend, project.id)
+    pdf = engine.render_interior(backend, plan)
+    report = inspect_pdf(pdf)
+
+    assert pdf.startswith(b"%PDF-")
+    assert report.page_count == plan.page_count == 24
+    assert all(size == pytest.approx((218, 216), abs=0.01) for size in report.page_sizes_mm)
+    assert {name.split("+")[-1] for name, _embedded in report.fonts} == {"Andika", "Andika-Bold", "Andika-Italic"}
+    assert all(embedded for _name, embedded in report.fonts)
+    # Drie illustraties. De twee helften van de (egaal gekleurde) dubbele pagina zijn precies hetzelfde
+    # plaatje en staan daarom maar één keer in het bestand.
+    assert report.image_count == 3
+    assert report.non_rgb_images == 0
+    assert not (report.odd_boxes or report.has_layers or report.has_transparency or report.is_encrypted)
+    assert measured(pdf, expected_pages=24) == []
+
+
+@pytest.mark.parametrize(("page_count", "width"), [(24, 478.5), (38, 479.5), (80, 482.5)])
+def test_cover_pdf_grows_with_the_number_of_pages(backend: Backend, project: Project, page_count: int, width: float) -> None:
+    make_book(backend, project, ["spread"], page_count=page_count, back_text="Een verhaal voor het slapengaan.")
+    plan = engine.build_plan(backend, project.id)
+    interior, cover, findings = engine.measure(plan, engine.render_interior(backend, plan), engine.render_cover(backend, plan))
+
+    assert (interior.page_count, cover.page_count) == (page_count, 1)
+    assert cover.page_sizes_mm[0] == pytest.approx((width, 255), abs=0.01)
+    assert findings == []
+
+
+def test_story_text_is_real_text_on_top_of_the_untouched_illustration(backend: Backend, project: Project) -> None:
+    text = "Mila zoekt haar lievelingsster."
+    scene, _image = add_scene(backend, project, text=text, size=PAGE_150, color="#2F5D3A")
+    set_layout(backend, project, {scene.id: {"template": "page", "text_style": "light"}}, title="Het sterrenboek")
+    plan = engine.build_plan(backend, project.id)
+    pdf = engine.render_interior(backend, plan)
+
+    # De tekst staat als echte, selecteerbare letters in de PDF ...
+    assert text in page_text(pdf, 2)
+    assert "Het sterrenboek" in page_text(pdf, 1)
+    # ... en wordt ná het beeld getekend, er bovenop.
+    content = PdfReader(io.BytesIO(pdf)).pages[1].get_contents().get_data()
+    assert 0 < content.index(b" Do") < content.index(b"BT")
+    # De illustratie zelf is niet aangeraakt: nog steeds één egale kleur, zonder letters erin.
+    ((pixels, _x, _width),) = placed_images(pdf, 2)
+    assert pixels.reshape(-1, 3).std(axis=0).max() < 1.0
+    assert pixels.reshape(-1, 3).mean(axis=0) == pytest.approx((0x2F, 0x5D, 0x3A), abs=2)
+
+
+def test_text_panel_is_drawn_between_illustration_and_text(backend: Backend, project: Project) -> None:
+    scene, _image = add_scene(backend, project, size=PAGE_150, color="#1F3B73")
+    set_layout(backend, project, {scene.id: {"template": "page", "text_place": "bottom", "text_style": "panel"}})
+    plan = engine.build_plan(backend, project.id)
+    page = plan.interior.pages[1]
+    (panel,) = page.panels
+    raster = preview.rasterize(engine.render_interior(backend, plan), dpi=72)[1]
+    scale = raster.width / page.width_mm
+
+    def color_at(x_mm: float, y_mm: float) -> tuple[int, int, int]:
+        return raster.getpixel((round(x_mm * scale), round(y_mm * scale)))
+
+    # Net binnen de rand van het vlak: warm wit, volledig dekkend. Erbuiten: de illustratie.
+    assert color_at(panel.box.x + 8, panel.box.y + 2.5) == pytest.approx((255, 253, 247), abs=3)
+    assert color_at(panel.box.x + 8, panel.box.y - 4) == pytest.approx((0x1F, 0x3B, 0x73), abs=4)
+    # In het vlak staat de tekst, in zwart.
+    text = page.texts[0]
+    inside = raster.crop(tuple(round(v * scale) for v in (text.box.x, text.box.y, text.box.right, text.box.bottom)))
+    assert inside.convert("L").getextrema()[0] < 60
+
+
+def test_the_same_book_gives_the_same_file(backend: Backend, project: Project) -> None:
+    scenes = make_book(backend, project, ["spread", "page"])
+    plan = engine.build_plan(backend, project.id)
+    first = engine.render_interior(backend, plan)
+
+    assert engine.render_interior(backend, engine.build_plan(backend, project.id)) == first
+    assert engine.render_cover(backend, plan) == engine.render_cover(backend, plan)
+
+    scene = scenes[0]
+    backend.scenes.update(scene.id, scene.title, "Een andere tekst.", scene.illustration_brief, scene.entity_ids)
+    assert engine.render_interior(backend, engine.build_plan(backend, project.id)) != first
+
+
+def test_illustrations_are_never_enlarged_and_reduced_above_300_dpi(backend: Backend, project: Project) -> None:
+    small, _ = add_scene(backend, project, "Klein", size=PAGE_150)
+    large, _ = add_scene(backend, project, "Groot", size=(3862, 3827))  # 450 DPI op een hele pagina
+    set_layout(backend, project, {small.id: {"template": "page"}, large.id: {"template": "page"}})
+    pdf = engine.render_interior(backend, engine.build_plan(backend, project.id))
+    ((small_pixels, _, _),) = placed_images(pdf, 2)
+    ((large_pixels, _, large_width),) = placed_images(pdf, 3)
+
+    assert small_pixels.shape[:2] == (1276, 1288)  # precies de pixels van het bronbeeld
+    assert large_pixels.shape[1] == pytest.approx(large_width / 25.4 * 300, abs=1)
+    assert large_pixels.shape[1] < 3862
+
+
+def test_both_halves_of_a_spread_line_up_in_the_pdf(backend: Backend, project: Project) -> None:
+    scene, _image = add_scene(backend, project, data=picture(SPREAD_300, pattern=True))
+    set_layout(backend, project, {scene.id: {"template": "spread"}})
+    plan = engine.build_plan(backend, project.id)
+    spec = plan.book.spec
+    pdf = engine.render_interior(backend, plan)
+    ((left, left_x, left_width),) = placed_images(pdf, 2)
+    ((right, right_x, right_width),) = placed_images(pdf, 3)
+
+    def column_at(pixels: np.ndarray, x: float, width: float, page_x: float) -> int:
+        """De pixelkolom die op deze plek van de pagina (in mm) wordt afgedrukt."""
+        return round((page_x - x) / width * pixels.shape[1])
+
+    # De snijlijn aan de rugkant: op de linkerpagina bij 214 mm, op de rechterpagina bij 4 mm.
+    seam_left = column_at(left, left_x, left_width, spec.bleed_x_mm + spec.trim_width_mm)
+    seam_right = column_at(right, right_x, right_width, spec.bleed_x_mm)
+    window = 40  # kolommen aan weerszijden; het streeppatroon verandert elke 8 pixels
+
+    def difference(shift: int) -> float:
+        a = left[:200, seam_left - window + shift : seam_left + window + shift]
+        b = right[:200, seam_right - window : seam_right + window]
+        return float(np.abs(a - b).mean())
+
+    assert difference(0) < 2.0  # dezelfde pixels, op precies dezelfde plek
+    assert min(difference(-1), difference(1)) > 10 * max(difference(0), 0.5)  # één pixel ernaast valt meteen op
+    assert left.shape == right.shape
+
+
+def test_transparent_and_cmyk_images_are_converted_to_plain_rgb(backend: Backend, project: Project) -> None:
+    transparent = Image.new("RGBA", PAGE_150, (200, 30, 30, 255))
+    transparent.paste((0, 0, 0, 0), (0, 0, 400, 400))  # een doorzichtige hoek
+    buffer = io.BytesIO()
+    transparent.save(buffer, "PNG", compress_level=1)
+    see_through, _ = add_scene(backend, project, "Doorzichtig", data=buffer.getvalue())
+    buffer = io.BytesIO()
+    Image.new("CMYK", PAGE_150, (0, 200, 200, 0)).save(buffer, "JPEG", quality=90)
+    cmyk, _ = add_scene(backend, project, "CMYK", data=buffer.getvalue())
+    set_layout(backend, project, {see_through.id: {"template": "page"}, cmyk.id: {"template": "page"}})
+
+    plan = engine.build_plan(backend, project.id)
+    notes = {finding.scene_id: finding.message for finding in plan.warnings if finding.code == "image_converted"}
+    assert "doorzichtige" in notes[see_through.id]
+    assert "CMYK" in notes[cmyk.id]
+
+    pdf = engine.render_interior(backend, plan)
+    report = inspect_pdf(pdf)
+    assert (report.non_rgb_images, report.has_transparency) == (0, False)
+    ((pixels, _, _),) = placed_images(pdf, 2)
+    assert pixels[100, 100].min() > 250  # doorzichtig is wit geworden
+    assert pixels[800, 800] == pytest.approx((200, 30, 30), abs=6)
+    ((cmyk_pixels, _, _),) = placed_images(pdf, 3)
+    assert cmyk_pixels[600, 600, 0] > 180 > cmyk_pixels[600, 600, 1]  # rood gebleven, als RGB
+
+
+# ------------------------------------------------------------------- nameten
+
+
+def test_measurement_accepts_an_exact_file() -> None:
+    assert measured(plain_pdf(218, 216, pages=24), expected_pages=24) == []
+    assert measured(plain_pdf(218.03, 216), expected_pages=1) == []  # binnen de afrondingsmarge van 0,05 mm
+
+
+def test_measurement_finds_wrong_page_size_and_page_count() -> None:
+    found = verify_pdf(
+        inspect_pdf(plain_pdf(210, 297, pages=3)),
+        what="Binnenwerk",
+        expected_pages=24,
+        expected_width_mm=218,
+        expected_height_mm=216,
+        max_file_mb=500,
+    )
+
+    assert codes(found) == ["pdf_page_count", "pdf_page_size"]
+    assert all(finding.blocking for finding in found)
+    assert "210.00 × 297.00 mm in plaats van 218.00 × 216.00 mm" in found[1].message
+    assert "en nog 2 andere" in found[1].message
+    assert measured(plain_pdf(218.2, 216)) == ["pdf_page_size"]
+
+
+def test_measurement_finds_fonts_that_are_not_embedded() -> None:
+    pdf = plain_pdf(218, 216, draw=lambda c: (c.setFont("Helvetica", 12), c.drawString(50, 50, "tekst")))
+    found = verify_pdf(
+        inspect_pdf(pdf), what="Binnenwerk", expected_pages=1, expected_width_mm=218, expected_height_mm=216, max_file_mb=500
+    )
+
+    assert codes(found) == ["pdf_font_not_embedded"]
+    assert "Helvetica" in found[0].message
+
+
+def test_measurement_finds_a_font_whose_file_was_left_out() -> None:
+    def strip_font_file(writer: PdfWriter) -> None:
+        for font in writer.pages[0]["/Resources"]["/Font"].values():
+            del font.get_object()["/FontDescriptor"].get_object()["/FontFile2"]
+
+    with_text = plain_pdf(218, 216, draw=lambda c: c.drawString(50, 50, "tekst"))
+
+    assert measured(with_text) == []
+    assert measured(rewritten(with_text, strip_font_file)) == ["pdf_font_not_embedded"]
+
+
+def test_measurement_finds_transparency_layers_and_wrong_colour_space() -> None:
+    def half_transparent(c: canvas.Canvas) -> None:
+        c.setFillAlpha(0.5)
+        c.rect(10, 10, 100, 100, fill=1)
+
+    def grey_image(c: canvas.Canvas) -> None:
+        c.drawImage(canvas.ImageReader(Image.new("L", (20, 20), 128)), 10, 10, 100, 100)
+
+    def add_layers(writer: PdfWriter) -> None:
+        writer._root_object[NameObject("/OCProperties")] = DictionaryObject()
+
+    assert measured(plain_pdf(218, 216, draw=half_transparent)) == ["pdf_transparency"]
+    assert measured(plain_pdf(218, 216, draw=grey_image)) == ["pdf_color_space"]
+    assert measured(rewritten(plain_pdf(218, 216), add_layers)) == ["pdf_layers"]
+
+
+def test_measurement_finds_odd_boxes_rotation_and_encryption() -> None:
+    def crop(writer: PdfWriter) -> None:
+        writer.pages[0].cropbox = RectangleObject([10, 10, 300, 300])
+
+    def rotate(writer: PdfWriter) -> None:
+        writer.pages[0].rotate(90)
+
+    def encrypt(writer: PdfWriter) -> None:
+        writer.encrypt("geheim")
+
+    assert measured(rewritten(plain_pdf(218, 216), crop)) == ["pdf_page_boxes"]
+    assert measured(rewritten(plain_pdf(218, 216), rotate)) == ["pdf_page_boxes"]
+    assert measured(rewritten(plain_pdf(218, 216), encrypt)) == ["pdf_encrypted"]
+
+
+def test_measurement_watches_the_file_size() -> None:
+    report = inspect_pdf(plain_pdf(218, 216))
+    megabyte = 1024 * 1024
+
+    def check(megabytes: int):
+        sized = dataclasses.replace(report, byte_size=megabytes * megabyte)
+        return verify_pdf(sized, what="Omslag", expected_pages=1, expected_width_mm=218, expected_height_mm=216, max_file_mb=500)
+
+    assert check(100) == []
+    assert [(finding.code, finding.blocking, finding.page) for finding in check(450)] == [("pdf_large", False, 0)]
+    assert [(finding.code, finding.blocking) for finding in check(600)] == [("pdf_too_large", True)]
+
+
+def test_unreadable_file_cannot_be_measured() -> None:
+    with pytest.raises(ValueError, match="kon niet worden nagemeten"):
+        inspect_pdf(b"dit is geen PDF")
+
+
+# ------------------------------------------------------- definitieve export
+
+
+def test_export_is_refused_while_there_are_blocking_errors(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread"], confirm=False)
+    add_scene(backend, project, "Zonder beeld", size=None)
+
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id, actor="Sanne")
+
+    assert isinstance(blocked.value, ValidationError)  # het Production Lab toont de melding direct
+    assert "2 blokkerende fouten" in str(blocked.value)
+    assert set(codes(blocked.value.findings)) == {"spec_unconfirmed", "image_missing"}
+    assert backend.books.list_exports(project.id) == []
+    assert list(backend.data_dir.rglob("*.pdf")) == []  # er is ook geen bestand achtergebleven
+
+
+def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend, project: Project) -> None:
+    scenes = make_book(backend, project, ["spread", "image_left"], dpi=300, closing_text="Einde.")
+    plan = engine.build_plan(backend, project.id)
+    assert codes(plan.findings) == ["blank_pages"]  # geen fouten; alleen de opmerking dat er pagina's leeg blijven
+
+    export = engine.export_final(backend, project.id, note="eerste drukproef", actor="Sanne")
+
+    assert (export.page_count, export.note, export.created_by) == (24, "eerste drukproef", "Sanne")
+    assert export.fingerprint == plan.fingerprint
+    assert export.layout_version_id == backend.books.get_layout(project.id).id
+    assert export.print_spec_version_id == backend.books.get_print_spec("boek_hc_21x21").id
+    for part, pages, size in (("interior", 24, (218, 216)), ("cover", 1, (478.5, 255))):
+        data = backend.books.export_path(export, part).read_bytes()
+        report = inspect_pdf(data)
+        assert len(data) == getattr(export, f"{part}_bytes")
+        assert report.page_count == pages
+        assert report.page_sizes_mm[0] == pytest.approx(size, abs=0.01)
+
+    manifest = export.manifest
+    assert manifest["engine_version"] == engine.ENGINE_VERSION
+    assert manifest["print_spec"]["dimensions_confirmed"] is True
+    assert manifest["interior_pdf"]["page_sizes_mm"] == [[218.0, 216.0]]
+    assert manifest["cover"]["spine_mm"] == 6.0
+    assert [warning["code"] for warning in manifest["warnings"]] == ["blank_pages"]
+    assert [(entry["scene_id"], entry["template"], entry["pages"]) for entry in manifest["scenes"]] == [
+        (scenes[0].id, "spread", [2, 3]),
+        (scenes[1].id, "image_left", [4, 5]),
+    ]
+    assert all(entry["image_sha256"] and entry["dpi"] == pytest.approx(300, abs=0.5) for entry in manifest["scenes"])
+
+    assert backend.books.list_exports(project.id) == [export]
+    assert "book.exported" in [event.action for event in backend.projects.events(project.id)]
+    assert backend.check_integrity() == []
+
+    again = engine.export_final(backend, project.id, actor="Sanne")
+    assert (again.interior_sha256, again.cover_sha256) == (export.interior_sha256, export.cover_sha256)
+    assert again.id != export.id  # elke export wordt apart vastgelegd
+
+
+def test_export_keeps_the_warnings_it_was_made_with(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread"])  # 150 DPI: mag, maar met een waarschuwing
+    export = engine.export_final(backend, project.id)
+
+    assert {entry["code"] for entry in export.manifest["warnings"]} == {"blank_pages", "image_below_target_resolution"}
+
+
+def test_export_is_refused_when_a_file_does_not_measure_up(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_book(backend, project, ["spread"])
+    monkeypatch.setattr(book_module, "render_cover", lambda *args, **kwargs: plain_pdf(480, 255))
+
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id)
+
+    assert codes(blocked.value.findings) == ["pdf_page_size"]
+    assert "Omslag" in blocked.value.findings[0].message
+    assert backend.books.list_exports(project.id) == []
+
+
+def test_export_filenames_are_plain() -> None:
+    assert engine.export_filename("Mila en de verdwenen ster", "interior") == "mila-en-de-verdwenen-ster-binnenwerk.pdf"
+    assert engine.export_filename("Zoë's café!", "cover", proof=True) == "zoe-s-cafe-omslag-PROEF.pdf"
+    assert engine.export_filename("★", "cover") == "boek-omslag.pdf"
+
+
+# ---------------------------------------------------------- proef en preview
+
+
+def test_proof_is_marked_on_every_page(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread"], confirm=False)  # een proef kan ook met blokkerende fouten
+    plan = engine.build_plan(backend, project.id)
+    proof = engine.render_interior(backend, plan, quality="preview", proof=True)
+    cover_proof = engine.render_cover(backend, plan, quality="preview", proof=True)
+
+    assert all(PROOF_LABEL in page_text(proof, number) for number in range(1, plan.page_count + 1))
+    assert PROOF_LABEL in page_text(cover_proof, 1)
+    assert PROOF_LABEL not in page_text(engine.render_interior(backend, plan), 2)
+
+
+def test_preview_of_an_incomplete_book_shows_what_is_missing(backend: Backend, project: Project) -> None:
+    add_scene(backend, project, "Zonder beeld", size=None)
+    plan = engine.build_plan(backend, project.id)
+    pdf = engine.render_interior(backend, plan, quality="preview")
+
+    assert "Nog geen illustratie gekozen" in page_text(pdf, 2)
+    assert inspect_pdf(engine.render_cover(backend, plan, quality="preview")).page_count == 1
+
+
+def test_preview_quality_uses_smaller_images_than_print(backend: Backend, project: Project) -> None:
+    scene, _image = add_scene(backend, project, data=picture(SPREAD_300, pattern=True))
+    set_layout(backend, project, {scene.id: {"template": "spread"}})
+    plan = engine.build_plan(backend, project.id)
+    for_print = engine.render_interior(backend, plan)
+    for_screen = engine.render_interior(backend, plan, quality="preview")
+
+    assert len(for_screen) < len(for_print) / 2
+    ((pixels, _, width),) = placed_images(for_screen, 2)
+    assert pixels.shape[1] <= round(width / 25.4 * 100) + 1  # hooguit 100 DPI
+    with pytest.raises(ValueError):
+        engine.render_interior(backend, plan, quality="mooi")
+
+
+def test_preview_lays_the_pages_side_by_side_like_the_book(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread", "image_right"])
+    plan = engine.build_plan(backend, project.id)
+    rasters = preview.rasterize(engine.render_interior(backend, plan, quality="preview"), dpi=40)
+    assert len(rasters) == 24
+
+    as_book = preview.book_view(plan.interior.pages, rasters)
+    assert [item.pages for item in as_book] == [(1,), *[(n, n + 1) for n in range(2, 24, 2)], (24,)]
+    assert [item.label for item in as_book][:2] == ["Pagina 1", "Pagina 2–3"]
+    width, height = as_book[1].image.size
+    assert width == pytest.approx(2 * height, rel=0.02)  # twee vierkante bladzijden, afgesneden op de snijlijn
+    assert {item.image.size for item in as_book} == {(width, height)}
+    # Pagina 1 ligt rechts; links ervan ligt niets (lichtgrijs). Pagina 24 ligt links.
+    assert as_book[0].image.getpixel((5, 5)) == (236, 236, 236)
+    assert as_book[0].image.getpixel((width - 5, 5)) == (255, 255, 255)
+    assert as_book[-1].image.getpixel((width - 5, 5)) == (236, 236, 236)
+
+    as_file = preview.book_view(plan.interior.pages, rasters, guides=True)
+    assert as_file[1].image.width == 2 * rasters[0].width + 6  # volledige pagina's, met wit ertussen
+    assert as_file[1].image.height == rasters[0].height
+
+
+def test_cover_preview_shows_the_outside_of_the_book(backend: Backend, project: Project) -> None:
+    make_book(backend, project, ["spread"])
+    plan = engine.build_plan(backend, project.id)
+    (raster,) = preview.rasterize(engine.render_cover(backend, plan, quality="preview"), dpi=40)
+    geometry = cover_geometry(plan.book.spec, plan.page_count)
+
+    outside = preview.cover_view(plan.cover, raster)
+    full = preview.cover_view(plan.cover, raster, guides=True)
+
+    assert outside.pages == full.pages == (0,)
+    assert full.image.size == raster.size
+    assert outside.image.width / outside.image.height == pytest.approx(geometry.visible.w / geometry.visible.h, rel=0.02)
+    # Alleen in de weergave "als drukbestand" staan hulplijnen (hier: de blauwe vouwlijn van de rug).
+    fold_x = round(geometry.spine.x * raster.width / geometry.page.w)
+    assert full.image.getpixel((fold_x, 3)) == preview.FOLD_COLOR
+    assert raster.getpixel((fold_x, 3)) != preview.FOLD_COLOR
+
+
+# ----------------------------------------------------- het hele voorbeeldboek
+
+
+def test_complete_example_book_can_be_exported(backend: Backend) -> None:
+    project = create_demo_book(backend, dpi=150)
+    plan = engine.build_plan(backend, project.id)
+
+    assert plan.page_count == 24
+    assert len(plan.interior.placements) == 12
+    assert plan.interior.blank_pages == ()
+    assert codes(plan.errors) == ["spec_unconfirmed"]  # het enige wat een mens nog moet doen
+    assert set(codes(plan.warnings)) == {"image_below_target_resolution"}  # getekend op 150 DPI om de test snel te houden
+
+    confirm_spec(backend)
+    export = engine.export_final(backend, project.id, actor="Test")
+
+    assert export.page_count == 24
+    assert len(export.manifest["scenes"]) == 12
+    assert inspect_pdf(backend.books.export_path(export, "interior").read_bytes()).page_count == 24
+    assert "Mila en de verdwenen ster" in page_text(backend.books.export_path(export, "cover").read_bytes(), 1)

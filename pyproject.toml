@@ -13,11 +13,16 @@ dependencies = [
     "pillow>=10.0",
     # Alleen de interface (kinderboek.lab) gebruikt Streamlit.
     "streamlit>=1.68,<2",
+    # Alleen de opmaak en PDF-export (kinderboek.engine) gebruikt deze drie:
+    "reportlab>=4.2",   # PDF maken: echte tekst met ingesloten lettertypen, exacte paginamaten
+    "pypdf>=5.0",       # het gemaakte PDF-bestand nameten (paginamaten, lettertypen)
+    "pypdfium2>=4.30",  # PDF-pagina's omzetten naar plaatjes voor de preview
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "numpy>=1.26",  # de PDF-tests vergelijken pixels van ingesloten beelden
 ]
 
 [tool.hatch.build.targets.wheel]

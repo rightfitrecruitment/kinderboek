@@ -14,6 +14,7 @@ from kinderboek.core.models import Project
 
 from . import nav, ui
 from .views import (
+    book,
     compare,
     history,
     images,
@@ -57,6 +58,7 @@ MENU = (
             ("issues", "Fouten", ":material/bug_report:", issues.render, True),
         ),
     ),
+    ("Boek", (("book", "Opmaak en export", ":material/menu_book:", book.render, True),)),
     (
         "Beheer",
         (
