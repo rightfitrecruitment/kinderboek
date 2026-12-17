@@ -9,7 +9,9 @@ import re
 import numpy as np
 import pytest
 from engine_helpers import (
+    NOT_SQUARE,
     PAGE_150,
+    PAGE_300,
     SPREAD_300,
     add_scene,
     codes,
@@ -33,7 +35,7 @@ from kinderboek.engine import book as book_module
 from kinderboek.engine import fonts, imaging, preview
 from kinderboek.engine.layout import cover_geometry
 from kinderboek.engine.pdf import PROOF_LABEL, inspect_pdf, verify_pdf
-from kinderboek.engine.printspec import MM
+from kinderboek.engine.printspec import MM, pixels_for
 
 _IMAGE_RE = re.compile(rb"([-\d.]+) 0 0 ([-\d.]+) ([-\d.]+) ([-\d.]+) cm\s+/(\S+) Do")
 
@@ -80,7 +82,7 @@ def rewritten(pdf: bytes, change) -> bytes:
 
 
 def measured(pdf: bytes, **expected) -> list[str]:
-    defaults = {"what": "Binnenwerk", "expected_pages": 1, "expected_width_mm": 218, "expected_height_mm": 216, "max_file_mb": 500}
+    defaults = {"what": "Binnenwerk", "expected_pages": 1, "expected_width_mm": 216, "expected_height_mm": 216, "max_file_mb": 500}
     return codes(verify_pdf(inspect_pdf(pdf), **{**defaults, **expected}))
 
 
@@ -95,7 +97,7 @@ def test_interior_pdf_matches_the_spec(backend: Backend, project: Project) -> No
 
     assert pdf.startswith(b"%PDF-")
     assert report.page_count == plan.page_count == 24
-    assert all(size == pytest.approx((218, 216), abs=0.01) for size in report.page_sizes_mm)
+    assert all(size == pytest.approx((216, 216), abs=0.01) for size in report.page_sizes_mm)
     assert {name.split("+")[-1] for name, _embedded in report.fonts} == {"Andika", "Andika-Bold", "Andika-Italic"}
     assert all(embedded for _name, embedded in report.fonts)
     # Drie illustraties. De twee helften van de (egaal gekleurde) dubbele pagina zijn precies hetzelfde
@@ -106,14 +108,14 @@ def test_interior_pdf_matches_the_spec(backend: Backend, project: Project) -> No
     assert measured(pdf, expected_pages=24) == []
 
 
-@pytest.mark.parametrize(("page_count", "width"), [(24, 478.5), (38, 479.5), (80, 482.5)])
+@pytest.mark.parametrize(("page_count", "width"), [(24, 478), (38, 479), (80, 482)])
 def test_cover_pdf_grows_with_the_number_of_pages(backend: Backend, project: Project, page_count: int, width: float) -> None:
     make_book(backend, project, ["spread"], page_count=page_count, back_text="Een verhaal voor het slapengaan.")
     plan = engine.build_plan(backend, project.id)
     interior, cover, findings = engine.measure(plan, engine.render_interior(backend, plan), engine.render_cover(backend, plan))
 
     assert (interior.page_count, cover.page_count) == (page_count, 1)
-    assert cover.page_sizes_mm[0] == pytest.approx((width, 255), abs=0.01)
+    assert cover.page_sizes_mm[0] == pytest.approx((width, 254), abs=0.01)
     assert findings == []
 
 
@@ -182,20 +184,36 @@ def test_the_same_book_gives_the_same_file(backend: Backend, project: Project) -
 
 def test_illustrations_are_never_enlarged_and_reduced_above_300_dpi(backend: Backend, project: Project) -> None:
     small, _ = add_scene(backend, project, "Klein", size=PAGE_150)
-    large, _ = add_scene(backend, project, "Groot", size=(3862, 3827))  # 450 DPI op een hele pagina
+    large, _ = add_scene(backend, project, "Groot", size=(3827, 3827))  # 450 DPI op een hele pagina
     set_layout(backend, project, {small.id: {"template": "page"}, large.id: {"template": "page"}})
     pdf = engine.render_interior(backend, engine.build_plan(backend, project.id))
     ((small_pixels, _, _),) = placed_images(pdf, 2)
     ((large_pixels, _, large_width),) = placed_images(pdf, 3)
 
-    assert small_pixels.shape[:2] == (1276, 1288)  # precies de pixels van het bronbeeld
+    assert small_pixels.shape[:2] == (1276, 1276)  # precies de pixels van het bronbeeld
     assert large_pixels.shape[1] == pytest.approx(large_width / 25.4 * 300, abs=1)
-    assert large_pixels.shape[1] < 3862
+    assert large_pixels.shape[:2] == (2552, 2552) == (pixels_for(large_width, 300),) * 2  # de geadviseerde maat
 
 
-def test_both_halves_of_a_spread_line_up_in_the_pdf(backend: Backend, project: Project) -> None:
+def test_illustration_of_the_advised_size_is_not_resampled(backend: Backend, project: Project) -> None:
+    """Een beeld van precies de maat uit het advies (300 DPI) komt met al zijn pixels in de PDF."""
+    spread, _ = add_scene(backend, project, "Dubbel", size=SPREAD_300)
+    page, _ = add_scene(backend, project, "Pagina", size=PAGE_300)
+    set_layout(backend, project, {spread.id: {"template": "spread"}, page.id: {"template": "page"}})
+    pdf = engine.render_interior(backend, engine.build_plan(backend, project.id))
+    ((left, _, _),) = placed_images(pdf, 2)
+    ((right, _, _),) = placed_images(pdf, 3)
+    ((page_pixels, _, _),) = placed_images(pdf, 4)
+
+    assert page_pixels.shape[:2] == (2552, 2552)  # niet 2551: dat haalt net geen 300 DPI
+    assert left.shape[:2] == right.shape[:2] == (2552, 2552)  # elke helft: 216 van de 426 mm
+
+
+@pytest.mark.parametrize("change", [{}, NOT_SQUARE], ids=["portal", "niet-vierkant"])
+def test_both_halves_of_a_spread_line_up_in_the_pdf(backend: Backend, project: Project, change: dict) -> None:
     scene, _image = add_scene(backend, project, data=picture(SPREAD_300, pattern=True))
     set_layout(backend, project, {scene.id: {"template": "spread"}})
+    confirm_spec(backend, **change)
     plan = engine.build_plan(backend, project.id)
     spec = plan.book.spec
     pdf = engine.render_interior(backend, plan)
@@ -206,10 +224,14 @@ def test_both_halves_of_a_spread_line_up_in_the_pdf(backend: Backend, project: P
         """De pixelkolom die op deze plek van de pagina (in mm) wordt afgedrukt."""
         return round((page_x - x) / width * pixels.shape[1])
 
-    # De snijlijn aan de rugkant: op de linkerpagina bij 214 mm, op de rechterpagina bij 4 mm.
+    # De snijlijn aan de rugkant: op de linkerpagina bij afloop + 210 mm, op de rechterpagina bij de afloop
+    # (met de maten uit de portal: 213 en 3 mm).
     seam_left = column_at(left, left_x, left_width, spec.bleed_x_mm + spec.trim_width_mm)
     seam_right = column_at(right, right_x, right_width, spec.bleed_x_mm)
-    window = 40  # kolommen aan weerszijden; het streeppatroon verandert elke 8 pixels
+    # Kolommen aan weerszijden; het streeppatroon verandert elke 8 pixels. Op de rechterpagina ligt de snijlijn
+    # maar een paar millimeter (bij 3 mm zo'n 35 pixels) van de rand van het beeld: het venster mag daar niet overheen.
+    window = min(40, seam_right, left.shape[1] - seam_left - 1)
+    assert window >= 16
 
     def difference(shift: int) -> float:
         a = left[:200, seam_left - window + shift : seam_left + window + shift]
@@ -282,8 +304,8 @@ def test_unsupported_pixels_never_become_a_white_page(backend: Backend, project:
 
 
 def test_measurement_accepts_an_exact_file() -> None:
-    assert measured(plain_pdf(218, 216, pages=24), expected_pages=24) == []
-    assert measured(plain_pdf(218.03, 216), expected_pages=1) == []  # binnen de afrondingsmarge van 0,05 mm
+    assert measured(plain_pdf(216, 216, pages=24), expected_pages=24) == []
+    assert measured(plain_pdf(216.03, 216), expected_pages=1) == []  # binnen de afrondingsmarge van 0,05 mm
 
 
 def test_measurement_finds_wrong_page_size_and_page_count() -> None:
@@ -291,22 +313,22 @@ def test_measurement_finds_wrong_page_size_and_page_count() -> None:
         inspect_pdf(plain_pdf(210, 297, pages=3)),
         what="Binnenwerk",
         expected_pages=24,
-        expected_width_mm=218,
+        expected_width_mm=216,
         expected_height_mm=216,
         max_file_mb=500,
     )
 
     assert codes(found) == ["pdf_page_count", "pdf_page_size"]
     assert all(finding.blocking for finding in found)
-    assert "210.00 × 297.00 mm in plaats van 218.00 × 216.00 mm" in found[1].message
+    assert "210.00 × 297.00 mm in plaats van 216.00 × 216.00 mm" in found[1].message
     assert "en nog 2 andere" in found[1].message
-    assert measured(plain_pdf(218.2, 216)) == ["pdf_page_size"]
+    assert measured(plain_pdf(216.2, 216)) == ["pdf_page_size"]
 
 
 def test_measurement_finds_fonts_that_are_not_embedded() -> None:
-    pdf = plain_pdf(218, 216, draw=lambda c: (c.setFont("Helvetica", 12), c.drawString(50, 50, "tekst")))
+    pdf = plain_pdf(216, 216, draw=lambda c: (c.setFont("Helvetica", 12), c.drawString(50, 50, "tekst")))
     found = verify_pdf(
-        inspect_pdf(pdf), what="Binnenwerk", expected_pages=1, expected_width_mm=218, expected_height_mm=216, max_file_mb=500
+        inspect_pdf(pdf), what="Binnenwerk", expected_pages=1, expected_width_mm=216, expected_height_mm=216, max_file_mb=500
     )
 
     assert codes(found) == ["pdf_font_not_embedded"]
@@ -318,7 +340,7 @@ def test_measurement_finds_a_font_whose_file_was_left_out() -> None:
         for font in writer.pages[0]["/Resources"]["/Font"].values():
             del font.get_object()["/FontDescriptor"].get_object()["/FontFile2"]
 
-    with_text = plain_pdf(218, 216, draw=lambda c: c.drawString(50, 50, "tekst"))
+    with_text = plain_pdf(216, 216, draw=lambda c: c.drawString(50, 50, "tekst"))
 
     assert measured(with_text) == []
     assert measured(rewritten(with_text, strip_font_file)) == ["pdf_font_not_embedded"]
@@ -335,9 +357,9 @@ def test_measurement_finds_transparency_layers_and_wrong_colour_space() -> None:
     def add_layers(writer: PdfWriter) -> None:
         writer._root_object[NameObject("/OCProperties")] = DictionaryObject()
 
-    assert measured(plain_pdf(218, 216, draw=half_transparent)) == ["pdf_transparency"]
-    assert measured(plain_pdf(218, 216, draw=grey_image)) == ["pdf_color_space"]
-    assert measured(rewritten(plain_pdf(218, 216), add_layers)) == ["pdf_layers"]
+    assert measured(plain_pdf(216, 216, draw=half_transparent)) == ["pdf_transparency"]
+    assert measured(plain_pdf(216, 216, draw=grey_image)) == ["pdf_color_space"]
+    assert measured(rewritten(plain_pdf(216, 216), add_layers)) == ["pdf_layers"]
 
 
 def test_measurement_finds_odd_boxes_rotation_and_encryption() -> None:
@@ -350,18 +372,18 @@ def test_measurement_finds_odd_boxes_rotation_and_encryption() -> None:
     def encrypt(writer: PdfWriter) -> None:
         writer.encrypt("geheim")
 
-    assert measured(rewritten(plain_pdf(218, 216), crop)) == ["pdf_page_boxes"]
-    assert measured(rewritten(plain_pdf(218, 216), rotate)) == ["pdf_page_boxes"]
-    assert measured(rewritten(plain_pdf(218, 216), encrypt)) == ["pdf_encrypted"]
+    assert measured(rewritten(plain_pdf(216, 216), crop)) == ["pdf_page_boxes"]
+    assert measured(rewritten(plain_pdf(216, 216), rotate)) == ["pdf_page_boxes"]
+    assert measured(rewritten(plain_pdf(216, 216), encrypt)) == ["pdf_encrypted"]
 
 
 def test_measurement_watches_the_file_size() -> None:
-    report = inspect_pdf(plain_pdf(218, 216))
+    report = inspect_pdf(plain_pdf(216, 216))
     megabyte = 1024 * 1024
 
     def check(megabytes: int):
         sized = dataclasses.replace(report, byte_size=megabytes * megabyte)
-        return verify_pdf(sized, what="Omslag", expected_pages=1, expected_width_mm=218, expected_height_mm=216, max_file_mb=500)
+        return verify_pdf(sized, what="Omslag", expected_pages=1, expected_width_mm=216, expected_height_mm=216, max_file_mb=500)
 
     assert check(100) == []
     assert [(finding.code, finding.blocking, finding.page) for finding in check(450)] == [("pdf_large", False, 0)]
@@ -401,7 +423,7 @@ def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend,
     assert export.fingerprint == plan.fingerprint
     assert export.layout_version_id == backend.books.get_layout(project.id).id
     assert export.print_spec_version_id == backend.books.get_print_spec("boek_hc_21x21").id
-    for part, pages, size in (("interior", 24, (218, 216)), ("cover", 1, (478.5, 255))):
+    for part, pages, size in (("interior", 24, (216, 216)), ("cover", 1, (478, 254))):
         data = backend.books.export_path(export, part).read_bytes()
         report = inspect_pdf(data)
         assert len(data) == getattr(export, f"{part}_bytes")
@@ -411,7 +433,7 @@ def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend,
     manifest = export.manifest
     assert manifest["engine_version"] == engine.ENGINE_VERSION
     assert manifest["print_spec"]["dimensions_confirmed"] is True
-    assert manifest["interior_pdf"]["page_sizes_mm"] == [[218.0, 216.0]]
+    assert manifest["interior_pdf"]["page_sizes_mm"] == [[216.0, 216.0]]
     assert manifest["cover"]["spine_mm"] == 6.0
     assert [warning["code"] for warning in manifest["warnings"]] == ["blank_pages"]
     assert [(entry["scene_id"], entry["template"], entry["pages"]) for entry in manifest["scenes"]] == [
@@ -427,6 +449,19 @@ def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend,
     again = engine.export_final(backend, project.id, actor="Sanne")
     assert (again.interior_sha256, again.cover_sha256) == (export.interior_sha256, export.cover_sha256)
     assert again.id != export.id  # elke export wordt apart vastgelegd
+
+
+def test_export_measures_a_page_that_is_not_square_the_right_way_round(backend: Backend, project: Project) -> None:
+    """Met bevestigde maten die niet vierkant zijn, komen breedte en hoogte goed in de PDF en in de nameting."""
+    make_book(backend, project, ["spread", "page"], dpi=300)
+    confirm_spec(backend, **NOT_SQUARE)
+
+    export = engine.export_final(backend, project.id)  # zou tegengehouden worden als het nameten x en y verwisselt
+
+    assert export.manifest["interior_pdf"]["page_sizes_mm"] == [[220.0, 216.0]]
+    report = inspect_pdf(backend.books.export_path(export, "interior").read_bytes())
+    assert report.page_sizes_mm[0] == pytest.approx((220, 216), abs=0.01)
+    assert export.manifest["cover_pdf"]["page_sizes_mm"] == [[478.0, 254.0]]
 
 
 def test_export_keeps_the_warnings_it_was_made_with(backend: Backend, project: Project) -> None:

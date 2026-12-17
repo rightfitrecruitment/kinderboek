@@ -4,13 +4,14 @@ Product: Print API, "Boek Hardcover 21 x 21 cm" (productcode ``boek_hc_21x21``).
 
 Elke waarde in dit bestand is één van drie soorten, en dat staat er steeds bij:
 
-* **geverifieerd**  letterlijk terug te vinden op de openbare pagina's van Print API
-                    (``/drukwerk/hardcover-boeken``, ``/faq`` en ``/rugdiktes``; gelezen op 14-12-2026);
-* **voorlopig**     niet openbaar: de waarde staat alleen in de productenlijst achter de login van
-                    ``portal.printapi.nl``. Wat hier staat is afgeleid uit het officiële voorbeeldbestand
-                    van een A5-hardcover en moet door een mens worden bevestigd. Tot die tijd is een
-                    definitieve export geblokkeerd;
-* **eigen keuze**   een veiligheidsmarge die wij zelf kiezen.
+* **geverifieerd**   letterlijk terug te vinden op de openbare pagina's van Print API
+                     (``/drukwerk/hardcover-boeken``, ``/faq`` en ``/rugdiktes``; gelezen op 14-12-2026);
+* **uit de portal**  niet openbaar: de maten van de twee PDF-bestanden staan op de productpagina achter
+                     de login van ``portal.printapi.nl``. De eigenaar heeft ze daar op 17-12-2026
+                     overgenomen (``PORTAL_DIMENSIONS``). Omdat ze niet openbaar na te lezen zijn,
+                     bevestigt een mens ze in het Production Lab; tot die tijd is een definitieve export
+                     geblokkeerd;
+* **eigen keuze**    een veiligheidsmarge die wij zelf kiezen.
 
 De bevestigde maten worden niet hier in de code gezet, maar via de centrale backend vastgelegd
 (``backend.books.save_print_spec``). ``load_spec`` legt die over de standaardwaarden heen.
@@ -18,6 +19,7 @@ De bevestigde maten worden niet hier in de code gezet, maar via de centrale back
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, fields, replace
 from typing import TYPE_CHECKING
 
@@ -32,9 +34,23 @@ MM = 72.0 / 25.4
 SOURCE_PRODUCT = "printapi.nl/drukwerk/hardcover-boeken"
 SOURCE_FAQ = "printapi.nl/faq"
 SOURCE_SPINE = "printapi.nl/rugdiktes"
-SOURCE_PORTAL = "portal.printapi.nl → productenlijst → aanleverspecificaties (alleen na inloggen)"
-SOURCE_SAMPLE = "afgeleid uit het officiële A5-voorbeeldbestand van Print API"
+SOURCE_PORTAL = "portal.printapi.nl → Producten → Boek Hardcover 21 x 21 cm (alleen na inloggen)"
 SOURCE_OWN = "eigen keuze"
+
+#: Wanneer de maten uit de portal zijn overgenomen.
+PORTAL_READ_ON = "17-12-2026"
+
+#: De maten van de twee PDF-bestanden zoals ze op de productpagina in de portal staan.
+#: Binnenwerk: "Breedte 216,00 mm (incl. bleed)", "Hoogte 216,00 mm (incl. bleed)", "Bleed 3,00 mm".
+#: Omslag: "Breedte 478,00 mm + extra rugdikte (incl. bleed)", "Hoogte 254,00 mm (incl. bleed)",
+#: "Bleed 19,00 mm" (bij een hardcover is dat de rand die om het karton wordt gevouwen).
+PORTAL_DIMENSIONS: dict[str, float] = {
+    "page_width_mm": 216.0,
+    "page_height_mm": 216.0,
+    "cover_base_width_mm": 478.0,
+    "cover_height_mm": 254.0,
+    "cover_wrap_mm": 19.0,
+}
 
 #: Rugdikte van een hardcover per aantal pagina's: (vanaf, tot en met, millimeters).
 #: Geverifieerd: de controletabel "Hardcover" op printapi.nl/rugdiktes.
@@ -97,12 +113,12 @@ class PrintSpec:
     max_file_mb: int = 500
     color_space: str = "sRGB"
 
-    # --- voorlopig: bevestigen aan de hand van de aanleverspecificaties in de portal -------
-    page_width_mm: float = 218.0  # binnenwerk: breedte van één PDF-pagina, inclusief afloop
-    page_height_mm: float = 216.0
-    cover_base_width_mm: float = 478.5  # omslag bij de dunste rug (24-36 pagina's)
-    cover_height_mm: float = 255.0
-    cover_wrap_mm: float = 20.0  # de rand van het omslag die om het karton wordt gevouwen
+    # --- uit de portal: een mens bevestigt ze in het Production Lab ---------------------------
+    page_width_mm: float = PORTAL_DIMENSIONS["page_width_mm"]  # binnenwerk: één PDF-pagina, inclusief afloop
+    page_height_mm: float = PORTAL_DIMENSIONS["page_height_mm"]
+    cover_base_width_mm: float = PORTAL_DIMENSIONS["cover_base_width_mm"]  # omslag bij de dunste rug (24-36 pagina's)
+    cover_height_mm: float = PORTAL_DIMENSIONS["cover_height_mm"]
+    cover_wrap_mm: float = PORTAL_DIMENSIONS["cover_wrap_mm"]  # de rand die om het karton wordt gevouwen
 
     # --- eigen keuze -----------------------------------------------------------------------
     safe_margin_mm: float = 12.0  # tekst blijft zo ver van de snijlijn
@@ -130,6 +146,11 @@ class PrintSpec:
     def bleed_y_mm(self) -> float:
         """Afloop boven en onder."""
         return (self.page_height_mm - self.trim_height_mm) / 2
+
+    @property
+    def has_portal_values(self) -> bool:
+        """Zijn de maten van de drukker nog precies de waarden die uit de portal zijn overgenomen?"""
+        return all(getattr(self, key) == value for key, value in PORTAL_DIMENSIONS.items())
 
     @property
     def spread_width_mm(self) -> float:
@@ -178,7 +199,12 @@ class PrintSpec:
     def facts(self) -> list[SpecFact]:
         """De specificatie als leesbaar overzicht: wat is het, klopt het zeker, en waar staat het."""
         confirmed = self.dimensions_confirmed
-        portal_source = f"bevestigd: {self.source_note}" if confirmed else f"{SOURCE_SAMPLE}; officieel: {SOURCE_PORTAL}"
+        if confirmed:
+            portal_source = f"bevestigd: {self.source_note}"
+        elif self.has_portal_values:
+            portal_source = f"{SOURCE_PORTAL}, overgenomen op {PORTAL_READ_ON}; nog door jou te bevestigen"
+        else:  # met de hand andere maten ingevuld en nog niet bevestigd: dan niet "uit de portal" noemen
+            portal_source = f"ingevuld bij Drukspecificatie, nog niet bevestigd; officieel: {SOURCE_PORTAL}"
         first, last, _ = self.spine_table[0]
         return [
             SpecFact("Product", f"{self.product_name} · code {self.product_id}", True, SOURCE_PRODUCT),
@@ -253,7 +279,7 @@ class PrintSpec:
         return data
 
 
-#: De standaardspecificatie: geverifieerde waarden plus de voorlopige maten.
+#: De standaardspecificatie: de geverifieerde waarden plus de maten uit de portal (nog te bevestigen).
 DEFAULT_SPEC = PrintSpec()
 
 
@@ -277,6 +303,16 @@ def load_spec(backend: Backend) -> PrintSpec:
     return replace(spec, version_id=stored.id, version_no=stored.version_no)
 
 
+def pixels_for(length_mm: float, dpi: float) -> int:
+    """Het kleinste hele aantal pixels dat ``length_mm`` vult op ``dpi`` (naar boven afgerond).
+
+    Eén regel voor het advies in de controle, het voorbeeldboek en het verkleinen bij de export: een
+    beeld van precies de geadviseerde maat blijft daardoor onaangeroerd. De kleine marge vangt
+    rekenruis op (1500,0000000001 telt als 1500).
+    """
+    return math.ceil(length_mm / 25.4 * dpi - 1e-6)
+
+
 def _mm(value: float) -> str:
-    """Een maat zonder overbodige nullen en met een komma: 218 of 478,5."""
+    """Een maat zonder overbodige nullen en met een komma: 216 of 1,5."""
     return f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",")

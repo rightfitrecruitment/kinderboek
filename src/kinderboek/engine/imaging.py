@@ -8,6 +8,8 @@ kopie in het geheugen:
   op hele pixels afgerond zodat de twee helften naadloos op elkaar aansluiten;
 - **niet opblazen**: een beeld wordt nooit groter gemaakt dan het is. Het wordt alleen verkleind als
   het méér pixels heeft dan in druk zichtbaar is (boven ``max_dpi``); dat houdt het PDF-bestand klein.
+  Het doel is dan het kleinste hele aantal pixels dat ``max_dpi`` haalt (``pixels_for``), dezelfde maat
+  die de controle adviseert: een beeld van precies die maat wordt dus niet opnieuw bemonsterd.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from PIL import Image, ImageCms, ImageOps
 
 from ..core.errors import KinderboekError
 from ..core.models import ImageRecord
+from .printspec import pixels_for
 from .typeset import Box
 
 JPEG_QUALITY_PRINT = 95
@@ -127,7 +130,7 @@ def crop_to_jpeg(
         (px_bottom - px_top) * mm_per_px_y,
     )
 
-    target_width = round(box.w / 25.4 * max_dpi)
+    target_width = pixels_for(box.w, max_dpi)
     if 0 < target_width < part.width:
         target_height = max(1, round(part.height * target_width / part.width))
         part = part.resize((target_width, target_height), Image.Resampling.LANCZOS)

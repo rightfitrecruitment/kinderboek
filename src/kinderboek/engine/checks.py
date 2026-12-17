@@ -12,13 +12,12 @@ beoordeelt een mens in het Production Lab.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 from ..core.models import Scene
 from . import fonts
 from .layout import TEMPLATE_PAGES, BookInput, InteriorLayout, Page, PlacedImage
-from .printspec import SOURCE_PORTAL
+from .printspec import PORTAL_READ_ON, SOURCE_PORTAL, pixels_for
 
 ERROR = "error"
 WARNING = "warning"
@@ -81,14 +80,20 @@ def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[F
     for problem in spec.problems():
         found.append(Finding(ERROR, "spec_invalid", f"De drukspecificatie klopt niet: {problem}", "Drukspecificatie"))
     if not spec.dimensions_confirmed:
+        # De maten staan niet op een openbare pagina van de drukker: een mens moet ze bevestigen.
+        origin = (
+            f"Ze zijn op {PORTAL_READ_ON} overgenomen uit {SOURCE_PORTAL}. Controleer ze en bevestig ze"
+            if spec.has_portal_values
+            else f"Vergelijk ze met {SOURCE_PORTAL} en bevestig ze"
+        )
         found.append(
             Finding(
                 ERROR,
                 "spec_unconfirmed",
-                "De exacte PDF-maten van de drukker zijn nog niet bevestigd. De huidige maten "
-                f"(binnenwerk {_num(spec.page_width_mm)} × {_num(spec.page_height_mm)} mm, omslag "
-                f"{_num(spec.cover_base_width_mm)} × {_num(spec.cover_height_mm)} mm) zijn afgeleid van een "
-                f"voorbeeldbestand. Neem de officiële maten over uit {SOURCE_PORTAL} en bevestig ze.",
+                "De maten van de drukker zijn nog niet door een mens bevestigd (binnenwerk "
+                f"{_num(spec.page_width_mm)} × {_num(spec.page_height_mm)} mm, omslag "
+                f"{_num(spec.cover_base_width_mm)} × {_num(spec.cover_height_mm)} mm, omvouw {_num(spec.cover_wrap_mm)} mm). "
+                f"{origin} bij Drukspecificatie.",
                 "Drukspecificatie",
             )
         )
@@ -305,9 +310,7 @@ def _line_count(count: int) -> str:
 
 def _needed_pixels(placed: PlacedImage, dpi: int) -> str:
     """Hoeveel pixels het beeld minimaal moet hebben om het hele vlak op ``dpi`` te vullen."""
-    width = math.ceil(placed.frame.w / 25.4 * dpi)
-    height = math.ceil(placed.frame.h / 25.4 * dpi)
-    return f"{width} × {height}"
+    return f"{pixels_for(placed.frame.w, dpi)} × {pixels_for(placed.frame.h, dpi)}"
 
 
 def _num(value: float) -> str:

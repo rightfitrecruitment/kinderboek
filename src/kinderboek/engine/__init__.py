@@ -18,7 +18,7 @@ het Production Lab precies dezelfde boeken als de latere webshop.
 
 Onderdelen:
 
-- ``printspec``  de aanleverspecificatie van de drukker (geverifieerd / voorlopig / eigen keuze)
+- ``printspec``  de aanleverspecificatie van de drukker (geverifieerd / uit de portal (bevestigen) / eigen keuze)
 - ``layout``     paginering en plaatsing van beeld en tekst, in millimeters
 - ``typeset``    regels afbreken en tekstblokken plaatsen
 - ``checks``     de controle vóór het drukken (blokkerende fouten en waarschuwingen)

@@ -64,7 +64,7 @@ src/kinderboek/
     errors.py                  KinderboekError, NotFoundError, ValidationError (NL-boodschappen)
   engine/                      DE PRODUCTION ENGINE (nu: opmaak + PDF) - importeert nooit streamlit
     book.py                    de ingang: build_plan, render_interior/cover, export_final
-    printspec.py               aanleverspecificatie van de drukker: geverifieerd / voorlopig / eigen keuze
+    printspec.py               aanleverspecificatie van de drukker: geverifieerd / uit de portal (bevestigen) / eigen keuze
     layout.py                  paginering en plaatsing van beeld en tekst, in millimeters
     typeset.py                 regels afbreken en tekstblokken plaatsen
     imaging.py                 beelden bijsnijden, naar sRGB, verkleinen (nooit vergroten)
@@ -100,8 +100,9 @@ data/                          database + bestanden (niet in git)
 - **Opmaak van een boek** (`book_layout_versions`) volgt de versieregel: opslaan = nieuwe versie.
 - **Maten van de drukker** (`print_spec_versions`) zijn versies per product. `is_confirmed` mag alleen
   een mens zetten, met bronvermelding en met alle maten van de drukker erbij
-  (`taxonomy.PRINT_SPEC_PRINTER_FIELDS`). Wat niet op een openbare pagina van de drukker staat is
-  "voorlopig" en blokkeert de definitieve export. Verzin of "bevestig" zelf nooit maten.
+  (`taxonomy.PRINT_SPEC_PRINTER_FIELDS`). Wat niet op een openbare pagina van de drukker staat (de maten
+  uit de portal, `printspec.PORTAL_DIMENSIONS`) blokkeert de definitieve export tot een mens het heeft
+  bevestigd. Verzin of "bevestig" zelf nooit maten.
 - **Exports** (`book_exports`) zijn onveranderlijk: twee PDF-bestanden (sha256) plus een verantwoording
   (`manifest`) van waarmee het boek is gemaakt. Een nieuwe export vervangt nooit een oude. Een bestand
   uitleveren gaat via `backend.books.read_export`: die rekent de hash na.
@@ -122,6 +123,10 @@ data/                          database + bestanden (niet in git)
   er komt een blokkerende fout met de reden. Hetzelfde geldt voor bestanden: bij de definitieve export moet
   elk beeld nog precies het geïmporteerde bestand zijn (hash), anders gaat de export niet door.
 - Verandert een opmaakregel zo dat een bestaand boek er anders uit gaat zien: verhoog `engine.ENGINE_VERSION`.
+- Hoeveel pixels een vlak nodig heeft, rekent altijd `printspec.pixels_for` (naar boven afgerond). Zo geven de
+  controle, het voorbeeldboek en het verkleinen bij de export dezelfde maat.
+- Test opmaakregels ook met een niet-vierkante pagina (`engine_helpers.NOT_SQUARE`): bij een vierkant boek valt
+  een verwisseling van breedte en hoogte anders niet op.
 - Een service-methode = een transactie (`with self._db.write() as conn:`). Geen gedeelde verbindingen.
 - Schemawijziging = nieuw migratiebestand. Een toegepaste migratie wordt nooit aangepast.
 - Invoerfouten melden met `ValidationError` (Nederlandse tekst die de UI direct toont).

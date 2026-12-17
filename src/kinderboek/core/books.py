@@ -139,7 +139,7 @@ class BookService:
         if confirmed and not source:
             raise ValidationError(
                 "Vermeld bij het bevestigen waar de maten vandaan komen "
-                "(bijvoorbeeld: aanleverspecificaties in de productenlijst van de drukker, met datum)."
+                "(bijvoorbeeld: productpagina in de portal van de drukker, met datum)."
             )
         if confirmed:
             absent = [PRINT_SPEC_FIELDS[key] for key in PRINT_SPEC_PRINTER_FIELDS if key not in clean]

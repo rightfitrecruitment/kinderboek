@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 from engine_helpers import (
+    COVER_150,
     PAGE_150,
     SPREAD_150,
+    NOT_SQUARE,
     SPREAD_300,
     add_scene,
     codes,
@@ -27,7 +29,7 @@ from kinderboek.core import Backend, Project
 from kinderboek.core.taxonomy import PRINT_SPEC_FIELDS
 from kinderboek.engine import DEFAULT_SPEC, fonts
 from kinderboek.engine.layout import cover_geometry, page_boxes
-from kinderboek.engine.printspec import PrintSpec, load_spec
+from kinderboek.engine.printspec import PrintSpec, load_spec, pixels_for
 from kinderboek.engine.typeset import Box, TextStyle, fit_title, place_text, print_text, set_text
 
 BLACK = (0.0, 0.0, 0.0)
@@ -44,7 +46,7 @@ BODY = TextStyle("regular", 16, BLACK)
 def test_spine_width_follows_the_table_of_the_printer(pages: int, spine: float) -> None:
     assert DEFAULT_SPEC.spine_mm(pages) == spine
     # De omslag-PDF wordt precies zoveel breder als de rug dikker is dan de dunste rug (6 mm).
-    assert DEFAULT_SPEC.cover_width_mm(pages) == pytest.approx(478.5 + spine - 6)
+    assert DEFAULT_SPEC.cover_width_mm(pages) == pytest.approx(478 + spine - 6)
 
 
 def test_only_page_counts_of_the_product_are_valid() -> None:
@@ -57,8 +59,32 @@ def test_default_spec_is_usable_but_not_confirmed() -> None:
     assert spec.problems() == []
     assert not spec.dimensions_confirmed
     assert (spec.trim_width_mm, spec.trim_height_mm) == (210, 210)
-    assert (spec.bleed_x_mm, spec.bleed_y_mm) == (4, 3)
-    assert spec.spread_width_mm == 428
+    assert (spec.bleed_x_mm, spec.bleed_y_mm) == (3, 3)
+    assert spec.spread_width_mm == 426
+
+
+def test_default_dimensions_are_the_ones_from_the_portal() -> None:
+    """De maten van de productpagina "Boek Hardcover 21 x 21 cm" in de portal van Print API (17-12-2026)."""
+    spec = DEFAULT_SPEC
+    assert spec.has_portal_values
+    # Binnenwerk: "Breedte 216,00 mm (incl. bleed)", "Hoogte 216,00 mm (incl. bleed)", "Bleed 3,00 mm".
+    assert (spec.page_width_mm, spec.page_height_mm) == (216, 216)
+    assert spec.bleed_x_mm == spec.bleed_y_mm == 3  # rondom even groot, ook aan de rugkant
+    # Omslag: "Breedte 478,00 mm + extra rugdikte", "Hoogte 254,00 mm", "Bleed 19,00 mm".
+    assert (spec.cover_base_width_mm, spec.cover_height_mm, spec.cover_wrap_mm) == (478, 254, 19)
+    # Zonder de omgevouwen rand blijft een omslag over van 216 mm hoog: 3 mm groter dan het boek, rondom.
+    assert spec.cover_height_mm - 2 * spec.cover_wrap_mm == spec.trim_height_mm + 6
+    # Het overzicht zegt waar ze vandaan komen, en dat een mens ze nog moet bevestigen.
+    source = next(fact for fact in spec.facts() if fact.label == "Binnenwerk: PDF-pagina").source
+    assert source.startswith("portal.printapi.nl → Producten → Boek Hardcover 21 x 21 cm")
+    assert source.endswith("overgenomen op 17-12-2026; nog door jou te bevestigen")
+
+
+def test_needed_pixels_are_rounded_up_once() -> None:
+    assert pixels_for(216, 300) == 2552  # 2551,18 pixels: 2551 haalt net geen 300 DPI
+    assert pixels_for(216, 150) == 1276
+    assert pixels_for(254, 150) == 1500  # precies 1500, ook al geeft de deling een heel klein beetje meer
+    assert pixels_for(25.4, 300) == 300
 
 
 @pytest.mark.parametrize(
@@ -85,13 +111,13 @@ def test_every_editable_dimension_exists_on_the_spec() -> None:
 def test_stored_dimensions_override_the_defaults(backend: Backend) -> None:
     assert load_spec(backend) == DEFAULT_SPEC
 
-    backend.books.save_print_spec("boek_hc_21x21", {"page_width_mm": "216", "page_height_mm": 216}, confirmed=False)
+    backend.books.save_print_spec("boek_hc_21x21", {"page_width_mm": "220", "page_height_mm": 216}, confirmed=False)
     draft = load_spec(backend)
-    assert (draft.page_width_mm, draft.bleed_x_mm) == (216, 3)
+    assert (draft.page_width_mm, draft.bleed_x_mm) == (220, 5)
     assert not draft.dimensions_confirmed
     assert draft.cover_height_mm == DEFAULT_SPEC.cover_height_mm  # niet ingevuld: de standaard blijft
 
-    confirm_spec(backend, page_width_mm=216)
+    confirm_spec(backend, page_width_mm=220)
     confirmed = load_spec(backend)
     assert confirmed.dimensions_confirmed
     assert (confirmed.version_no, confirmed.source_note) == (2, "test: maten uit de portal")
@@ -378,21 +404,32 @@ def test_title_and_dedication_fall_back_to_the_story_bible(backend: Backend, pro
 # ------------------------------------------------------- beeld op de pagina
 
 
-def test_safe_zone_keeps_extra_distance_from_the_spine() -> None:
-    page, trim, left_safe = page_boxes(DEFAULT_SPEC, "left")
-    _page, _trim, right_safe = page_boxes(DEFAULT_SPEC, "right")
+@pytest.mark.parametrize(
+    ("change", "expected_page", "expected_trim"),
+    [
+        ({}, Box(0, 0, 216, 216), Box(3, 3, 210, 210)),
+        (NOT_SQUARE, Box(0, 0, 220, 216), Box(5, 3, 210, 210)),  # breedte en hoogte niet verwisseld
+    ],
+    ids=["portal", "niet-vierkant"],
+)
+def test_safe_zone_keeps_extra_distance_from_the_spine(change: dict, expected_page: Box, expected_trim: Box) -> None:
+    spec = dataclasses.replace(DEFAULT_SPEC, **change)
+    page, trim, left_safe = page_boxes(spec, "left")
+    _page, _trim, right_safe = page_boxes(spec, "right")
 
-    assert page == Box(0, 0, 218, 216)
-    assert trim == Box(4, 3, 210, 210)
+    assert page == expected_page
+    assert trim == expected_trim
     # 12 mm vanaf de snijlijn, 16 mm aan de kant van de rug
     assert (left_safe.x - trim.x, trim.right - left_safe.right) == (12, 16)
     assert (right_safe.x - trim.x, trim.right - right_safe.right) == (16, 12)
     assert (left_safe.y - trim.y, trim.bottom - left_safe.bottom) == (12, 12)
 
 
-def test_both_halves_of_a_spread_meet_exactly_at_the_spine(backend: Backend, project: Project) -> None:
+@pytest.mark.parametrize("change", [{}, NOT_SQUARE], ids=["portal", "niet-vierkant"])
+def test_both_halves_of_a_spread_meet_exactly_at_the_spine(backend: Backend, project: Project, change: dict) -> None:
     scene, _image = add_scene(backend, project, size=SPREAD_300)
     set_layout(backend, project, {scene.id: {"template": "spread"}})
+    confirm_spec(backend, **change)
     plan = engine.build_plan(backend, project.id)
     spec = plan.book.spec
     left, right = plan.interior.pages[1].images[0], plan.interior.pages[2].images[0]
@@ -403,7 +440,8 @@ def test_both_halves_of_a_spread_meet_exactly_at_the_spine(backend: Backend, pro
         return start + (page_x - placed.visible.x) / placed.visible.w * (end - start)
 
     assert left.frame.w == right.frame.w == spec.spread_width_mm
-    # De snijlijn aan de rugkant ligt op de linkerpagina bij 4 + 210 mm en op de rechterpagina bij 4 mm.
+    assert left.frame.h == right.frame.h == spec.page_height_mm
+    # De snijlijn aan de rugkant ligt op de linkerpagina bij afloop + 210 mm en op de rechterpagina bij de afloop.
     # Op beide plekken hoort precies het midden van de illustratie te liggen.
     assert source_x(left, spec.bleed_x_mm + spec.trim_width_mm) == pytest.approx(0.5)
     assert source_x(right, spec.bleed_x_mm) == pytest.approx(0.5)
@@ -411,7 +449,8 @@ def test_both_halves_of_a_spread_meet_exactly_at_the_spine(backend: Backend, pro
     assert left.crop[0] == 0
     assert right.crop[2] == pytest.approx(1)
     assert left.crop[2] - right.crop[0] == pytest.approx(2 * spec.bleed_x_mm / spec.spread_width_mm)
-    assert left.dpi == pytest.approx(300, abs=0.5)
+    assert left.dpi == pytest.approx(right.dpi)
+    assert left.dpi == pytest.approx(SPREAD_300[0] / (spec.spread_width_mm / 25.4), abs=0.5)  # de breedte telt
 
 
 def test_image_with_a_different_shape_is_cropped_from_the_centre(backend: Backend, project: Project) -> None:
@@ -419,12 +458,13 @@ def test_image_with_a_different_shape_is_cropped_from_the_centre(backend: Backen
     set_layout(backend, project, {scene.id: {"template": "page"}})
     plan = engine.build_plan(backend, project.id)
     placed = plan.interior.pages[1].images[0]
+    spec = plan.book.spec
     left, top, right, bottom = placed.crop
 
     assert (top, bottom) == pytest.approx((0, 1))
     assert left == pytest.approx(1 - right)
     assert 0.2 < left < 0.3
-    assert placed.cropped_share == pytest.approx(1 - (218 / 216 * 1500) / 3000)
+    assert placed.cropped_share == pytest.approx(1 - (spec.page_width_mm / spec.page_height_mm * 1500) / 3000)
     finding = next(finding for finding in plan.warnings if finding.code == "image_cropped" and finding.scene_id == scene.id)
     assert "50%" in finding.message
 
@@ -466,10 +506,10 @@ def test_cover_has_back_spine_and_front_with_safe_zones() -> None:
     geometry = cover_geometry(DEFAULT_SPEC, 24)
     spine = geometry.spine
 
-    assert (geometry.page.w, geometry.page.h) == (478.5, 255)
+    assert (geometry.page.w, geometry.page.h) == (478, 254)
     assert spine.w == 6
-    assert spine.cx == pytest.approx(478.5 / 2)
-    assert geometry.visible == Box(20, 20, 438.5, 215)  # zonder de rand die om het karton wordt gevouwen
+    assert spine.cx == pytest.approx(478 / 2)
+    assert geometry.visible == Box(19, 19, 440, 216)  # zonder de rand die om het karton wordt gevouwen
     assert geometry.visible.contains(geometry.back_safe)
     assert geometry.visible.contains(geometry.front_safe)
     assert geometry.back_safe.right == pytest.approx(spine.x - 10 - 10)  # kneep + marge
@@ -496,7 +536,7 @@ def test_cover_layouts(backend: Backend, project: Project) -> None:
     texts = {text.role: text for text in cover.texts}
 
     assert (cover.number, cover.kind) == (0, "cover")
-    assert (cover.width_mm, cover.height_mm) == (478.5, 255)
+    assert (cover.width_mm, cover.height_mm) == (478, 254)
     assert cover.images[0].frame == geometry.front_image  # standaard: beeld alleen op de voorkant
     assert set(texts) == {"title", "subtitle", "back"}
     assert geometry.front_safe.contains(texts["title"].box)
@@ -579,11 +619,28 @@ def test_unconfirmed_dimensions_block_the_export(backend: Backend, project: Proj
     plan = engine.build_plan(backend, project.id)
 
     assert codes(plan.errors) == ["spec_unconfirmed"]
-    assert "218 × 216 mm" in plan.errors[0].message
+    assert "216 × 216 mm" in plan.errors[0].message
+    assert "overgenomen uit portal.printapi.nl" in plan.errors[0].message
     assert not plan.can_export
 
     confirm_spec(backend)
     assert engine.build_plan(backend, project.id).can_export
+
+
+def test_changed_but_unconfirmed_dimensions_are_not_called_portal_values(backend: Backend, project: Project) -> None:
+    """Wie de maten wijzigt zonder te bevestigen, krijgt niet te horen dat ze uit de portal komen."""
+    make_book(backend, project, ["spread"], confirm=False)
+    backend.books.save_print_spec(DEFAULT_SPEC.product_id, {"page_width_mm": 217.0}, confirmed=False)
+    spec = load_spec(backend)
+    plan = engine.build_plan(backend, project.id)
+
+    assert not spec.has_portal_values
+    assert codes(plan.errors) == ["spec_unconfirmed"]
+    assert "217 × 216 mm" in plan.errors[0].message
+    assert "overgenomen" not in plan.errors[0].message
+    assert "Vergelijk ze met portal.printapi.nl" in plan.errors[0].message
+    source = next(fact for fact in spec.facts() if fact.label == "Binnenwerk: PDF-pagina").source
+    assert source.startswith("ingevuld bij Drukspecificatie, nog niet bevestigd")
 
 
 def test_impossible_confirmed_dimensions_block_the_export(backend: Backend, project: Project) -> None:
@@ -603,7 +660,7 @@ def test_confirmation_only_counts_for_a_complete_set_of_dimensions(backend: Back
         conn.execute(
             "INSERT INTO print_spec_versions (product_id, version_no, data, is_confirmed, source_note, created_by, created_at)"
             " VALUES (?, 1, ?, 1, 'onvolledig', '', '2026-12-14T00:00:00.000Z')",
-            (DEFAULT_SPEC.product_id, '{"page_width_mm": 218.0}'),
+            (DEFAULT_SPEC.product_id, '{"page_width_mm": 216.0}'),
         )
 
     assert backend.books.get_print_spec(DEFAULT_SPEC.product_id).is_confirmed
@@ -671,7 +728,7 @@ def test_illustration_file_that_is_no_image_anymore_is_reported(backend: Backend
 def test_sixteen_bit_greyscale_is_refused_instead_of_printed_white(backend: Backend, project: Project) -> None:
     """Zo'n beeld zou zonder melding als witte pagina in de PDF komen."""
     scene, image = add_scene(backend, project, data=grey16_png(PAGE_150))
-    cover = backend.images.import_generated(project.id, grey16_png((1366, 1506), 20000), "omslag.png")
+    cover = backend.images.import_generated(project.id, grey16_png(COVER_150, 20000), "omslag.png")
     set_layout(backend, project, {scene.id: {"template": "page"}}, cover={"image_id": cover.id})
     plan = engine.build_plan(backend, project.id)
 
@@ -695,8 +752,8 @@ def test_resolution_too_low_blocks_and_below_target_warns(backend: Backend, proj
     assert not any(scene_id == sharp.id for scene_id, _code in found)
     error = next(f for f in plan.errors if f.code == "image_low_resolution" and f.scene_id == low.id)
     assert "71 DPI" in error.message
-    assert "2528 × 1276" in error.message  # wat er minimaal nodig is
-    assert "5056 × 2552" in error.message  # en voor 300 DPI
+    assert "2516 × 1276" in error.message  # wat er minimaal nodig is
+    assert "5032 × 2552" in error.message  # en voor 300 DPI
     # één bevinding per illustratie, ook al staat die op twee pagina's
     assert [f.scene_id for f in plan.errors if f.code == "image_low_resolution"].count(low.id) == 1
 
@@ -711,8 +768,8 @@ def test_smaller_placement_raises_the_resolution(backend: Backend, project: Proj
     def low_resolution(plan) -> bool:
         return any(f.code == "image_low_resolution" and f.scene_id == scene.id for f in plan.errors)
 
-    assert low_resolution(as_spread)  # 1400 pixels over 428 mm
-    assert not low_resolution(as_page)  # dezelfde pixels over 218 mm
+    assert low_resolution(as_spread)  # 1400 pixels over 426 mm
+    assert not low_resolution(as_page)  # dezelfde pixels over 216 mm
 
 
 def test_text_that_does_not_fit_blocks_the_export(backend: Backend, project: Project) -> None:

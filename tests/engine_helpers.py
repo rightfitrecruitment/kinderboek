@@ -1,7 +1,8 @@
 """Hulpfuncties voor de tests van de opmaak en de PDF-export (geen fixtures).
 
-De maten hieronder horen bij de standaardspecificatie: een hele pagina is 218 × 216 mm, een
-illustratie over twee pagina's 428 × 216 mm.
+De maten hieronder horen bij de standaardspecificatie (de maten uit de portal van de drukker): een
+hele pagina is 216 × 216 mm, een illustratie over twee pagina's 426 × 216 mm en een beeld op alleen de
+voorkant van het omslag 231 × 254 mm.
 """
 
 from __future__ import annotations
@@ -17,13 +18,18 @@ from kinderboek.core import Backend, ImageRecord, Project, Scene
 from kinderboek.engine import DEFAULT_SPEC
 
 #: Pixelmaten die bij 150 DPI (het minimum) precies een pagina of een dubbele pagina vullen.
-PAGE_150 = (1288, 1276)
-SPREAD_150 = (2528, 1276)
-COVER_150 = (1366, 1506)  # een beeld op alleen de voorkant van het omslag
+PAGE_150 = (1276, 1276)
+SPREAD_150 = (2516, 1276)
+COVER_150 = (1365, 1500)  # een beeld op alleen de voorkant van het omslag
 #: Idem bij 300 DPI (de aanbevolen resolutie).
-PAGE_300 = (2575, 2552)
-SPREAD_300 = (5056, 2552)
-COVER_300 = (2732, 3012)
+PAGE_300 = (2552, 2552)
+SPREAD_300 = (5032, 2552)
+COVER_300 = (2729, 3000)
+
+#: Een bewust níét vierkante PDF-pagina voor het binnenwerk: 5 mm afloop links en rechts, 3 mm boven en
+#: onder. De maten uit de portal zijn vierkant (216 × 216 mm), en dan valt het niet op als ergens breedte
+#: en hoogte (x en y) worden verwisseld. Met deze maten wel.
+NOT_SQUARE = {"page_width_mm": 220.0}
 
 STORY = "Mila loopt door de tuin. Pip, haar knuffelvos, gaat mee onder haar arm."
 

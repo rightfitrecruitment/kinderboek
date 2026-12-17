@@ -15,7 +15,7 @@ from kinderboek import engine
 from kinderboek.core import Backend, KinderboekError, taxonomy
 from kinderboek.core.models import BookExport, Project
 from kinderboek.engine import BookPlan, Finding, preview
-from kinderboek.engine.printspec import SOURCE_PORTAL
+from kinderboek.engine.printspec import PORTAL_READ_ON, SOURCE_PORTAL
 
 from .. import ui
 
@@ -30,7 +30,7 @@ _SECTIONS = {
 _FACT_STATUS = {
     "verified": ("Geverifieerd", "green"),
     "confirmed": ("Door jou bevestigd", "green"),
-    "provisional": ("Voorlopig", "orange"),
+    "provisional": ("Nog bevestigen", "orange"),
     "own": ("Eigen keuze", "gray"),
 }
 
@@ -413,7 +413,8 @@ def _spec(b: Backend, plan: BookPlan) -> None:
     st.subheader("Aanleverspecificatie van de drukker", anchor=False)
     st.caption(
         "Aan deze eisen moeten de twee PDF-bestanden voldoen. “Geverifieerd” staat letterlijk op de openbare "
-        "pagina's van de drukker. “Voorlopig” is afgeleid van een voorbeeldbestand en moet je zelf bevestigen."
+        "pagina's van de drukker. “Nog bevestigen” staat alleen op de productpagina achter de login van de drukker: "
+        "vergelijk het daarmee en bevestig het hieronder."
     )
 
     rows = ["| Onderdeel | Waarde | Status | Bron |", "|---|---|---|---|"]
@@ -426,15 +427,21 @@ def _spec(b: Backend, plan: BookPlan) -> None:
     if spec.dimensions_confirmed:
         st.success(f"De maten zijn bevestigd. Bron: {ui.esc(spec.source_note)}", icon=":material/verified:")
     else:
+        if spec.has_portal_values:
+            where = (
+                f"De maten hieronder zijn op {PORTAL_READ_ON} overgenomen uit {SOURCE_PORTAL}. Vergelijk ze met "
+                "die pagina, vul de bron in en vink de bevestiging aan."
+            )
+        else:
+            where = f"Vergelijk de maten hieronder met {SOURCE_PORTAL}, vul de bron in en vink de bevestiging aan."
         st.warning(
-            "De exacte PDF-maten van dit product staan niet op de openbare website van de drukker, maar in "
-            f"{SOURCE_PORTAL}. Neem ze hieronder over en bevestig ze. Tot die tijd kun je wel een preview en een "
-            "proef maken, maar geen definitieve export.",
+            f"De maten van de drukker staan niet op een openbare pagina, dus jij bevestigt ze. {where} Tot die tijd "
+            "kun je wel een preview en een proef maken, maar geen definitieve export.",
             icon=":material/straighten:",
         )
 
     st.caption(
-        "Let op bij het overnemen: de opmaak gaat ervan uit dat het boek midden op de PDF-pagina van het binnenwerk "
+        "Let op bij het bevestigen: de opmaak gaat ervan uit dat het boek midden op de PDF-pagina van het binnenwerk "
         "staat, dus dat de afloop links en rechts gelijk is, en boven en onder ook. Verdeelt de drukker de afloop "
         "anders (bijvoorbeeld geen afloop aan de rugkant), bevestig dan niet: dat vraagt eerst een aanpassing van "
         "de opmaak. Bevestigen kan alleen met alle vijf de maten van de drukker."
@@ -465,7 +472,7 @@ def _spec(b: Backend, plan: BookPlan) -> None:
             "Waar komen deze maten vandaan?",
             value=spec.source_note,
             key=f"{prefix}__source",
-            placeholder="Bijv. aanleverspecificaties Boek Hardcover 21 x 21 cm in de portal van Print API, gelezen op 15-12-2026",
+            placeholder="Bijv. productpagina Boek Hardcover 21 x 21 cm in de portal van Print API, gelezen op 17-12-2026",
         )
         confirmed = st.checkbox(
             "Ik heb deze maten overgenomen uit de officiële aanleverspecificatie van de drukker",

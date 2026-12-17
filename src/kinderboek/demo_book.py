@@ -29,7 +29,7 @@ from .core.models import Project
 from .demo import BANNER, DEMO_ACTOR, PLACEHOLDER_SOURCE
 from .engine.fonts import FONT_DIR
 from .engine.layout import cover_geometry
-from .engine.printspec import DEFAULT_SPEC, PrintSpec
+from .engine.printspec import DEFAULT_SPEC, PrintSpec, pixels_for
 
 DEMO_BOOK_TITLE = "Voorbeeld: Mila en de verdwenen ster (compleet boek)"
 
@@ -191,7 +191,7 @@ def create_demo_book(backend: Backend, *, actor: str = "", dpi: int = 300, spec:
     )
 
     def size_for(width_mm: float, height_mm: float) -> tuple[int, int]:
-        return math.ceil(width_mm / 25.4 * dpi), math.ceil(height_mm / 25.4 * dpi)
+        return pixels_for(width_mm, dpi), pixels_for(height_mm, dpi)
 
     sizes = {
         "page": size_for(spec.page_width_mm, spec.page_height_mm),

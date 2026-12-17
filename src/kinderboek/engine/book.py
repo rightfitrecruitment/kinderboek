@@ -32,7 +32,9 @@ from .typeset import print_text
 
 #: Verhoog dit getal als de opmaakregels zo veranderen dat een bestaand boek er anders uit gaat zien.
 #: 2: tekst wordt vóór het zetten opgeschoond (onzichtbare tekens, bijzondere spaties en regeleinden).
-ENGINE_VERSION = 2
+#: 3: de maten van de drukker uit de portal (binnenwerk 216 × 216 mm, omslag 478 × 254 mm, omvouw 19 mm), en
+#:    een te groot beeld wordt verkleind tot de geadviseerde pixelmaat (naar boven afgerond, niet een pixel minder).
+ENGINE_VERSION = 3
 
 #: Vanaf deze breedte-hoogteverhouding is een beeld "liggend" en krijgt het standaard twee pagina's.
 WIDE_IMAGE_RATIO = 1.4

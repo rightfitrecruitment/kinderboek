@@ -9,8 +9,9 @@ bekijken en exporteren als twee drukklare PDF-bestanden (binnenwerk en omslag) v
 zelf; beelden maak je buiten het systeem en importeer je met de hand. Zie [Voortgang](#voortgang).
 
 > **Eerst doen vóór het eerste echte boek:** de exacte PDF-maten van de drukker staan alleen in de
-> besloten omgeving van Print API. Tot je die hebt overgenomen en bevestigd, maakt het systeem wel
-> previews en proeven, maar geen definitieve export. Zie [Maten van de drukker](#maten-van-de-drukker).
+> besloten omgeving van Print API. Ze staan al ingevuld, maar tot jij ze daar hebt vergeleken en
+> bevestigd, maakt het systeem wel previews en proeven, maar geen definitieve export. Zie
+> [Maten van de drukker](#maten-van-de-drukker).
 
 Alle gegevens in dit project zijn fictief.
 
@@ -96,7 +97,7 @@ Product: **Print API "Boek Hardcover 21 x 21 cm"** (productcode `boek_hc_21x21`)
 3. *Opmaak en export → Opmaak*: titel, omslag en per scène een indeling. Opslaan maakt een nieuwe versie.
 4. *Preview*: het hele boek als dubbele pagina's, of als drukbestand met hulplijnen (snijlijn, veilige
    zone, vouwen). Onder elke dubbele pagina staat wat de controle ervan vindt.
-5. *Drukspecificatie*: eenmalig de maten van de drukker overnemen en bevestigen (zie hieronder).
+5. *Drukspecificatie*: eenmalig de maten van de drukker vergelijken met de portal en bevestigen (zie hieronder).
 6. *Export*: een **proef** kan altijd (verkleinde beelden, gele balk "PROEF"). De **definitieve export**
    kan alleen zonder blokkerende fouten. Die maakt twee PDF-bestanden, meet ze na en legt ze vast.
    De bestanden lever je zelf aan bij de drukker; er is geen koppeling.
@@ -126,11 +127,12 @@ als 150. Beelden worden nooit kunstmatig vergroot.
 
 | Gebruik | Minimaal (150 DPI) | Voor de scherpste druk (300 DPI) | Verhouding |
 |---------|--------------------|-----------------------------------|------------|
-| Eén pagina | 1288 × 1276 pixels | 2575 × 2552 pixels | bijna vierkant |
-| Twee pagina's | 2528 × 1276 pixels | 5056 × 2552 pixels | ongeveer 2 : 1 |
-| Omslag, alleen voorkant | 1366 × 1506 pixels | 2732 × 3012 pixels | staand |
+| Eén pagina | 1276 × 1276 pixels | 2552 × 2552 pixels | vierkant |
+| Twee pagina's | 2516 × 1276 pixels | 5032 × 2552 pixels | ongeveer 2 : 1 |
+| Omslag, alleen voorkant | 1365 × 1500 pixels | 2729 × 3000 pixels | staand |
 
-Deze getallen horen bij de voorlopige maten hieronder en veranderen mee als je andere maten bevestigt.
+Deze getallen horen bij de maten van de drukker hieronder (inclusief afloop) en veranderen mee als je
+andere maten vastlegt.
 Een beeld met een andere verhouding wordt vanuit het midden bijgesneden; vanaf 15 % verlies meldt de
 controle dat.
 
@@ -178,24 +180,32 @@ Gecontroleerd op de openbare pagina's van Print API (gelezen op 14 december 2026
 | Kneep | 10 mm aan weerszijden van de rug | printapi.nl/faq |
 | Omslagbreedte | basisbreedte + wat de rug dikker is dan de dunste rug; afwijking tot 1,5 mm toegestaan | printapi.nl/rugdiktes |
 
-**Niet openbaar, dus voorlopig** (afgeleid van het officiële A5-voorbeeldbestand):
+**Uit de portal van Print API** (portal.printapi.nl → Producten → "Boek Hardcover 21 x 21 cm"; alleen
+na inloggen, dus niet openbaar na te lezen). Overgenomen op 17 december 2026:
 
-| Onderdeel | Voorlopige waarde | Aanname |
-|-----------|-------------------|---------|
-| Binnenwerk, één PDF-pagina | 218 × 216 mm | 4 mm afloop links en rechts, 3 mm boven en onder |
-| Omslag-PDF bij 24–36 pagina's | 478,5 × 255 mm | |
-| Omgevouwen rand van het omslag | 20 mm rondom | |
+| Onderdeel | In de portal | Wat het systeem ermee doet |
+|-----------|--------------|----------------------------|
+| Binnenwerk, één PDF-pagina | 216 × 216 mm, inclusief afloop | |
+| Afloop binnenwerk | 3 mm | rondom: 3 + 210 + 3 = 216 mm |
+| Omslag-PDF | 478 × 254 mm plus de extra rugdikte, inclusief afloop | 478 mm breed bij de dunste rug (24–36 pagina's) |
+| Afloop omslag | 19 mm | de rand die om de kartonnen platen wordt gevouwen |
+| Papierdikte | 0,1432 mm | niet gebruikt: de rugdikte komt uit de openbare tabel |
+| Aantal pagina's | 24 t/m 400, deelbaar door 2 | 24 t/m 200, want de openbare rugdiktetabel stopt bij 200 |
 
-De echte waarden staan in de omgeving van Print API (portal.printapi.nl → productenlijst →
-aanleverspecificaties van "Boek Hardcover 21 x 21 cm"; alleen na inloggen). Neem ze over in
-*Opmaak en export → Drukspecificatie*, vermeld de bron en vink de bevestiging aan. Bevestigen kan
-alleen met alle vijf de maten erbij. Wijken ze af, dan past de opmaak zich aan; controleer daarna de
-preview opnieuw.
+Deze maten staan al ingevuld. Omdat ze niet openbaar zijn, bevestig jij ze: vergelijk ze in
+*Opmaak en export → Drukspecificatie* met de productpagina in de portal, vermeld de bron en vink de
+bevestiging aan. Tot dan houdt de controle de definitieve export tegen; een preview en een proef kunnen
+wel. Bevestigen kan alleen met alle vijf de maten erbij. Leg je andere maten vast, dan past de opmaak
+zich aan; controleer daarna de preview opnieuw.
+
+Waarom die bevestiging? Eerder stonden hier voorlopige maten, afgeleid van een voorbeeldbestand van de
+drukker (218 × 216 mm, omslag 478,5 × 255 mm, omvouw 20 mm). Die weken 0,5 tot 2 mm af van de portal.
+Een definitieve export met die maten werd tegengehouden zolang niemand ze had bevestigd.
 
 **Let op de afloop.** De opmaak gaat ervan uit dat het boek van 210 × 210 mm midden op de PDF-pagina
-van het binnenwerk staat: de afloop is links en rechts gelijk, en boven en onder ook. Schrijft de
-drukker een andere verdeling voor (bijvoorbeeld geen afloop aan de rugkant), bevestig dan niet: dat
-vraagt eerst een aanpassing van de opmaak.
+van het binnenwerk staat: de afloop is links en rechts gelijk, en boven en onder ook. Met de maten uit
+de portal klopt dat (3 mm rondom). Schrijft de drukker ooit een andere verdeling voor (bijvoorbeeld
+geen afloop aan de rugkant), bevestig dan niet: dat vraagt eerst een aanpassing van de opmaak.
 
 De veilige zone voor tekst is een eigen keuze: 12 mm vanaf de snijlijn en 16 mm aan de rugkant
 (binnenwerk), 10 mm vanaf rand, omvouw en kneep (omslag). Ook die pas je aan bij *Drukspecificatie*.
@@ -222,9 +232,21 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 - **Production Lab** (`src/kinderboek/lab/`): de veertien schermen uit de tabel hierboven.
 - **Voorbeelden**: `python -m kinderboek.demo` (onaf project) en `python -m kinderboek.demo_book`
   (compleet boek). Fictief, met getekende placeholders die duidelijk als "geen AI" zijn gemarkeerd.
-- **Automatische tests** (`python -m pytest`): 327 tests, alle geslaagd. 155 voor opslag, versiebeheer
-  en de regels van het datamodel, 133 voor opmaak, controle en PDF, en 39 voor de schermen (waaronder
+- **Automatische tests** (`python -m pytest`): 335 tests, alle geslaagd. 155 voor opslag, versiebeheer
+  en de regels van het datamodel, 141 voor opmaak, controle en PDF, en 39 voor de schermen (waaronder
   één die via het scherm een compleet boek exporteert).
+- **Maten uit de portal** (17 december 2026): de standaardmaten zijn nu de waarden van de productpagina
+  in de portal van Print API (binnenwerk 216 × 216 mm, omslag 478 × 254 mm, omvouw 19 mm). Ze moeten
+  nog door een mens worden bevestigd. Omdat een bestaand boek er daardoor anders uitkomt, is de versie
+  van de opmaak verhoogd naar 3. Daarna is het voorbeeldboek opnieuw gemaakt, als beeld bekeken (ook
+  het omslag met hulplijnen voor rug, kneep en omvouw) en geëxporteerd. In een echte browser zijn de
+  maten bevestigd, is het boek geëxporteerd en gedownload; de bestanden meten 24 pagina's van
+  216 × 216 mm en een omslag van 478 × 254 mm. Een onafhankelijke controle rekende alles na tegen de
+  portal (ook de groei van het omslag tot 200 pagina's) en vond drie echte punten, nu opgelost: een beeld
+  van precies de geadviseerde maat werd een pixel kleiner gemaakt (2552 → 2551), tests merkten door de
+  vierkante pagina een verwisseling van breedte en hoogte niet meer op (er zijn nu tests met een bewust
+  niet-vierkante pagina), en een paar teksten zeiden nog "overnemen". Tien opzettelijk ingebouwde fouten
+  rond deze punten worden nu alle tien door de tests gevangen.
 - **Onafhankelijke nalezing** (14 december 2026): de opmaak en de export zijn daarna door een tweede,
   onafhankelijke controle nagelopen met eigen proefbestanden. Die vond negen gebreken bij ongewone
   invoer. Acht zijn opgelost en hebben elk een test: een gekozen omslagbeeld dat stilletjes werd
@@ -244,7 +266,8 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
   bekeken, in boekweergave en als drukbestand met hulplijnen, plus uitvergrotingen van tekst en omslag.
   Het scherm *Opmaak en export* is in een echte browser doorlopen: proef maken, maten bevestigen,
   exporteren, downloaden, opmaak wijzigen en terugzetten. De gedownloade bestanden zijn nagemeten:
-  24 pagina's van 218 × 216 mm en een omslag van 478,5 × 255 mm, alle lettertypen ingesloten.
+  24 pagina's van 218 × 216 mm en een omslag van 478,5 × 255 mm (de toenmalige voorlopige maten), alle
+  lettertypen ingesloten.
   Na de nalezing zijn ook de foutsituaties in de browser doorlopen: een beschadigde export (geen
   downloadknop, wel een melding), een afgekeurd omslagbeeld, geplakte tekst met onzichtbare tekens
   naast een afgekapte illustratie, en onmogelijke maten. Het scherm bleef steeds werken en zei wat er
@@ -261,8 +284,8 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 
 ### Bekende beperkingen
 
-- **De definitieve export is geblokkeerd tot de maten van de drukker zijn bevestigd.** Zie
-  [Maten van de drukker](#maten-van-de-drukker). De voorlopige maten zijn niet officieel.
+- **De definitieve export is geblokkeerd tot jij de maten van de drukker hebt bevestigd.** Ze staan al
+  ingevuld met de waarden uit de portal; zie [Maten van de drukker](#maten-van-de-drukker).
 - Er is nog **geen echt boek gedrukt**. De PDF's zijn nagemeten en bekeken, niet door Print API
   gecontroleerd. Bestel eerst één proefexemplaar.
 - De rug is effen: er komt geen tekst op (bij 24 pagina's is de rug 6 mm).
@@ -270,7 +293,8 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
   afgebroken met een streepje en nooit automatisch verkleind: past het niet, dan meldt de controle dat.
 - De PDF bevat geen kleurprofiel; beelden worden wel naar sRGB omgezet, zoals de drukker vraagt.
 - De afloop van het binnenwerk wordt gelijk over beide kanten verdeeld; een drukspecificatie met een
-  ongelijke afloop kan nog niet worden ingevoerd (zie [Maten van de drukker](#maten-van-de-drukker)).
+  ongelijke afloop kan nog niet worden ingevoerd. Bij de maten uit de portal (3 mm rondom) speelt dat
+  niet (zie [Maten van de drukker](#maten-van-de-drukker)).
 - Tijdens het opmaken wordt van elk beeld alleen gecontroleerd of het bestand er is, even groot is als
   bij het importeren en een leesbare kop heeft. De volledige controle (de hash narekenen) gebeurt bij de
   definitieve export en in het scherm *Systeem*, omdat die elk bestand helemaal moet lezen.
@@ -285,11 +309,15 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 - In `tests/adversarial/` staan automatisch geschreven stresstests die niet zijn nagekeken. Ze wijzen
   op ongeveer 38 mogelijke zwakke plekken bij uitzonderlijke invoer. Geen daarvan is bevestigd en
   geen daarvan staat het maken van een boek in de weg. `python -m pytest` slaat deze map over; ze
-  blijven bewaard voor latere beoordeling (stand: 268 geslaagd, 80 verwacht mislukt).
+  blijven bewaard voor latere beoordeling (stand: 268 geslaagd, 80 verwacht mislukt). Eén ervan
+  (`test_timestamps_written_by_the_services_use_that_same_format`) faalt af en toe: hij gaat ervan uit
+  dat het tijdstip van een geïmporteerd beeld nooit vóór de bijbehorende regel in het logboek ligt,
+  maar beide worden apart opgevraagd en kunnen een milliseconde verschillen. Dat zit in de test zelf.
 
 ### Kortste weg naar het eerste gedrukte boek
 
-1. Maten overnemen uit de omgeving van Print API en bevestigen bij *Drukspecificatie*.
+1. De maten bij *Drukspecificatie* vergelijken met de productpagina in de portal van Print API en
+   bevestigen (ze staan al ingevuld).
 2. Verhaal en scèneteksten invoeren; illustraties (zonder tekst) laten maken op de maten uit de tabel
    hierboven, importeren en per scène kiezen.
 3. Opmaken, preview nalopen, proef laten lezen.
