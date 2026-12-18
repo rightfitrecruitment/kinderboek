@@ -469,3 +469,18 @@ Lever na de implementatie:
 Werk zelfstandig totdat alle werkzaamheden die zonder aanvullende externe toegang, uitgaven of menselijke productbeslissingen mogelijk zijn, volledig afgerond en getest zijn.
 
 Begin nu met de daadwerkelijke implementatie.
+
+---
+
+## Aanvullende randvoorwaarden van de eigenaar (18-12-2026, tijdens de uitvoering)
+
+> Letterlijk overgenomen. Deze gelden naast de opdracht hierboven.
+
+* Gebruik model-fallback uitsluitend bij technische onbeschikbaarheid of tijdelijke API-problemen, nooit om veiligheids- of privacybeperkingen te omzeilen.
+* Registreer iedere modelwisseling, inclusief aanleiding en gebruikte modelversie.
+* Laat de afzonderlijke agents elkaars implementaties onafhankelijk controleren voordat onderdelen worden geïntegreerd.
+* Bewaak vooral de samenhang tussen modules en de volledige end-to-end productieketen.
+* Rond alle onafhankelijke werkzaamheden af voordat je opnieuw om mijn input vraagt.
+* Onderscheid voortdurend aantoonbaar werkende functionaliteit, gesimuleerde functionaliteit en nog onbewezen productkwaliteit.
+
+De eigenaar hoeft geen nieuwe tussenliggende ontwerpvoorstellen goed te keuren.
