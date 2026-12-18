@@ -54,7 +54,7 @@ Drie bewijsniveaus, overal apart benoemd:
 | Ronde | Inhoud | Status |
 |---|---|---|
 | 1 | Kern beveiligen (§4) + specificaties vastleggen (`docs/specs/`) + officiële documentatie van de modellen nalopen | loopt |
-| 2 | Ontwerp van de productie-engine + analyse van de 80 geparkeerde stresstests | nog niet |
+| 2 | Ontwerp van de productie-engine + opmaak volgens de Master (deel 1 en 2) + analyse van de 80 geparkeerde stresstests | loopt (ontwerp en opmaak deel 1 vervroegd gestart) |
 | 3 | Orchestrator, datalaag en adapters voor taal-, beeld- en beoordelingsmodellen (mock + echt) | nog niet |
 | 4 | Intake (vragenlijst V1.1), personalisatie (PL-01 t/m PL-14), Story Brief, Story Bible en verhaalengine | nog niet |
 | 5 | Storyboard, referenties, promptcompiler, beeld- en kaftgeneratie, visuele controle, opmaak volgens de Master | nog niet |
@@ -102,3 +102,31 @@ Drie bewijsniveaus, overal apart benoemd:
 - Beperking: de documentatiesite `ai.google.dev` is vanuit deze werkomgeving niet bereikbaar. De technische
   vorm van de aanroepen komt daarom uit de officiele API-beschrijving (discovery-document) en de officiele
   SDK-broncode; prijzen en modelstatus blijven "onbevestigd" tot de eigenaar die site toestaat (aan het eind vragen).
+
+### 18-12-2026 (avond) — ronde 2 vervroegd gestart, werkwijze voor de bouwrondes
+
+- Stand ronde 1 om 20:45 UTC: specificaties 01 (intake) en 03 (beeld, QA, opmaak) in concept af, 01 wordt nagekeken;
+  04 (externe diensten) in eindcontrole; 02 (verhaal) wordt geschreven. De database-eenheid van de kernbeveiliging
+  (migratie 0003, volledige back-up met terugzetproef) is gebouwd en wordt onafhankelijk gecontroleerd; de eenheden
+  services en exportpoort volgen. Nog niets van ronde 1 is vastgelegd.
+- Om geen tijd te verliezen zijn twee onderdelen van ronde 2 alvast gestart:
+  1. **Opmaak deel 1** (lettertype EB Garamond, typografie als opmaakgegevens, de Master-spread met tekstzone, een
+     vaste lettergrootte per boek) in een **eigen werkkopie** (git-worktree, tak `wt/opmaak-typografie`), zodat het
+     niet botst met de kernbeveiliging in de hoofdmap. Na onafhankelijke controle wordt de tak samengevoegd.
+  2. **Het ontwerpdocument** `docs/ONTWERP-PRODUCTIE-ENGINE.md`: een schrijver, twee onafhankelijke tegenlezers
+     (inhoud/dekking en techniek/uitvoerbaarheid), een bijwerkronde en een eindcontrole die het document vastlegt.
+- **Werkwijze voor de bouwrondes (3 en verder), zo vastgelegd in de ontwerpopdracht:**
+  - Eerst één **schemapakket** dat het hele nieuwe databaseschema toevoegt (de migratie-runner eist doorlopende
+    nummers; twee parallelle pakketten kunnen dus niet allebei een migratie toevoegen). Latere pakketten voegen
+    alleen Python toe.
+  - Daarna rondes van hooguit zes pakketten naast elkaar, **elk in een eigen werkkopie** met eigen tak:
+    bouwer (legt niets vast) -> onafhankelijke controleur (poort; legt vast op de pakkettak) -> zo nodig herstel
+    en hercontrole.
+  - Dan **integratie**: de pakkettakken één voor één samenvoegen in de hoofdtak met na elke stap alle tests, gevolgd
+    door een onafhankelijke **samenhangcontrole** (sluiten de modules echt op elkaar aan, zonder nepstukken?) en
+    een volledige mock-productie van begin tot eind. Pas daarna pushen.
+  - Per ronde is één pakket eigenaar van elk gedeeld bestand (zoals `core/backend.py`, `taxonomy.py`, het menu).
+- Hulpmiddelen voor wie hervat (sessiemap, niet in git): bouwscripts `build_r2.py` en `build_pakket.py`
+  (maken `ronde-2-*.js`, `pakket.js`, `integratie.js`), `mk_r1_summary.py` (stand van ronde 1 uit de rapporten),
+  `wait_labels.py`, en `dry/dryrun.js` (droogloop van een script met nep-agents). Raakt de sessiemap verloren, dan
+  beschrijft dit logboek genoeg om ze opnieuw te maken.
