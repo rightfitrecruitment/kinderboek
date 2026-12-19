@@ -80,7 +80,13 @@ Drie bewijsniveaus, overal apart benoemd:
 
 | Moment | Wat | Aanleiding | Model |
 |---|---|---|---|
-| 18-12-2026 | start van de implementatie | keuze van de eigenaar | claude-fable-5-2 (ingesteld en gebruikt; geen terugval) |
+| 18-12-2026 | start van de implementatie | keuze van de eigenaar | model A (ingesteld en gebruikt; geen terugval) |
+| 18-12-2026, ca. 21:50 UTC | alle lopende agents stopten midden in hun werk, zonder rapport | gebruikslimiet van model A bereikt (tot 25-12-2026 18:00 UTC): technische onbeschikbaarheid, geen veiligheids- of privacyblokkade | — |
+| 19-12-2026, ca. 10:10 UTC | de eigenaar zette de sessie om; alle agents draaien vanaf dan op model B | gebruikslimiet van model A | model B |
+
+Welke modellen A en B precies zijn, staat in het verslag aan de eigenaar in het gesprek: de werkregels van deze
+ontwikkelomgeving staan modelnamen van de bouwsessie zelf niet toe in de repository. In de productiesoftware wordt
+elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de database (zo staat het in het ontwerp).
 
 ## Dagboek
 
@@ -130,3 +136,22 @@ Drie bewijsniveaus, overal apart benoemd:
   (maken `ronde-2-*.js`, `pakket.js`, `integratie.js`), `mk_r1_summary.py` (stand van ronde 1 uit de rapporten),
   `wait_labels.py`, en `dry/dryrun.js` (droogloop van een script met nep-agents). Raakt de sessiemap verloren, dan
   beschrijft dit logboek genoeg om ze opnieuw te maken.
+
+### 19-12-2026 — onderbreking door een gebruikslimiet en hervatting
+
+- Op 18-12 rond 21:50 UTC stopten alle lopende agents tegelijk: het bouwmodel had zijn gebruikslimiet bereikt.
+  Niets daarvan is ongezien vastgelegd: werk dat midden in een stap werd afgebroken, staat alleen als
+  niet-gecontroleerde wijziging in de werkmap (of de eigen werkkopie van de opmaak).
+- Wat wel af en vastgelegd was: de specificatie intake en personalisatie (`docs/specs/01`, na onafhankelijke controle).
+- Wat als concept klaar was maar nog niet nagekeken: de specificaties verhaal (02), beeld/QA/opmaak (03) en externe
+  diensten (04). De database-eenheid van de kernbeveiliging was gebouwd en door de controleur **afgekeurd** (twee
+  blokkerende bevindingen: oude versies waren via een omweg toch te overschrijven, en het terugzetten van een back-up
+  kon bij een vreemd opgegeven map de gegevens in gebruik overschrijven of wissen; plus een ernstige bevinding over
+  dubbele sleutels in de opmaakgegevens). De hersteller was halverwege toen de limiet viel.
+- Afgebroken zonder resultaat: de opmaak deel 1 (halverwege, in de eigen werkkopie) en het ontwerp (het databaseschema
+  was als kladwerk klaar, het document nog niet).
+- Hervat op 19-12 rond 10:20 UTC, op het andere model, in vier werkstromen: (1) de drie specificaties nakijken en
+  vastleggen; (2) de database-eenheid afmaken en opnieuw laten controleren, daarna services, exportpoort en een aanval op
+  het geheel; (3) opmaak deel 1 afmaken; (4) het ontwerp afmaken met twee tegenlezers en een eindcontrole. Elke
+  vervolgagent begint met vaststellen wat zijn afgebroken voorganger al had gedaan; dat geldt als ongecontroleerd.
+- De vaste afsluitregel van commits noemt vanaf nu het nieuwe bouwmodel.
