@@ -42,6 +42,11 @@ Production Lab (Streamlit)            latere webshop / orchestrator
 - Ontwerp met oog op uitbreiding, maar bouw toekomstige functionaliteit nog niet.
 - Uitsluitend fictieve klantgegevens.
 - API-sleutels nooit in de broncode: alleen via omgevingsvariabelen / `.env` (staat in `.gitignore`).
+- Betaalde aanroepen staan standaard uit: geen betaalde aanroep zonder vooraf goedgekeurd budget. Nooit echte
+  bestellingen, betalingen, deployments of drukorders.
+- Terugvallen op een ander model alleen bij technische onbeschikbaarheid of een tijdelijk API-probleem, nooit om een
+  veiligheids- of privacyweigering te omzeilen (die gaat naar een mens). Leg elke modelwissel vast, met aanleiding en
+  exacte modelversie. Beide regels zijn bindend (`docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md`).
 - Benoem steeds apart: *aantoonbaar werkend*, *gesimuleerd* (mock, proefbeeld) en *nog onbewezen productkwaliteit*.
   Presenteer mockfunctionaliteit nooit als werkende AI-integratie. Voorbeelddata is herkenbaar als voorbeeld.
 

@@ -239,8 +239,9 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
     "Press Enter to submit form";
   - S0 (nu): een enorm getal met breuk in een getalveld geeft een kale foutmelding (N1);
   - stresstestanalyse (nu): N2, N3 en M2 (zie hierboven) en het onderhoud van de geparkeerde stresstests;
-  - documentatie (nu): README en CLAUDE.md; de lead: de kop van migratie 0003 noemt twee grenzen van de
-    databasebewaking niet (eigen SQL-functies en tijdelijke triggers op een verbinding, M1);
+  - documentatie (nu): README en CLAUDE.md; de lead: de kop van migratie 0003 noemt niet dat eigen code op
+    een verbinding (een eigen SQL-functie of een tijdelijke trigger) het id-watermerk tussen twee controles kan
+    verlagen (M1);
   - besluit van de eigenaar (zie "Nog nodig van de eigenaar").
 - **Hulpmiddelen** (sessiemap, niet in git), naast die van 18-12: `rondes/mk_worktree.sh` (werkkopie met een eigen
   Python-omgeving), `rondes/prep_ronde.py` (zet de pakketten van een ronde klaar uit het ontwerp), `wf/pakket.js`
