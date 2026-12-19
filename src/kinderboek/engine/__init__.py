@@ -23,8 +23,11 @@ vast, ook een tegengehouden of mislukte (``backend.books.list_export_attempts``)
 Onderdelen:
 
 - ``printspec``  de aanleverspecificatie van de drukker (geverifieerd / uit de portal (bevestigen) / eigen keuze)
-- ``layout``     paginering en plaatsing van beeld en tekst, in millimeters
+- ``layout``     paginering en plaatsing van beeld en tekst, in millimeters; de typografie van het boek,
+                 de Master-indeling en het voorstel voor één lettergrootte voor het hele boek
 - ``typeset``    regels afbreken en tekstblokken plaatsen
+- ``fonts``      de lettertypefamilies (Andika, EB Garamond), tekst meten, kerning
+- ``imaging``    beelden bijsnijden, naar sRGB, verkleinen; meten hoe licht en rustig de zone onder de tekst is
 - ``checks``     de controle vóór het drukken (blokkerende fouten en waarschuwingen)
 - ``pdf``        pagina's tekenen als PDF en het resultaat nameten
 - ``preview``    PDF-pagina's als plaatjes naast elkaar leggen
@@ -44,6 +47,8 @@ from .book import (
     render_interior,
 )
 from .checks import ERROR, WARNING, Finding
+from .imaging import Tone, ZoneTone, measure_text_zones
+from .layout import FontSizeAdvice, TextFit, Typography, book_typography, master_layout, propose_font_size, story_fits
 from .printspec import DEFAULT_SPEC, PrintSpec, load_spec
 
 __all__ = [
@@ -64,3 +69,17 @@ __all__ = [
     "render_cover",
     "render_interior",
 ]
+
+# De typografie en de Master-indeling (zie ``layout``).
+__all__ += [
+    "FontSizeAdvice",
+    "TextFit",
+    "Typography",
+    "book_typography",
+    "master_layout",
+    "propose_font_size",
+    "story_fits",
+]
+
+# De meting van de geschilderde zone onder de tekst, zonder oordeel (zie ``imaging``).
+__all__ += ["Tone", "ZoneTone", "measure_text_zones"]

@@ -102,7 +102,7 @@ Product: **Print API "Boek Hardcover 21 x 21 cm"** (productcode `boek_hc_21x21`)
    kan alleen zonder blokkerende fouten. Die maakt twee PDF-bestanden, meet ze na en legt ze vast.
    De bestanden lever je zelf aan bij de drukker; er is geen koppeling.
 
-### De vier indelingen per scène
+### De indelingen per scène
 
 | Indeling | Pagina's | Illustratie | Tekst |
 |----------|----------|-------------|-------|
@@ -110,13 +110,21 @@ Product: **Print API "Boek Hardcover 21 x 21 cm"** (productcode `boek_hc_21x21`)
 | Illustratie links, tekst rechts | 2 | linkerpagina | op de witte rechterpagina |
 | Tekst links, illustratie rechts | 2 | rechterpagina | op de witte linkerpagina |
 | Eén pagina, tekst in het beeld | 1 | één pagina | in het beeld, boven of onder |
+| Master: één beeld over twee pagina's | 2 | één beeld van 2:1 over beide pagina's, met links een geschilderde ivoren zone | in het tekstvak op de linkerpagina, zonder vlak eronder |
+
+De **Master-indeling** volgt de werkstandaard van de eigenaar (omkeerbaar, nog niet op papier getest):
+EB Garamond 20 punten, donkerbruin (#503C2C), links uitgelijnd, regelafstand 1,4, en één lettergrootte
+voor het hele boek. Het tekstvak ligt standaard op 6–32% van de breedte en 12–88% van de hoogte van de
+dubbele pagina; een scène kan een eigen tekstvak krijgen. Een boek uit de productie begint met
+`engine.master_layout`. In het Lab kun je per scène de Master-indeling kiezen; lettertype, kleur,
+uitlijning, regelafstand en tekstvak hebben daar nog geen knoppen (opslaan in het Lab laat ze ongemoeid).
 
 Pagina 1 is de titelpagina, de laatste pagina de slotpagina; de scènes staan ertussen. Een scène van
 twee pagina's moet op een even (linker)pagina beginnen, anders liggen de helften niet naast elkaar. De
 controle meldt dat.
 
 **Tekst is altijd een aparte laag.** De illustratie komt ongewijzigd in de PDF; de tekst wordt er als
-echte, doorzoekbare tekst overheen gezet (lettertype Andika, ingesloten). Je kunt de tekst dus blijven
+echte, doorzoekbare tekst overheen gezet (lettertype Andika of EB Garamond, altijd ingesloten). Je kunt de tekst dus blijven
 wijzigen zonder een nieuw beeld te maken. Vraag het beeldmodel daarom om illustraties **zonder tekst**.
 
 ### Hoe groot moeten de illustraties zijn
@@ -153,6 +161,15 @@ downloadt, krijgt het nagerekende bestand of een foutmelding, nooit een beschadi
 
 Waarschuwing (jij beslist): lege pagina's · resolutie tussen 150 en 300 DPI · veel bijgesneden · beeld
 is omgezet naar sRGB of een transparante achtergrond is wit gemaakt · scène zonder tekst.
+
+**Bij de Master-indeling** komt daar bij. Blokkerend: de tekst past niet in het tekstvak (de melding
+noemt de dubbele pagina en hoeveel millimeter en regels te veel, en stelt waar het kan één kleinere letter
+voor het hele boek voor; er wordt nooit vanzelf verkleind) · tekst in de onveilige rand bij de snijlijn
+of de vouw. Waarschuwing: het tekstvak loopt tot in de onveilige rand of voorbij de rustige ivoren zone ·
+een scène met een andere indeling in een Master-boek · typografie die afwijkt van de Master · een eigen
+tekstvak bij een scène zonder Master-indeling (dat wordt dan niet gebruikt). Hoe licht en rustig de
+illustratie onder de tekst is, meet de engine wel (`engine.measure_text_zones`), maar zonder oordeel: de
+grens wordt pas afgesteld als de layoutmaster er is.
 
 **Tekst wordt opgeschoond op weg naar de pagina.** Tekst die uit een tekstverwerker of van een webpagina
 is geplakt, bevat vaak onzichtbare tekens. Die komen niet in druk: een zacht afbreekstreepje en andere
@@ -229,6 +246,13 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 - **Opmaak en PDF-export** (`src/kinderboek/engine/`): paginering voor een variabel aantal scènes,
   vier indelingen, tekst als aparte laag, omslag met rug en kneep, de controle vóór het drukken, twee
   drukklare PDF-bestanden, een proef en de preview.
+- **Opmaak volgens de Master** (december 2026): EB Garamond (regular, cursief, halfvet) naast Andika, de
+  typografie als versie in de opmaak, de Master-indeling met de tekst in de ivoren zone, één lettergrootte
+  per boek met een voorstel als de tekst niet past, en de controles op tekstvak, vouw en snijrand.
+  Bestaande boeken komen er byte voor byte hetzelfde uit; de versie van de opmaak is 4.
+  *Aantoonbaar werkend*: tests (ook met een niet-vierkante pagina) en bekeken renders.
+  *Gesimuleerd*: de illustraties in tests en renders zijn zelfgemaakte proefbeelden ("PROEFBEELD").
+  *Nog onbewezen*: de kwaliteit als product. Er is geen proefdruk en geen echte Master-illustratie.
 - **Production Lab** (`src/kinderboek/lab/`): de veertien schermen uit de tabel hierboven.
 - **Voorbeelden**: `python -m kinderboek.demo` (onaf project) en `python -m kinderboek.demo_book`
   (compleet boek). Fictief, met getekende placeholders die duidelijk als "geen AI" zijn gemarkeerd.
@@ -289,8 +313,10 @@ API-sleutels komen later uitsluitend via omgevingsvariabelen of een `.env`-besta
 - Er is nog **geen echt boek gedrukt**. De PDF's zijn nagemeten en bekeken, niet door Print API
   gecontroleerd. Bestel eerst één proefexemplaar.
 - De rug is effen: er komt geen tekst op (bij 24 pagina's is de rug 6 mm).
-- Eén lettertype (Andika) en vaste lettergroottes (14, 16, 18 of 20 punten). Tekst wordt niet
-  afgebroken met een streepje en nooit automatisch verkleind: past het niet, dan meldt de controle dat.
+- Twee lettertypen (Andika en EB Garamond, beide SIL Open Font License) en vaste lettergroottes (14, 16,
+  18, 19, 20, 21 of 22 punten). Lettertype, tekstkleur, uitlijning, regelafstand en tekstvak staan in de
+  opmaak, maar het Lab heeft er nog geen knoppen voor. Tekst wordt niet afgebroken met een streepje en
+  nooit automatisch verkleind: past het niet, dan meldt de controle dat.
 - De PDF bevat geen kleurprofiel; beelden worden wel naar sRGB omgezet, zoals de drukker vraagt.
 - De afloop van het binnenwerk wordt gelijk over beide kanten verdeeld; een drukspecificatie met een
   ongelijke afloop kan nog niet worden ingevoerd. Bij de maten uit de portal (3 mm rondom) speelt dat

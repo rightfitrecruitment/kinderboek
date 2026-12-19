@@ -8,8 +8,8 @@ Twee weergaven:
 - *als boek*: elke pagina afgesneden op de snijlijn, linker- en rechterpagina tegen elkaar aan,
   zoals het gebonden boek eruit gaat zien;
 - *als drukbestand*: de volledige PDF-pagina's inclusief afloop, met hulplijnen voor de snijlijn
-  (rood), de veilige zone voor tekst (groen) en de vouwen van het omslag (blauw). De hulplijnen
-  staan alleen in de preview, nooit in de PDF.
+  (rood), de veilige zone voor tekst (groen), het tekstvak van de Master-indeling (oranje) en de
+  vouwen van het omslag (blauw). De hulplijnen staan alleen in de preview, nooit in de PDF.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ PREVIEW_DPI = 80.0
 TRIM_COLOR = (229, 72, 77)
 SAFE_COLOR = (46, 158, 91)
 FOLD_COLOR = (59, 111, 217)
+TEXT_ZONE_COLOR = (224, 138, 30)
 _EMPTY_HALF = (236, 236, 236)  # waar bij pagina 1 en de laatste pagina geen bladzijde tegenover ligt
 _GUTTER_LINE = (205, 205, 205)
 
@@ -115,6 +116,9 @@ def _prepare(page: Page, raster: Image.Image, *, guides: bool) -> Image.Image:
     for safe in page.guides.safe:
         if drawable(safe):
             draw.rectangle(px(safe), outline=SAFE_COLOR, width=1)
+    for zone in page.guides.text_zones:
+        if drawable(zone):
+            draw.rectangle(px(zone), outline=TEXT_ZONE_COLOR, width=1)
     if drawable(page.guides.trim):
         draw.rectangle(px(page.guides.trim), outline=TRIM_COLOR, width=2)
     return image
