@@ -22,18 +22,11 @@ STATUS_ICONS = {
     "rejected": ":material/block:",
 }
 
-#: Per status: welke overgangen bieden we aan? (nieuwe status, knoptekst, icoon, knoptype)
-STATUS_ACTIONS = {
-    "experimental": (
-        ("approved", "Goedkeuren voor productie", ":material/verified:", "primary"),
-        ("rejected", "Afkeuren", ":material/block:", "secondary"),
-    ),
-    "approved": (
-        ("experimental", "Goedkeuring intrekken", ":material/undo:", "secondary"),
-        ("rejected", "Afkeuren", ":material/block:", "secondary"),
-    ),
-    "superseded": (("approved", "Opnieuw goedkeuren", ":material/verified:", "secondary"),),
-    "rejected": (("experimental", "Terug naar experimenteel", ":material/undo:", "secondary"),),
+#: Hoe de knop voor een nieuwe status eruitziet (knoptekst, icoon, knoptype). Welke knoppen er
+#: staan, beslist de backend (``prompts.allowed_statuses``); dit scherm tekent ze alleen.
+STATUS_BUTTONS = {
+    "approved": ("Goedkeuren voor productie", ":material/verified:", "primary"),
+    "rejected": ("Afkeuren", ":material/block:", "secondary"),
 }
 
 
@@ -249,6 +242,7 @@ def _version_title(version: PromptVersion) -> str:
 
 
 def _versions(b: Backend, project: Project, versions: list[PromptVersion]) -> None:
+    locked = bool(b.projects.edit_lock(project.id))  # de reden staat al bovenaan (page_header)
     usage = Counter(
         image.prompt_version_id
         for image in b.images.list(project.id, include_archived=True)
@@ -277,8 +271,18 @@ def _versions(b: Backend, project: Project, versions: list[PromptVersion]) -> No
             details += [f"{name} = {value}" for name, value in version.settings.items()]
             if details:
                 st.caption(ui.esc(" · ".join(details)))
+            if locked:
+                continue
+            # Welke stappen er zijn en waarom er soms geen is, zegt de backend: dit scherm kent de regels niet.
+            allowed = b.prompts.allowed_statuses(version.id)
+            note = b.prompts.status_note(version.id)
+            if note:
+                st.caption(f":material/info: {ui.esc(note)}")
             with st.container(horizontal=True):
-                for status, label, icon, button_type in STATUS_ACTIONS.get(version.status, ()):
+                for status in allowed:
+                    label, icon, button_type = STATUS_BUTTONS.get(
+                        status, (taxonomy.PROMPT_STATUSES.get(status, status), None, "secondary")
+                    )
                     if st.button(label, key=f"version_{version.id}_{status}", icon=icon, type=button_type):
                         _set_status(b, version, status)
 

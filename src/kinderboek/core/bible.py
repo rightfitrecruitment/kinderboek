@@ -13,7 +13,15 @@ from __future__ import annotations
 
 import sqlite3
 
-from ._shared import clean_name, clean_text, next_version_no, record_event, require_project, require_row, to_json
+from ._shared import (
+    clean_name,
+    clean_text,
+    next_version_no,
+    record_event,
+    require_editable,
+    require_row,
+    to_json,
+)
 from .db import Database, utc_now
 from .errors import NotFoundError, ValidationError
 from .models import Entity, EntityVersion, entity_from_row, entity_version_from_row
@@ -43,7 +51,7 @@ class BibleService:
         name = clean_name(name, "De naam")
         clean_data = normalize_entity_data(kind, data or {})
         with self._db.write() as conn:
-            require_project(conn, project_id)
+            require_editable(conn, project_id)
             entity_id = _insert_entity(conn, project_id, kind)
             _insert_version(conn, entity_id, name, clean_data, change_note, actor)
             record_event(
@@ -70,6 +78,7 @@ class BibleService:
         name = clean_name(name, "De naam")
         with self._db.write() as conn:
             current = _get_entity(conn, entity_id)
+            require_editable(conn, current.project_id)
             clean_data = normalize_entity_data(current.kind, data)
             return _save_if_changed(conn, current, name, clean_data, change_note, actor)
 
@@ -91,7 +100,7 @@ class BibleService:
             raise ValidationError(f"'{spec.label}' is geen enkelvoudig onderdeel; gebruik create_entity().")
         clean_data = normalize_entity_data(kind, data)
         with self._db.write() as conn:
-            require_project(conn, project_id)
+            require_editable(conn, project_id)
             current = _find_singleton(conn, project_id, kind)
             if current is not None:
                 return _save_if_changed(conn, current, spec.label, clean_data, change_note, actor)
@@ -112,14 +121,26 @@ class BibleService:
         """Zet een oude versie terug door hem als nieuwe versie toe te voegen.
 
         De geschiedenis blijft dus compleet: ook de versies ná de herstelde versie blijven bestaan.
+        Herstellen is een kopie, met één grens: een waarde in een veld dat nog bestaat, moet voldoen
+        aan de regels van nu (``normalize_entity_data``). Een versie met bijvoorbeeld een ongeldige
+        leeftijd wordt dus niet teruggezet; de melding zegt waarom. Een veld dat niet meer in
+        ``taxonomy.py`` staat, komt ongewijzigd mee: bij herstellen gaat niets verloren.
+
+        Is de gekozen versie precies wat er nu staat (bijvoorbeeld de huidige versie zelf), dan
+        verandert er niets en komt er geen versie bij, ook als die gegevens de regels van nu niet
+        meer halen: terugzetten wat er al staat, maakt niets ongeldiger.
         """
         with self._db.write() as conn:
             current = _get_entity(conn, entity_id)
+            require_editable(conn, current.project_id)
             old = _get_version(conn, entity_id, version_no)
             if old.name == current.name and old.data == current.data:
                 return current
+            old_data = _restorable_data(current.kind, old.data, version_no)
+            if old.name == current.name and old_data == current.data:
+                return current
             new_version_no = _insert_version(
-                conn, entity_id, old.name, old.data, f"Hersteld vanaf versie {version_no}", actor
+                conn, entity_id, old.name, old_data, f"Hersteld vanaf versie {version_no}", actor
             )
             record_event(
                 conn,
@@ -135,6 +156,7 @@ class BibleService:
     def set_archived(self, entity_id: int, archived: bool, *, actor: str = "") -> Entity:
         with self._db.write() as conn:
             current = _get_entity(conn, entity_id)
+            require_editable(conn, current.project_id)
             spec = ENTITY_KINDS.get(current.kind)
             if spec is not None and spec.singleton:
                 raise ValidationError("Dit onderdeel hoort vast bij het project en kan niet worden gearchiveerd.")
@@ -209,6 +231,23 @@ def list_entities(
         query += " AND is_archived = 0"
     query += " ORDER BY kind, name COLLATE NOCASE, id"
     return [entity_from_row(row) for row in conn.execute(query, params)]
+
+
+def _restorable_data(kind: str, data: dict, version_no: int) -> dict:
+    """De gegevens van een oude versie zoals ze worden teruggezet (zie ``BibleService.restore``)."""
+    spec = ENTITY_KINDS.get(kind)
+    if spec is None:  # een soort die taxonomy.py niet (meer) kent: letterlijk kopiëren
+        return dict(data)
+    known = {key: value for key, value in data.items() if spec.field(key) is not None}
+    try:
+        clean = normalize_entity_data(kind, known)
+    except ValidationError as exc:
+        raise ValidationError(
+            f"Versie {version_no} kan niet worden hersteld: {exc} Vul de gegevens opnieuw in via het formulier."
+        ) from None
+    # Velden die taxonomy.py niet meer kent, gaan letterlijk mee (nooit stilletjes weglaten).
+    clean.update({key: value for key, value in data.items() if key not in known})
+    return clean
 
 
 def _get_entity(conn: sqlite3.Connection, entity_id: int) -> Entity:

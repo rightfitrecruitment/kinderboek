@@ -12,6 +12,14 @@ later te kunnen uitzoeken waarom iets fout ging en of een verbetering echt helpt
 
 Het bestand zelf is onveranderlijk en staat in de ``FileStore``. Afgekeurde en mislukte
 beelden blijven bewaard.
+
+Statussen (alleen gegenereerde beelden): kandidaat, gekozen voor het boek of afgekeurd. Welke
+overgang mag, staat in ``taxonomy.IMAGE_STATUS_TRANSITIONS``. Een afgekeurd beeld komt alleen terug
+na een nieuwe beoordeling met een positief oordeel. In een afgerond of gearchiveerd project
+verandert er aan de beelden niets (``_shared.require_editable``).
+
+Een beschadigd bestand wordt hersteld door exact hetzelfde bestand opnieuw te importeren. Dat herstel
+komt altijd in het logboek ("file.repaired").
 """
 
 from __future__ import annotations
@@ -20,12 +28,33 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
-from ._shared import clean_settings, clean_text, record_event, require_project, require_row, to_json, unique_ids
+from ._shared import (
+    clean_settings,
+    clean_text,
+    edit_lock,
+    record_event,
+    record_file_repair,
+    require_editable,
+    require_project,
+    require_row,
+    to_json,
+    unique_ids,
+)
 from .db import Database, utc_now
 from .errors import ValidationError
-from .filestore import PREVIEW_PX, FileStore, StoredFile
-from .models import ImageRecord, image_from_row
-from .taxonomy import IMAGE_KINDS, IMAGE_STATUSES, require_choice
+from .filestore import PREVIEW_PX, CheckedImage, FileStore, StoredFile, prepare_image
+from .models import ImageRecord, StatusChoice, image_from_row
+from .taxonomy import (
+    IMAGE_KINDS,
+    IMAGE_STATUS_TRANSITIONS,
+    IMAGE_STATUSES,
+    IMAGE_STATUSES_NEEDING_NEW_REVIEW,
+    POSITIVE_REVIEW_VERDICTS,
+    REVIEW_VERDICTS,
+    next_statuses,
+    require_choice,
+    transition_problem,
+)
 
 #: Aan deze soorten Story Bible-onderdelen kan een referentiebeeld worden gekoppeld.
 REFERENCE_TARGET_KINDS: tuple[str, ...] = ("character", "location", "object", "style")
@@ -52,16 +81,22 @@ class ImageService:
         generation_settings: dict | None = None,
         actor: str = "",
     ) -> ImageRecord:
-        """Importeer een referentiebeeld en koppel het aan Story Bible-onderdelen."""
-        # Eerst het bestand (valideren + wegschrijven), dan pas de databaserij. Gaat het daarna
-        # mis, dan staat er hooguit een ongebruikt bestand op schijf; nooit een rij zonder bestand.
-        stored = self._files.put_image(data)
+        """Importeer een referentiebeeld en koppel het aan Story Bible-onderdelen.
+
+        Staat precies dit bestand al bij hetzelfde doel in het project, dan is dat een vergissing
+        (``ValidationError``), behalve als het opgeslagen bestand beschadigd was: dan herstelt deze
+        import het en komt het bestaande beeld terug (zie ``_import_image``).
+        """
+        # Het bestand eerst controleren (dat kan even duren), buiten de transactie en zonder iets op te slaan.
+        checked = prepare_image(data)
         with self._db.write() as conn:
-            return _insert_image(
+            return _import_image(
                 conn,
+                self._files,
+                checked,
                 project_id=project_id,
                 kind="reference",
-                file=_file_fields(stored, filename),
+                filename=filename,
                 title=title,
                 notes=notes,
                 scene_id=None,
@@ -90,16 +125,19 @@ class ImageService:
     ) -> ImageRecord:
         """Importeer een beeld dat buiten dit systeem is gegenereerd.
 
-        ``status="rejected"`` is bedoeld voor mislukte generaties die je toch wilt bewaren.
+        ``status="rejected"`` is bedoeld voor mislukte generaties die je toch wilt bewaren. Voor een
+        dubbele import en het herstellen van een beschadigd bestand: zie ``import_reference``.
         """
         require_choice(status, IMAGE_STATUSES, "de status")
-        stored = self._files.put_image(data)
+        checked = prepare_image(data)
         with self._db.write() as conn:
-            return _insert_image(
+            return _import_image(
                 conn,
+                self._files,
+                checked,
                 project_id=project_id,
                 kind="generated",
-                file=_file_fields(stored, filename),
+                filename=filename,
                 title=title,
                 notes=notes,
                 scene_id=scene_id,
@@ -123,11 +161,25 @@ class ImageService:
         """Gebruik een bestaand (meestal goedgekeurd gegenereerd) beeld óók als referentie.
 
         Er wordt geen bestand gekopieerd: de nieuwe referentie verwijst naar hetzelfde bestand
-        en neemt de herkomst (promptversie, generator) over.
+        en neemt de herkomst (promptversie, generator) over. Een afgekeurd beeld wordt pas een
+        referentie na een nieuwe, positieve beoordeling (``reference_copy_problem``).
         """
+        links = unique_ids(entity_ids)
         with self._db.write() as conn:
             source = get_image(conn, image_id)
-            return _insert_image(
+            scene_version_id, duplicate_id = _check_new_image(
+                conn,
+                project_id=source.project_id,
+                kind="reference",
+                sha256=source.sha256,
+                scene_id=None,
+                prompt_version_id=source.prompt_version_id,
+                entity_ids=links,
+                status=None,
+            )
+            if duplicate_id is not None:
+                raise ValidationError(_duplicate_message(duplicate_id))
+            return _write_image(
                 conn,
                 project_id=source.project_id,
                 kind="reference",
@@ -143,11 +195,12 @@ class ImageService:
                 title=title or source.title,
                 notes=notes,
                 scene_id=None,
+                scene_version_id=scene_version_id,
                 prompt_version_id=source.prompt_version_id,
                 generator=source.generator,
                 generation_settings=source.generation_settings,
                 status=None,
-                entity_ids=unique_ids(entity_ids),
+                entity_ids=links,
                 actor=actor,
                 derived_from_image_id=source.id,
             )
@@ -159,6 +212,7 @@ class ImageService:
         new_values = {"title": clean_text(title), "notes": clean_text(notes)}
         with self._db.write() as conn:
             image = get_image(conn, image_id)
+            require_editable(conn, image.project_id)
             changes = _changes(image, new_values)
             if changes:
                 conn.execute(
@@ -175,6 +229,7 @@ class ImageService:
             image = get_image(conn, image_id)
             if image.kind != "reference":
                 raise ValidationError("Alleen referentiebeelden worden direct aan Story Bible-onderdelen gekoppeld.")
+            require_editable(conn, image.project_id)
             if links != image.entity_ids:
                 _check_entities(conn, image.project_id, tuple(set(links) - set(image.entity_ids)))
                 conn.execute("DELETE FROM image_entities WHERE image_id = ?", (image_id,))
@@ -204,6 +259,7 @@ class ImageService:
         """
         with self._db.write() as conn:
             image = get_image(conn, image_id)
+            require_editable(conn, image.project_id)
             if image.kind != "generated" and scene_id is not None:
                 raise ValidationError("Een referentiebeeld hoort niet bij een scène.")
             _check_prompt_version(conn, image.project_id, prompt_version_id)
@@ -243,20 +299,22 @@ class ImageService:
         """Wijzig de status van een gegenereerd beeld: kandidaat, gekozen voor het boek of afgekeurd.
 
         Per scène is hooguit één beeld gekozen: kies je een ander, dan wordt het vorige weer kandidaat.
+        Een afgekeurd beeld komt alleen terug als het ná het afkeuren opnieuw is beoordeeld en de
+        laatste beoordeling positief is. Welke stap nu mag, vertelt ``status_choices``.
         """
         require_choice(status, IMAGE_STATUSES, "de status")
         with self._db.write() as conn:
             image = get_image(conn, image_id)
             if image.kind != "generated":
                 raise ValidationError("Alleen gegenereerde beelden hebben een status.")
+            require_editable(conn, image.project_id)
             if image.status == status:
                 return image
+            problem = _status_problem(conn, image, status)
+            if problem:
+                raise ValidationError(problem)
             details: dict = {"old": image.status, "new": status}
             if status == "selected":
-                if image.scene_id is None:
-                    raise ValidationError("Koppel het beeld eerst aan een scène voordat je het kiest voor het boek.")
-                if image.is_archived:
-                    raise ValidationError("Een gearchiveerd beeld kan niet voor het boek worden gekozen.")
                 demoted = _demote_selected(conn, image.scene_id)
                 if demoted is not None:
                     details["replaces_image_id"] = demoted
@@ -276,6 +334,7 @@ class ImageService:
         """Archiveer een beeld (uit het zicht, niet weg). Een gekozen beeld wordt daarbij weer kandidaat."""
         with self._db.write() as conn:
             image = get_image(conn, image_id)
+            require_editable(conn, image.project_id)
             if image.is_archived != bool(archived):
                 if archived and image.status == "selected":
                     conn.execute("UPDATE images SET status = 'candidate' WHERE id = ?", (image_id,))
@@ -295,6 +354,40 @@ class ImageService:
     def get(self, image_id: int) -> ImageRecord:
         with self._db.read() as conn:
             return get_image(conn, image_id)
+
+    def status_choices(self, image_id: int) -> tuple[StatusChoice, ...]:
+        """De vervolgstappen van een gegenereerd beeld, elk met "mag nu" of de reden waarom niet.
+
+        Een referentiebeeld heeft geen status: dan is het resultaat leeg. ``set_status`` past
+        precies dezelfde regels toe.
+        """
+        with self._db.read() as conn:
+            image = get_image(conn, image_id)
+            if image.kind != "generated":
+                return ()
+            lock = edit_lock(require_project(conn, image.project_id))
+            choices = []
+            for status in next_statuses(IMAGE_STATUS_TRANSITIONS, image.status):
+                reason = lock or _status_problem(conn, image, status)
+                choices.append(StatusChoice(status=status, allowed=not reason, reason=reason))
+            return tuple(choices)
+
+    def allowed_statuses(self, image_id: int) -> tuple[str, ...]:
+        """De statussen waar dit beeld nu heen mag (zie ``status_choices``)."""
+        return tuple(choice.status for choice in self.status_choices(image_id) if choice.allowed)
+
+    def reference_copy_problem(self, image_id: int) -> str:
+        """Waarom dit beeld nu niet óók als referentie kan dienen (``add_reference_from``). Leeg = het kan.
+
+        Dezelfde regels als bij het toevoegen zelf: het project zit niet op slot, en het bestand hoort
+        niet bij een afgekeurd beeld dat sindsdien niet opnieuw positief is beoordeeld.
+        """
+        with self._db.read() as conn:
+            image = get_image(conn, image_id)
+            lock = edit_lock(require_project(conn, image.project_id))
+            if lock:
+                return lock
+            return rejected_file_problem(conn, image.project_id, image.sha256, image_id=None, use=_USE_AS_REFERENCE)
 
     def list(
         self,
@@ -502,12 +595,172 @@ def _record_update(conn: sqlite3.Connection, image: ImageRecord, changes: dict, 
     )
 
 
-def _insert_image(
+#: Het moment waarop een beeld voor het laatst is afgekeurd: het nummer van die logregel. Een beeld
+#: dat als "afgekeurd" is geïmporteerd, is afgekeurd bij de import. De logregel van de import is
+#: altijd de eerste van een beeld; het hoogste nummer is dus altijd de laatste keer afkeuren.
+#: Logregels worden alleen toegevoegd en hun nummers lopen alleen op (migratie 0003), dus de volgorde
+#: van de nummers is de volgorde in de tijd. De database gebruikt dezelfde regel (trigger
+#: images_rejected_needs_new_review in migratie 0004).
+_REJECTED_AT_SQL = (
+    "SELECT COALESCE(MAX(id), 0) FROM events"
+    " WHERE project_id = ? AND subject_type = 'image' AND subject_id = ?"
+    "   AND (action = 'image.imported'"
+    "        OR (action = 'image.status_changed' AND json_extract(details, '$.new') = 'rejected'))"
+)
+
+#: De laatste beoordeling van een beeld, met het nummer van de logregel waarmee hij is vastgelegd.
+_LATEST_REVIEW_SQL = (
+    "SELECT r.verdict,"
+    "       (SELECT MAX(e.id) FROM events AS e"
+    "         WHERE e.project_id = ? AND e.action = 'review.added' AND e.subject_type = 'review'"
+    "           AND e.subject_id = r.id) AS event_id"
+    " FROM reviews AS r WHERE r.image_id = ? ORDER BY r.id DESC LIMIT 1"
+)
+
+
+def _status_problem(conn: sqlite3.Connection, image: ImageRecord, new_status: str) -> str:
+    """Leeg als dit gegenereerde beeld nu naar ``new_status`` mag, anders de reden in gewone taal.
+
+    Of het project op slot zit, controleert de aanroeper (``require_editable`` / ``edit_lock``).
+    """
+    problem = transition_problem(IMAGE_STATUS_TRANSITIONS, IMAGE_STATUSES, image.status or "", new_status, "Een beeld")
+    if problem:
+        return problem
+    if new_status == "selected":
+        if image.scene_id is None:
+            return "Koppel het beeld eerst aan een scène voordat je het kiest voor het boek."
+        if image.is_archived:
+            return "Een gearchiveerd beeld kan niet voor het boek worden gekozen."
+    if image.status in IMAGE_STATUSES_NEEDING_NEW_REVIEW:
+        problem = _review_problem(conn, image)
+        if problem:
+            return problem
+    if new_status == "selected":
+        return rejected_file_problem(conn, image.project_id, image.sha256, image_id=image.id, use=_USE_IN_BOOK)
+    return ""
+
+
+def _review_problem(conn: sqlite3.Connection, image: ImageRecord) -> str:
+    """Leeg als een afgekeurd beeld terug mag: de laatste beoordeling is van ná het afkeuren en positief.
+
+    Bewust streng: telt alleen de laatste beoordeling. Zegt een latere beoordeling "aanpassen" of
+    "afgekeurd", dan geldt een eerdere goedkeuring niet meer.
+    """
+    rejected_at = int(conn.execute(_REJECTED_AT_SQL, (image.project_id, image.id)).fetchone()[0])
+    latest = conn.execute(_LATEST_REVIEW_SQL, (image.project_id, image.id)).fetchone()
+    positive = _positive_verdicts()
+    if latest is None or latest["event_id"] is None or int(latest["event_id"]) <= rejected_at:
+        return (
+            "Dit beeld is afgekeurd. Het kan pas weer kandidaat of gekozen worden na een nieuwe beoordeling "
+            f"met het oordeel {positive}."
+        )
+    if latest["verdict"] not in POSITIVE_REVIEW_VERDICTS:
+        verdict = REVIEW_VERDICTS.get(latest["verdict"], latest["verdict"])
+        return (
+            f"Dit beeld is afgekeurd en de laatste beoordeling luidt '{verdict}'. Het kan pas terug na een "
+            f"nieuwe beoordeling met het oordeel {positive}."
+        )
+    return ""
+
+
+def _positive_verdicts() -> str:
+    """De oordelen die een afgekeurd beeld vrijgeven, zoals ze in een melding staan: 'Goedgekeurd'."""
+    return "'" + "', '".join(REVIEW_VERDICTS[verdict] for verdict in sorted(POSITIVE_REVIEW_VERDICTS)) + "'"
+
+
+#: Waarvoor een beeld met het bestand van een afgekeurd beeld gebruikt wordt (zie ``rejected_file_problem``).
+_USE_IN_BOOK = "voor het boek worden gekozen"
+_USE_AS_REFERENCE = "als referentie dienen"
+
+
+def rejected_file_problem(
+    conn: sqlite3.Connection, project_id: int, sha256: str, *, image_id: int | None, use: str = _USE_IN_BOOK
+) -> str:
+    """Leeg als dit bestand niet vastzit aan een afgekeurd beeld; anders de reden in gewone taal.
+
+    Hetzelfde bestand is hetzelfde plaatje. Is in dit project een gegenereerd beeld met precies dit
+    bestand afgekeurd, en is dat beeld sindsdien niet opnieuw positief beoordeeld (``_review_problem``),
+    dan komt het plaatje ook niet via een ánder beeld terug: niet door het opnieuw te importeren en te
+    kiezen, niet via een andere scène en niet als nieuwe referentie. ``image_id`` is het beeld dat het
+    bestand wil gebruiken (``None`` bij een nieuw beeld); zijn eigen afkeuring bewaakt ``_status_problem``.
+
+    Ook bedoeld voor het omslagbeeld (core/books.py). De database past dezelfde regel toe (migratie 0004,
+    triggers images_rejected_file_not_selected en images_rejected_file_not_reused).
+    """
+    rows = conn.execute(
+        "SELECT * FROM images WHERE project_id = ? AND sha256 = ? AND kind = 'generated' AND status = 'rejected'"
+        " AND id IS NOT ? ORDER BY id",
+        (project_id, sha256, image_id),
+    ).fetchall()
+    for row in rows:
+        rejected = image_from_row(row)
+        if _review_problem(conn, rejected):
+            archived = ", gearchiveerd" if rejected.is_archived else ""
+            return (
+                f"Precies dit bestand is in dit project afgekeurd (afbeelding #{rejected.id}{archived}). Het kan pas "
+                f"{use} na een nieuwe beoordeling van #{rejected.id} met het oordeel {_positive_verdicts()}."
+            )
+    return ""
+
+
+def _duplicate_message(image_id: int) -> str:
+    return f"Dit bestand staat al in dit project als afbeelding #{image_id}."
+
+
+def _check_new_image(
     conn: sqlite3.Connection,
     *,
     project_id: int,
     kind: str,
-    file: dict,
+    sha256: str,
+    scene_id: int | None,
+    prompt_version_id: int | None,
+    entity_ids: tuple[int, ...],
+    status: str | None,
+) -> tuple[int | None, int | None]:
+    """Controleer alles voor een nieuwe beeldrij, zonder iets te schrijven.
+
+    Geeft ``(scene_version_id, id van een bestaand beeld met hetzelfde bestand en doel of None)``.
+    """
+    require_editable(conn, project_id)
+    scene_version_id = _current_scene_version_id(conn, project_id, scene_id)
+    _check_prompt_version(conn, project_id, prompt_version_id)
+    _check_entities(conn, project_id, entity_ids)
+    if status == "selected" and scene_id is None:
+        raise ValidationError("Koppel het beeld aan een scène om het voor het boek te kiezen.")
+    # Exact hetzelfde bestand nogmaals importeren voor hetzelfde doel is vrijwel altijd een vergissing.
+    duplicate = conn.execute(
+        "SELECT id FROM images WHERE project_id = ? AND sha256 = ? AND kind = ? AND scene_id IS ? AND is_archived = 0",
+        (project_id, sha256, kind, scene_id),
+    ).fetchone()
+    if duplicate is not None:
+        # Er komt geen nieuw beeld (alleen een herstel of een melding): niets om verder te toetsen.
+        return scene_version_id, int(duplicate["id"])
+    # Een afgekeurd plaatje komt niet via een nieuw beeld terug in het boek of als voorbeeld.
+    use = _USE_AS_REFERENCE if kind == "reference" else _USE_IN_BOOK if status == "selected" else ""
+    problem = rejected_file_problem(conn, project_id, sha256, image_id=None, use=use) if use else ""
+    if problem:
+        raise ValidationError(problem)
+    return scene_version_id, None
+
+
+def _file_users(conn: sqlite3.Connection, project_id: int, sha256: str, file_ext: str) -> list[int]:
+    """De beelden van dit project (ook gearchiveerde) die dit bestand gebruiken."""
+    rows = conn.execute(
+        "SELECT id FROM images WHERE project_id = ? AND sha256 = ? AND file_ext = ? ORDER BY id",
+        (project_id, sha256, file_ext),
+    )
+    return [int(row[0]) for row in rows]
+
+
+def _import_image(
+    conn: sqlite3.Connection,
+    files: FileStore,
+    checked: CheckedImage,
+    *,
+    project_id: int,
+    kind: str,
+    filename: str,
     title: str,
     notes: str,
     scene_id: int | None,
@@ -517,25 +770,135 @@ def _insert_image(
     status: str | None,
     entity_ids: tuple[int, ...],
     actor: str,
+) -> ImageRecord:
+    """Sla een gecontroleerde afbeelding op en leg haar vast (binnen de transactie van de aanroeper).
+
+    Volgorde: eerst alles controleren, dan het bestand, dan de databaserij. Zo wordt een beschadigd
+    bestand nooit hersteld door een import die daarna toch wordt geweigerd: elk herstel staat in het
+    logboek. Gaat het na het opslaan nog mis, dan staat er hooguit een (goed) bestand op schijf dat
+    niemand gebruikt; nooit een rij zonder bestand.
+
+    Was het opgeslagen bestand beschadigd of weg terwijl beelden het gebruiken, dan is het nu hersteld
+    en komt er een logregel "file.repaired" bij, in het logboek van elk project waarvan beelden dit
+    bestand gebruiken (zie ``_record_repairs``). Is deze import verder een dubbel (zelfde bestand,
+    zelfde doel), dan is herstellen het hele doel: er komt geen tweede beeld en het bestaande beeld
+    komt terug. Een dubbel zónder herstel blijft een fout.
+    """
+    scene_version_id, duplicate_id = _check_new_image(
+        conn,
+        project_id=project_id,
+        kind=kind,
+        sha256=checked.sha256,
+        scene_id=scene_id,
+        prompt_version_id=prompt_version_id,
+        entity_ids=entity_ids,
+        status=status,
+    )
+    users_before = _file_users_per_project(conn, checked.sha256, checked.ext)
+    stored = files.put_image(checked)
+    # "missing" is alleen een herstel als er beelden waren die het bestand gebruiken (in welk project ook).
+    problem = stored.repaired_from or ("missing" if stored.is_new and users_before else "")
+    if duplicate_id is not None:
+        if not problem:
+            raise ValidationError(_duplicate_message(duplicate_id))
+        image = get_image(conn, duplicate_id)
+        _record_repairs(conn, stored, problem, image=image, users_before=users_before, actor=actor)
+        return image
+    image = _write_image(
+        conn,
+        project_id=project_id,
+        kind=kind,
+        file=_file_fields(stored, filename),
+        title=title,
+        notes=notes,
+        scene_id=scene_id,
+        scene_version_id=scene_version_id,
+        prompt_version_id=prompt_version_id,
+        generator=generator,
+        generation_settings=generation_settings,
+        status=status,
+        entity_ids=entity_ids,
+        actor=actor,
+    )
+    if problem:
+        _record_repairs(conn, stored, problem, image=image, users_before=users_before, actor=actor)
+    return image
+
+
+def _file_users_per_project(conn: sqlite3.Connection, sha256: str, file_ext: str) -> dict[int, list[int]]:
+    """Per project de beelden (ook gearchiveerde) die dit bestand gebruiken: ``{project_id: [ids]}``.
+
+    De opslag is per inhoud, niet per project: twee projecten met hetzelfde bestand delen het.
+    """
+    users: dict[int, list[int]] = {}
+    for row in conn.execute(
+        "SELECT project_id, id FROM images WHERE sha256 = ? AND file_ext = ? ORDER BY project_id, id",
+        (sha256, file_ext),
+    ):
+        users.setdefault(int(row["project_id"]), []).append(int(row["id"]))
+    return users
+
+
+def _record_repairs(
+    conn: sqlite3.Connection,
+    stored: StoredFile,
+    problem: str,
+    *,
+    image: ImageRecord,
+    users_before: dict[int, list[int]],
+    actor: str,
+) -> None:
+    """Leg een herstel vast in het logboek van elk project waarvan beelden dit bestand gebruiken.
+
+    Het bestand is gedeeld, dus een herstel via het ene project herstelt het ook voor een ander
+    project; dat moet daar ook te zien zijn. Elk logboek noemt alleen zijn eigen beelden: het logboek
+    van een project noemt geen ander project. Voor het importerende project gaat de regel over
+    ``image``. Ontbrak het bestand en gebruikte dit project het nog niet, dan is dit voor dit project
+    gewoon een import; alleen de projecten die het bestand kwijt waren, krijgen dan een regel.
+    """
+    for project_id in sorted({image.project_id, *users_before}):
+        if project_id == image.project_id:
+            if problem == "missing" and not users_before.get(project_id):
+                continue
+            subject_id = image.id
+        else:
+            subject_id = users_before[project_id][0]
+        record_file_repair(
+            conn,
+            project_id=project_id,
+            sha256=stored.sha256,
+            file_ext=stored.ext,
+            problem=problem,
+            subject_type="image",
+            subject_id=subject_id,
+            details={"image_ids": _file_users(conn, project_id, stored.sha256, stored.ext)},
+            actor=actor,
+        )
+
+
+def _write_image(
+    conn: sqlite3.Connection,
+    *,
+    project_id: int,
+    kind: str,
+    file: dict,
+    title: str,
+    notes: str,
+    scene_id: int | None,
+    scene_version_id: int | None,
+    prompt_version_id: int | None,
+    generator: str,
+    generation_settings: dict | None,
+    status: str | None,
+    entity_ids: tuple[int, ...],
+    actor: str,
     derived_from_image_id: int | None = None,
 ) -> ImageRecord:
-    require_project(conn, project_id)
-    scene_version_id = _current_scene_version_id(conn, project_id, scene_id)
-    _check_prompt_version(conn, project_id, prompt_version_id)
-    _check_entities(conn, project_id, entity_ids)
-
-    # Exact hetzelfde bestand nogmaals importeren voor hetzelfde doel is vrijwel altijd een vergissing.
-    duplicate = conn.execute(
-        "SELECT id FROM images WHERE project_id = ? AND sha256 = ? AND kind = ? AND scene_id IS ? AND is_archived = 0",
-        (project_id, file["sha256"], kind, scene_id),
-    ).fetchone()
-    if duplicate is not None:
-        raise ValidationError(f"Dit bestand staat al in dit project als afbeelding #{duplicate['id']}.")
-
+    """Schrijf de rij van een nieuw beeld (alles is al gecontroleerd met ``_check_new_image``)."""
     details: dict = {"kind": kind, "sha256": file["sha256"]}
+    if status is not None:
+        details["status"] = status
     if status == "selected":
-        if scene_id is None:
-            raise ValidationError("Koppel het beeld aan een scène om het voor het boek te kiezen.")
         demoted = _demote_selected(conn, scene_id)
         if demoted is not None:
             details["replaces_image_id"] = demoted

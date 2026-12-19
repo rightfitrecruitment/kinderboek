@@ -8,6 +8,7 @@ from typing import Any
 
 from .db import utc_now
 from .errors import NotFoundError, ValidationError
+from .taxonomy import LOCKED_PROJECT_STATUSES
 
 MAX_NAME_LENGTH = 200
 
@@ -74,6 +75,39 @@ def require_project(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
     )
 
 
+def edit_lock(project: sqlite3.Row) -> str:
+    """Waarom de inhoud van dit project nu niet mag veranderen. Leeg = het mag.
+
+    Een gearchiveerd of afgerond project is alleen-lezen voor de inhoud: Story Bible, scènes,
+    prompts, beelden (ook welk beeld gekozen is) en de opmaak. Lezen, beoordelen, fouten
+    afhandelen, snapshots, exports teruglezen en back-ups gaan gewoon door.
+    """
+    if project["is_archived"]:
+        return (
+            "Dit project is gearchiveerd; de inhoud kan niet worden gewijzigd. "
+            "Zet het project eerst terug (Projecten)."
+        )
+    if project["status"] in LOCKED_PROJECT_STATUSES:
+        return (
+            "Dit project is afgerond; de inhoud kan niet meer worden gewijzigd. "
+            "Heropen het project eerst, met een reden (Overzicht)."
+        )
+    return ""
+
+
+def require_editable(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
+    """Het project, als de inhoud mag veranderen. Anders een ``ValidationError`` met de reden.
+
+    Elke service die inhoud schrijft roept dit aan, binnen dezelfde transactie als de wijziging.
+    De database weigert hetzelfde nog eens (migratie 0004), ook als code de services omzeilt.
+    """
+    project = require_project(conn, project_id)
+    reason = edit_lock(project)
+    if reason:
+        raise ValidationError(reason)
+    return project
+
+
 def next_version_no(conn: sqlite3.Connection, table: str, parent_column: str, parent_id: int) -> int:
     """Het volgende versienummer. Veilig omdat schrijven altijd in een IMMEDIATE-transactie gebeurt.
 
@@ -109,3 +143,33 @@ def record_event(
     )
     if project_id is not None:
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+
+
+def record_file_repair(
+    conn: sqlite3.Connection,
+    *,
+    project_id: int,
+    sha256: str,
+    file_ext: str,
+    problem: str,
+    subject_type: str,
+    subject_id: int,
+    details: dict | None = None,
+    actor: str = "",
+) -> None:
+    """Leg in het logboek vast dat een opgeslagen bestand is hersteld met de juiste inhoud.
+
+    ``problem`` is wat er mis was: "corrupt" (de inhoud klopte niet met de hash), "unreadable"
+    (niet te lezen) of "missing" (het bestand ontbrak). Een herstel gebeurt nooit stilletjes: de
+    service die het bestand opnieuw aanbiedt (een import, een export) roept dit aan, in dezelfde
+    transactie als de rest van die bewerking.
+    """
+    record_event(
+        conn,
+        project_id=project_id,
+        action="file.repaired",
+        subject_type=subject_type,
+        subject_id=subject_id,
+        details={**(details or {}), "sha256": sha256, "file_ext": file_ext, "problem": problem},
+        actor=actor,
+    )

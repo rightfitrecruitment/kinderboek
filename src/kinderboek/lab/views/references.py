@@ -68,6 +68,7 @@ def _import_form(b: Backend, project: Project, *, expanded: bool) -> None:
                     generator=source,
                     actor=ui.actor(),
                 ),
+                project_id=project.id,
             )
             if imported:
                 ui.reset_form(form_name)

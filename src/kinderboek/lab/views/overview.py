@@ -23,6 +23,7 @@ def render() -> None:
     )
     if project.description:
         st.text(project.description)
+    ui.lock_notice(project)
 
     _metrics(stats)
 
@@ -33,8 +34,12 @@ def render() -> None:
     with left:
         st.subheader("Story Bible", anchor=False)
         _bible_checklist(b, project, stats)
+        can_reopen = b.projects.can_reopen(project.id)
         with st.expander("Projectgegevens wijzigen", icon=":material/edit:"):
-            _project_form(b, project)
+            _project_form(b, project, can_reopen=can_reopen)
+        if can_reopen:
+            with st.expander("Project heropenen", icon=":material/lock_open:"):
+                _reopen_form(b, project)
     with right:
         st.subheader("Laatste activiteit", anchor=False)
         _recent_activity(b, project)
@@ -136,20 +141,52 @@ def _recent_activity(b: Backend, project: Project) -> None:
     nav.link("history", label="Volledig logboek", icon=":material/arrow_forward:")
 
 
-def _project_form(b: Backend, project: Project) -> None:
-    statuses = list(taxonomy.PROJECT_STATUSES)
+def _project_form(b: Backend, project: Project, *, can_reopen: bool) -> None:
+    # Alleen de huidige status en de stappen die de backend nu toestaat (heropenen gaat apart, met een reden).
+    statuses = [project.status, *b.projects.allowed_statuses(project.id)]
+    if can_reopen:
+        status_help = "Een afgerond project gaat alleen terug naar productie via Project heropenen, met een reden."
+    elif len(statuses) == 1:
+        status_help = "De status kan nu niet veranderen; bovenaan staat waarom."
+    else:
+        status_help = "Je ziet alleen de stappen die vanaf de huidige status mogen."
     with st.form(f"project_details_{project.id}", border=False):
         title = st.text_input("Titel", value=project.title)
         description = st.text_area("Omschrijving", value=project.description, height=80)
         status = st.selectbox(
             "Status",
             statuses,
-            index=statuses.index(project.status),
-            format_func=lambda key: taxonomy.PROJECT_STATUSES[key],
+            index=0,
+            format_func=lambda key: taxonomy.PROJECT_STATUSES.get(key, key),
+            disabled=len(statuses) == 1,
+            help=status_help,
         )
         submitted = st.form_submit_button("Opslaan", type="primary", icon=":material/save:")
     if submitted:
         with ui.error_box():
             b.projects.update(project.id, title=title, description=description, status=status, actor=ui.actor())
             ui.flash("De projectgegevens zijn opgeslagen.")
+            st.rerun()
+
+
+def _reopen_form(b: Backend, project: Project) -> None:
+    st.caption(
+        "Een afgerond project is alleen-lezen. Heropenen zet het terug naar In productie, zodat je de inhoud weer "
+        "kunt aanpassen. De reden komt in het logboek."
+    )
+    form_name = f"project_reopen_{project.id}"
+    prefix = ui.form_key(form_name)
+    with st.form(prefix, border=False):
+        reason = st.text_area(
+            "Waarom heropen je dit project?",
+            key=f"{prefix}__reason",
+            height=80,
+            placeholder="Bijv. de klant wil de naam van de knuffel nog aanpassen",
+        )
+        submitted = st.form_submit_button("Heropenen", icon=":material/lock_open:")
+    if submitted:
+        with ui.error_box():
+            b.projects.reopen(project.id, reason, actor=ui.actor())
+            ui.reset_form(form_name)
+            ui.flash("Het project is heropend en staat weer op In productie.")
             st.rerun()

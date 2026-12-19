@@ -1,13 +1,33 @@
-"""Boekprojecten: aanmaken, openen, bijwerken, archiveren."""
+"""Boekprojecten: aanmaken, openen, bijwerken, archiveren, heropenen.
+
+De status volgt een vaste weg (``taxonomy.PROJECT_STATUS_TRANSITIONS``): concept, in productie,
+ter beoordeling, afgerond. Van "ter beoordeling" kan het terug naar productie (herzien). Een
+afgerond project is alleen-lezen; het gaat alleen terug naar productie via ``reopen``, met een
+reden die in het logboek komt. Een gearchiveerd project verandert niet van status.
+
+Titel en omschrijving zijn de interne naam van het project, niet de inhoud van het boek. Die mogen
+altijd worden aangepast, ook bij een afgerond project.
+"""
 
 from __future__ import annotations
 
 import sqlite3
 
-from ._shared import clean_name, clean_text, record_event, require_project
+from ._shared import clean_name, clean_text, edit_lock, record_event, require_project
 from .db import Database, utc_now
+from .errors import ValidationError
 from .models import Event, Project, ProjectStats, event_from_row, project_from_row
-from .taxonomy import PROJECT_STATUSES, require_choice
+from .taxonomy import (
+    PROJECT_REOPEN,
+    PROJECT_STATUS_TRANSITIONS,
+    PROJECT_STATUSES,
+    next_statuses,
+    require_choice,
+    transition_problem,
+)
+
+#: De reden voor heropenen is een korte toelichting, geen verslag.
+MAX_REASON_LENGTH = 2000
 
 
 class ProjectService:
@@ -47,7 +67,9 @@ class ProjectService:
     ) -> Project:
         """Wijzig titel, omschrijving en/of status. Wat je weglaat blijft ongewijzigd.
 
-        Deze gegevens hebben geen eigen versietabel; de oude en nieuwe waarde komen in het logboek.
+        Een nieuwe status moet een toegestane volgende stap zijn (``allowed_statuses``). Een afgerond
+        project heropen je met ``reopen``. Deze gegevens hebben geen eigen versietabel; de oude en
+        nieuwe waarde komen in het logboek.
         """
         with self._db.write() as conn:
             current = require_project(conn, project_id)
@@ -58,6 +80,10 @@ class ProjectService:
                 if status is None
                 else require_choice(status, PROJECT_STATUSES, "de projectstatus"),
             }
+            if new_values["status"] != current["status"]:
+                problem = _status_problem(current, new_values["status"])
+                if problem:
+                    raise ValidationError(problem)
             changes = {
                 key: {"old": current[key], "new": value} for key, value in new_values.items() if current[key] != value
             }
@@ -75,6 +101,38 @@ class ProjectService:
                     details=changes,
                     actor=actor,
                 )
+            return project_from_row(require_project(conn, project_id))
+
+    def reopen(self, project_id: int, reason: str, *, actor: str = "") -> Project:
+        """Heropen een afgerond project: het gaat terug naar "in productie" en is weer te bewerken.
+
+        Een reden is verplicht; die komt met de oude en nieuwe status in het logboek.
+        """
+        reason = clean_text(reason)
+        if not reason:
+            raise ValidationError("Geef een reden op: waarom wordt dit afgeronde project heropend?")
+        if len(reason) > MAX_REASON_LENGTH:
+            raise ValidationError(f"De reden mag hooguit {MAX_REASON_LENGTH} tekens lang zijn.")
+        old_status, new_status = PROJECT_REOPEN
+        with self._db.write() as conn:
+            current = require_project(conn, project_id)
+            if current["is_archived"]:
+                raise ValidationError(_ARCHIVED_STATUS_MESSAGE)
+            if current["status"] != old_status:
+                label = PROJECT_STATUSES.get(current["status"], current["status"])
+                raise ValidationError(
+                    f"Alleen een afgerond project kan worden heropend; dit project heeft de status '{label}'."
+                )
+            conn.execute("UPDATE projects SET status = ? WHERE id = ?", (new_status, project_id))
+            record_event(
+                conn,
+                project_id=project_id,
+                action="project.reopened",
+                subject_type="project",
+                subject_id=project_id,
+                details={"old": old_status, "new": new_status, "reason": reason},
+                actor=actor,
+            )
             return project_from_row(require_project(conn, project_id))
 
     def set_archived(self, project_id: int, archived: bool, *, actor: str = "") -> Project:
@@ -97,6 +155,31 @@ class ProjectService:
     def get(self, project_id: int) -> Project:
         with self._db.read() as conn:
             return project_from_row(require_project(conn, project_id))
+
+    def allowed_statuses(self, project_id: int) -> tuple[str, ...]:
+        """De statussen die je nu met ``update`` kunt kiezen (heropenen niet: zie ``can_reopen``)."""
+        with self._db.read() as conn:
+            current = require_project(conn, project_id)
+            return tuple(
+                status
+                for status in next_statuses(PROJECT_STATUS_TRANSITIONS, current["status"])
+                if not _status_problem(current, status)
+            )
+
+    def can_reopen(self, project_id: int) -> bool:
+        """Kan dit project nu worden heropend (afgerond en niet gearchiveerd)?"""
+        with self._db.read() as conn:
+            current = require_project(conn, project_id)
+            return not current["is_archived"] and current["status"] == PROJECT_REOPEN[0]
+
+    def edit_lock(self, project_id: int) -> str:
+        """Waarom de inhoud van dit project nu niet mag veranderen (leeg = het mag).
+
+        Dezelfde regel die de services toepassen (``_shared.require_editable``); een scherm kan
+        hiermee vooraf zeggen dat het project alleen-lezen is.
+        """
+        with self._db.read() as conn:
+            return edit_lock(require_project(conn, project_id))
 
     def find(self, project_id: int) -> Project | None:
         """Zoals ``get``, maar geeft ``None`` als het project niet bestaat."""
@@ -126,6 +209,21 @@ class ProjectService:
                 (project_id, int(limit)),
             )
             return [event_from_row(row) for row in rows]
+
+
+_ARCHIVED_STATUS_MESSAGE = "Dit project is gearchiveerd en verandert niet van status. Zet het eerst terug (Projecten)."
+
+
+def _status_problem(current: sqlite3.Row, new_status: str) -> str:
+    """Leeg als het project met ``update`` naar ``new_status`` mag, anders de reden in gewone taal."""
+    if current["is_archived"]:
+        return _ARCHIVED_STATUS_MESSAGE
+    if current["status"] == PROJECT_REOPEN[0]:
+        # Vanaf "afgerond" bestaat maar één stap, en die gaat via heropenen (met een reden).
+        return "Een afgerond project gaat alleen terug naar productie door het te heropenen, met een reden."
+    return transition_problem(
+        PROJECT_STATUS_TRANSITIONS, PROJECT_STATUSES, current["status"], new_status, "Een project"
+    )
 
 
 def _count(conn: sqlite3.Connection, query: str, *params: object) -> int:

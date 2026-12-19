@@ -7,13 +7,15 @@ klikt niet door de schermen heen.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
+from helpers import png_bytes
 from streamlit.testing.v1 import AppTest
 
 from kinderboek.config import ENV_DATA_DIR
-from kinderboek.core import Backend
+from kinderboek.core import Backend, taxonomy
 from kinderboek.demo import create_demo_project
 from kinderboek.demo_book import create_demo_book
 from kinderboek.engine import DEFAULT_SPEC
@@ -36,6 +38,11 @@ def open_page(page: str, project_id: int | None = None) -> AppTest:
 
 def problems(at: AppTest) -> list[str]:
     return [element.value for element in (*at.exception, *at.error)]
+
+
+def unescape(markdown: str) -> str:
+    """Een melding zoals de gebruiker hem leest: zonder de backslashes van ``ui.esc``."""
+    return re.sub(r"\\(.)", r"\1", markdown)
 
 
 @pytest.fixture(scope="module")
@@ -264,6 +271,262 @@ def test_book_layout_form_says_when_the_chosen_cover_image_was_rejected(data_dir
     assert problems(at) == []
     assert backend.books.get_layout(project.id).data["cover"]["image_id"] is None
     assert "afgekeurd" not in " ".join(element.value for element in open_book(project.id, "layout").markdown)
+
+
+# ----------------------------------------------------------------------------
+# Statusstappen en het slot op een afgerond project
+# ----------------------------------------------------------------------------
+
+
+def open_screen(page: str, project_id: int, **state: object) -> AppTest:
+    """Zoals ``open_page``, met extra waarden in de sessie (bijv. welk beeld het scherm toont)."""
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.query_params["project"] = str(project_id)
+    at.session_state["_nav_request"] = page
+    for key, value in state.items():
+        at.session_state[key] = value
+    return at.run()
+
+
+def labels(widgets) -> list[str]:
+    return [item.label for item in widgets]
+
+
+def shown_text(at: AppTest) -> str:
+    return " ".join(element.value for element in (*at.markdown, *at.caption, *at.warning))
+
+
+def complete(backend: Backend, project_id: int) -> None:
+    """Breng een project langs de toegestane weg naar 'Afgerond'."""
+    for status in ("in_production", "in_review", "completed"):
+        backend.projects.update(project_id, status=status)
+
+
+def test_project_status_control_offers_only_the_allowed_steps_and_reopening_needs_a_reason(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = backend.projects.create("Statusboek (fictief)")
+
+    at = open_page("overview", project.id)
+    assert problems(at) == []
+    status = widget(at.selectbox, "Status")
+    assert status.options == ["Concept", "In productie"]  # "Ter beoordeling" en "Afgerond" komen later
+    status.set_value("in_production")
+    widget(at.button, "Opslaan").click()
+    at.run()
+    assert problems(at) == []
+    assert backend.projects.get(project.id).status == "in_production"
+    assert widget(at.selectbox, "Status").options == ["In productie", "Ter beoordeling"]
+    assert "Project heropenen" not in labels(at.expander)
+    assert not at.warning  # nog niet op slot
+
+    backend.projects.update(project.id, status="in_review")
+    backend.projects.update(project.id, status="completed")
+    at = open_page("overview", project.id)
+    assert problems(at) == []
+    assert any("afgerond" in element.value for element in at.warning)  # het slot staat bovenaan
+    status = widget(at.selectbox, "Status")
+    assert status.options == ["Afgerond"] and status.disabled  # terug kan alleen via heropenen
+
+    widget(at.button, "Heropenen").click()
+    at.run()
+    assert len(at.error) == 1 and "Geef een reden op" in at.error[0].value  # de melding van de backend
+    assert backend.projects.get(project.id).status == "completed"
+
+    widget(at.text_area, "Waarom heropen je dit project?").set_value("De naam van de knuffel moet anders.")
+    widget(at.button, "Heropenen").click()
+    at.run()
+    assert problems(at) == []
+    assert backend.projects.get(project.id).status == "in_production"
+    reopened = backend.projects.events(project.id, limit=1)[0]
+    assert (reopened.action, reopened.details["reason"]) == ("project.reopened", "De naam van de knuffel moet anders.")
+    assert not at.warning  # het slot is eraf
+
+
+def test_image_screens_offer_only_the_steps_the_backend_allows(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Een afgekeurd beeld komt pas terug na een nieuwe, positieve beoordeling; de schermen bieden niets anders aan."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = backend.projects.create("Beeldboek (fictief)")
+    scene = backend.scenes.create(project.id, "In het bos")
+    image = backend.images.import_generated(
+        project.id, png_bytes("red"), "mislukt.png", scene_id=scene.id, status="rejected"
+    )
+    show_image = {"review_request": image.id}
+    reason = "pas weer kandidaat of gekozen worden na een nieuwe beoordeling"
+
+    gallery = open_page("images", project.id)
+    review = open_screen("review", project.id, **show_image)
+    assert problems(gallery) == problems(review) == []
+    assert "Beoordelen" in labels(gallery.button)
+    for shown in (gallery, review):
+        assert not {"Kiezen", "Toch kandidaat", "Kiezen voor het boek", "Weer kandidaat"} & set(labels(shown.button))
+        assert reason in shown_text(shown)
+    assert "Archiveren" in labels(review.button)
+
+    backend.reviews.add_review(image.id, "approved", notes="Bij nader inzien bruikbaar.")
+    gallery = open_page("images", project.id)
+    assert {"Kiezen", "Toch kandidaat"} <= set(labels(gallery.button))
+    assert reason not in shown_text(gallery)
+    review = open_screen("review", project.id, **show_image)
+    widget(review.button, "Kiezen voor het boek").click()
+    review.run()
+    assert problems(review) == []
+    assert backend.images.get(image.id).status == "selected"
+
+    # Afgerond: beoordelen kan nog, de status en de gegevens van het beeld liggen vast.
+    complete(backend, project.id)
+    review = open_screen("review", project.id, **show_image)
+    gallery = open_page("images", project.id)
+    assert problems(review) == problems(gallery) == []
+    for shown in (review, gallery):
+        assert any("afgerond" in element.value for element in shown.warning)
+        offered = set(labels(shown.button))
+        assert not {"Kiezen", "Afkeuren", "Niet meer gekozen", "Weer kandidaat", "Archiveren"} & offered
+    assert "Beoordeling vastleggen" in labels(review.button)
+    assert widget(review.button, "Opslaan").disabled  # Herkomst en gegevens
+
+
+def test_review_screen_says_why_a_rejected_picture_cannot_become_a_reference(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regressie: van een afgekeurd beeld kon je via "Ook gebruiken als referentiebeeld" een referentie
+    # maken, en zo kwam het afgekeurde plaatje terug. De backend zegt nu of het kan, en waarom niet.
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = backend.projects.create("Referentieboek (fictief)")
+    scene = backend.scenes.create(project.id, "In het bos")
+    hero = backend.bible.create_entity(project.id, "character", "Noor")
+    image = backend.images.import_generated(project.id, png_bytes("blue"), "bos.png", scene_id=scene.id)
+    backend.images.set_status(image.id, "rejected")
+    show_image = {"review_request": image.id}
+    reason = backend.images.reference_copy_problem(image.id)
+    assert reason.startswith(f"Precies dit bestand is in dit project afgekeurd (afbeelding #{image.id})")
+
+    review = open_screen("review", project.id, **show_image)
+    assert problems(review) == []
+    assert widget(review.button, "Als referentie toevoegen").disabled
+    assert f":material/info: {reason}" in [unescape(caption.value) for caption in review.caption]
+
+    backend.reviews.add_review(image.id, "approved", notes="Bij nader inzien bruikbaar.")
+    review = open_screen("review", project.id, **show_image)
+    assert not widget(review.button, "Als referentie toevoegen").disabled
+    assert f":material/info: {reason}" not in [unescape(caption.value) for caption in review.caption]
+    widget(review.multiselect, "Referentie voor").set_value([hero.id])
+    widget(review.button, "Als referentie toevoegen").click()
+    review.run()
+    assert problems(review) == []
+    [reference] = backend.images.list(project.id, kind="reference")
+    assert (reference.sha256, reference.entity_ids) == (image.sha256, (hero.id,))
+
+
+def test_prompt_screen_offers_only_the_allowed_status_steps(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = backend.projects.create("Promptboek (fictief)")
+    prompt = backend.prompts.create(project.id, "Omslag", "Een meisje met een rode sjaal")
+    first = backend.prompts.versions(prompt.id)[0]
+    second = backend.prompts.add_version(prompt.id, "Een meisje met een rode sjaal, zachte kleuren")
+    third = backend.prompts.add_version(prompt.id, "Een meisje met een blauwe sjaal")
+    backend.prompts.add_version(prompt.id, "Een meisje met een groene sjaal")
+    backend.prompts.set_status(first.id, "approved")
+    backend.prompts.set_status(second.id, "approved")  # versie 1 wordt vervangen
+    backend.prompts.set_status(third.id, "rejected")
+
+    at = open_page("prompts", project.id)
+    assert problems(at) == []
+    buttons = labels(at.button)
+    # Alleen versie 4 (experimenteel) heeft knoppen. Intrekken of terugzetten bestaat niet meer.
+    assert buttons.count("Goedkeuren voor productie") == buttons.count("Afkeuren") == 1
+    assert not {"Goedkeuring intrekken", "Opnieuw goedkeuren", "Terug naar experimenteel"} & set(buttons)
+    # De uitleg bij versies zonder knop komt uit de backend (prompts.status_note), niet uit het scherm:
+    # zo kan die niet achterlopen op de overgangstabel in taxonomy.py.
+    text = unescape(shown_text(at))
+    for version in (first, second, third):
+        note = backend.prompts.status_note(version.id)
+        assert note and note in text, version.status
+    assert "Keur die goed; deze wordt dan vervangen" in text  # versie 2, de productieversie
+    assert text.count("is een eindstatus") == 2  # versie 1 (vervangen) en versie 3 (afgekeurd)
+
+    widget(at.button, "Goedkeuren voor productie").click()
+    at.run()
+    assert problems(at) == []
+    statuses = {version.version_no: version.status for version in backend.prompts.versions(prompt.id)}
+    assert statuses == {1: "superseded", 2: "superseded", 3: "rejected", 4: "approved"}
+
+
+def test_age_is_a_whole_number_within_the_named_limits(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import sqlite3
+
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = backend.projects.create("Leeftijdboek (fictief)")
+    saved = backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Noor", "child_age": 5})
+
+    def save_typed(typed: str) -> AppTest:
+        at = open_page("personalization", project.id)
+        assert problems(at) == []
+        widget(at.text_input, "Leeftijd").set_value(typed)
+        widget(at.button, "Opslaan").click()
+        return at.run()
+
+    def stored() -> tuple[int, object]:
+        current = backend.bible.get_singleton(project.id, "personalization")
+        return current.version_no, current.data.get("child_age")
+
+    # Bewust een tekstveld en geen getalveld (eerder st.number_input met min 1, max 12 en stap 1):
+    # het getalveld maakte van "3.5" en "3.9" zonder melding een 3 en van "1,0" een 10, en meldde
+    # een leeftijd buiten de grenzen alleen in het Engels. Nu komt het getypte ongewijzigd bij de kern.
+    at = open_page("personalization", project.id)
+    assert (widget(at.text_input, "Leeftijd").value, stored()) == ("5", (1, 5))
+    for typed, message in [
+        ("3.5", "moet een heel getal zijn, zonder cijfers achter de komma (niet 3,5)"),
+        ("3,5", "moet een heel getal zijn, zonder cijfers achter de komma (niet 3,5)"),
+        ("3.9", "moet een heel getal zijn, zonder cijfers achter de komma (niet 3,9)"),
+        ("250", f"moet tussen {taxonomy.CHILD_AGE_MIN} en {taxonomy.CHILD_AGE_MAX} jaar liggen; 250 kan niet"),
+        ("0", "moet tussen 1 en 12 jaar liggen; 0 kan niet"),
+        ("vijf", "moet een getal zijn (bijvoorbeeld 5), geen tekst: “vijf”"),
+        ("1.000", "moet een getal zijn (bijvoorbeeld 5), geen tekst: “1.000”"),  # duizend of één? Niet raden.
+    ]:
+        at = save_typed(typed)
+        assert [unescape(element.value) for element in at.error] == [f"'Leeftijd' {message}."], typed
+        assert stored() == (1, 5), typed  # niets opgeslagen, ook niet afgerond
+        assert widget(at.text_input, "Leeftijd").value == typed  # wat je typte, blijft staan
+
+    for typed, expected in [(" 6 ", 6), ("1,0", 1), ("12", 12)]:  # 1,0 is precies 1, geen 10
+        at = save_typed(typed)
+        assert problems(at) == []
+        version_no, age = stored()
+        assert age == expected and type(age) is int, typed
+    assert version_no == 4
+    assert stored() == (4, 12)
+    save_typed("")  # leegmaken is de enige manier om de leeftijd weg te halen
+    assert stored() == (5, None)
+
+    # Een oude waarde van vóór de strenge regel (6,5 jaar, buiten de services om): het scherm zegt
+    # wat er mis is en laat de waarde letterlijk in het veld staan. Opslaan lukt pas als het veld
+    # klopt of leeg is; de oude waarde wordt dus nooit stilletjes afgerond of weggelaten.
+    old_data = json.dumps({"child_first_name": "Noor", "child_age": 6.5})
+    with sqlite3.connect(data_dir / "kinderboek.db") as conn:
+        conn.execute(
+            "INSERT INTO bible_entity_versions (entity_id, version_no, name, data, created_at) VALUES (?, ?, ?, ?, ?)",
+            (saved.id, 6, saved.name, old_data, "2026-01-01T00:00:00.000Z"),
+        )
+    conn.close()
+    at = open_page("personalization", project.id)
+    assert problems(at) == []
+    assert any("niet meer geldig" in element.value and "6,5" in element.value for element in at.warning)
+    assert widget(at.text_input, "Leeftijd").value == "6,5"
+    widget(at.text_input, "Voornaam").set_value("Noa")
+    widget(at.button, "Opslaan").click()
+    at.run()
+    assert [unescape(element.value) for element in at.error] == [
+        "'Leeftijd' moet een heel getal zijn, zonder cijfers achter de komma (niet 6,5)."
+    ]
+    assert backend.bible.get_singleton(project.id, "personalization").version_no == 6
 
 
 def test_screens_have_no_storage_or_sql_of_their_own() -> None:

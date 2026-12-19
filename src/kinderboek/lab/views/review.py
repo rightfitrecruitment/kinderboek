@@ -28,6 +28,9 @@ def render() -> None:
         "afwijkingen vast.",
         project=project,
     )
+    # Op slot (afgerond of gearchiveerd): beoordelen en fouten vastleggen kan wel, de status en de
+    # gegevens van een beeld wijzigen niet. De reden staat al bovenaan (page_header).
+    locked = bool(b.projects.edit_lock(project.id))
     select_key = f"review_image_{project.id}"
     extra_key = f"review_extra_{project.id}"
     queue_key = f"review_queue_{project.id}"
@@ -123,7 +126,7 @@ def render() -> None:
             )
         )
     with right:
-        _status(b, image, latest.get(image.id), open_counts.get(image.id, 0))
+        _status(b, image, latest.get(image.id), open_counts.get(image.id, 0), locked=locked)
         _context(b, project, image, scenes)
 
     st.divider()
@@ -133,7 +136,7 @@ def render() -> None:
         _previous_reviews(b, image)
     with issues_column:
         _issues(b, project, image, scene_label)
-    _provenance(b, project, image)
+    _provenance(b, project, image, locked=locked)
 
 
 def _show(select_key: str, image_id: int) -> None:
@@ -154,45 +157,25 @@ def _find_image(b: Backend, project: Project, image_id: int) -> ImageRecord | No
 # ----------------------------------------------------------------------------
 
 
-def _status(b: Backend, image: ImageRecord, review: Review | None, open_issues: int) -> None:
+def _status(b: Backend, image: ImageRecord, review: Review | None, open_issues: int, *, locked: bool) -> None:
+    """Status van het beeld en de knoppen voor de stappen die de backend nu toestaat."""
     st.markdown(
         f"**Beeld #{image.id}** "
         + ui.image_badges(image, verdict=review.verdict if review else None, open_issues=open_issues)
     )
+    if locked:
+        return
+    blocked: list[str] = []
     with st.container(horizontal=True):
         if image.is_archived:
             if st.button("Terugzetten", key=f"review_unarchive_{image.id}", icon=":material/unarchive:"):
                 _apply(lambda: b.images.set_archived(image.id, False, actor=ui.actor()), "Het beeld is teruggezet.")
             return
         if image.kind == "generated":
-            if image.status != "selected" and st.button(
-                "Kiezen voor het boek",
-                key=f"review_select_{image.id}",
-                icon=":material/check:",
-                type="primary",
-                disabled=image.scene_id is None,
-                help="Per scène is er één gekozen beeld. Een eerder gekozen beeld wordt weer kandidaat.",
-            ):
-                _apply(
-                    lambda: b.images.set_status(image.id, "selected", actor=ui.actor()),
-                    f"Beeld #{image.id} is gekozen voor het boek.",
-                )
-            if image.status != "rejected" and st.button(
-                "Afkeuren", key=f"review_reject_{image.id}", icon=":material/close:"
-            ):
-                _apply(
-                    lambda: b.images.set_status(image.id, "rejected", actor=ui.actor()),
-                    f"Beeld #{image.id} is afgekeurd. Het blijft bewaard.",
-                )
-            if image.status != "candidate" and st.button(
-                "Weer kandidaat", key=f"review_candidate_{image.id}", icon=":material/undo:"
-            ):
-                _apply(
-                    lambda: b.images.set_status(image.id, "candidate", actor=ui.actor()),
-                    f"Beeld #{image.id} is weer kandidaat.",
-                )
+            blocked = ui.image_status_buttons(image, key="review", primary="selected")
         if st.button("Archiveren", key=f"review_archive_{image.id}", icon=":material/archive:"):
             _apply(lambda: b.images.set_archived(image.id, True, actor=ui.actor()), "Het beeld is gearchiveerd.")
+    ui.blocked_reasons(blocked)
 
 
 def _apply(action: Callable[[], object], message: str) -> None:
@@ -361,7 +344,7 @@ def _issues(b: Backend, project: Project, image: ImageRecord, scene_label: Calla
 # ----------------------------------------------------------------------------
 
 
-def _provenance(b: Backend, project: Project, image: ImageRecord) -> None:
+def _provenance(b: Backend, project: Project, image: ImageRecord, *, locked: bool) -> None:
     with st.expander("Herkomst en gegevens", icon=":material/fingerprint:"):
         st.caption(
             ui.esc(
@@ -396,7 +379,7 @@ def _provenance(b: Backend, project: Project, image: ImageRecord) -> None:
             settings_text = ui.settings_input(
                 "Instellingen van de generatie", image.generation_settings, f"provenance_settings_{image.id}"
             )
-            submitted = st.form_submit_button("Opslaan", icon=":material/save:")
+            submitted = st.form_submit_button("Opslaan", icon=":material/save:", disabled=locked)
         if submitted:
             with ui.error_box():
                 settings = ui.parse_settings(settings_text)
@@ -416,6 +399,10 @@ def _provenance(b: Backend, project: Project, image: ImageRecord) -> None:
             st.markdown("**Ook gebruiken als referentiebeeld**")
             st.caption("Een goed gelukt beeld kan als voorbeeld dienen voor volgende generaties. Het bestand wordt niet gekopieerd.")
             entity_ids, entity_label = ui.entity_choices(project.id, REFERENCE_TARGET_KINDS)
+            # Of het nu kan (bijv. niet bij een afgekeurd beeld zonder nieuwe goedkeuring), zegt de backend.
+            reference_problem = b.images.reference_copy_problem(image.id)
+            if reference_problem and not locked:  # de reden van een slot staat al bovenaan
+                ui.blocked_reasons([reference_problem])
             form_name = f"as_reference_{image.id}"
             with st.form(ui.form_key(form_name), border=False):
                 targets = st.multiselect(
@@ -424,7 +411,9 @@ def _provenance(b: Backend, project: Project, image: ImageRecord) -> None:
                     format_func=entity_label,
                     placeholder="Kies een personage, locatie, object of de stijl",
                 )
-                make_reference = st.form_submit_button("Als referentie toevoegen", icon=":material/photo_library:")
+                make_reference = st.form_submit_button(
+                    "Als referentie toevoegen", icon=":material/photo_library:", disabled=bool(reference_problem)
+                )
             if make_reference:
                 if not targets:
                     st.error("Kies waarvoor dit beeld een referentie is.", icon=":material/error:")

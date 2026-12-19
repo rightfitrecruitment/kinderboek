@@ -165,6 +165,19 @@ class ImageRecord:
 
 
 @dataclass(frozen=True)
+class StatusChoice:
+    """Een status waar iets volgens de overgangstabel heen kan, en of dat op dit moment mag.
+
+    Zo kan een scherm alle vervolgstappen tonen zonder zelf de regels te kennen: wat niet mag, staat
+    er met de reden bij (bijvoorbeeld "eerst opnieuw beoordelen").
+    """
+
+    status: str
+    allowed: bool
+    reason: str = ""  # als het nu niet mag: waarom niet, in gewone taal
+
+
+@dataclass(frozen=True)
 class Review:
     id: int
     image_id: int

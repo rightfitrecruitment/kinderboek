@@ -65,8 +65,14 @@ def test_only_one_version_per_prompt_can_be_approved(backend: Backend, project: 
     assert backend.prompts.get(prompt.id).approved_version_no == 3
 
     backend.prompts.set_status(v2.id, "rejected")
-    backend.prompts.set_status(v3.id, "experimental")  # goedkeuring intrekken kan
-    assert backend.prompts.get(prompt.id).approved_version_no is None
+    # Aangescherpt (statusregels): goedkeuring intrekken kon eerst, nu niet meer. Een goedgekeurde
+    # versie wordt alleen vervangen doordat je een andere versie goedkeurt; zo staat er nooit
+    # ongemerkt géén productieversie meer klaar. Afgekeurd en vervangen zijn eindstatussen.
+    with pytest.raises(ValidationError, match="Keur die goed"):
+        backend.prompts.set_status(v3.id, "experimental")
+    with pytest.raises(ValidationError, match="verandert niet meer van status"):
+        backend.prompts.set_status(v2.id, "experimental")
+    assert backend.prompts.get(prompt.id).approved_version_no == 3
 
     with pytest.raises(ValidationError):
         backend.prompts.set_status(v2.id, "bestaat-niet")

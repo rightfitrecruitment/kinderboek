@@ -127,6 +127,9 @@ def test_rejected_image_cannot_be_chosen_for_the_cover(backend: Backend, project
     with pytest.raises(ValidationError, match="afgekeurd"):
         backend.books.save_layout(project.id, {"cover": {"image_id": image.id}})
 
+    # Aangescherpt (statusregels, migratie 0004): een afgekeurd beeld wordt pas weer kandidaat na
+    # een nieuwe, positieve beoordeling. Eerst die beoordeling dus, dan pas terug naar kandidaat.
+    backend.reviews.add_review(image.id, "approved", notes="Toch bruikbaar als omslag.")
     backend.images.set_status(image.id, "candidate")
     assert backend.books.save_layout(project.id, {"cover": {"image_id": image.id}}).data["cover"]["image_id"] == image.id
 

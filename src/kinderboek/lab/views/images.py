@@ -111,6 +111,7 @@ def _import_form(
                         status=status,
                         actor=ui.actor(),
                     ),
+                    project_id=project.id,
                 )
                 if imported:
                     ui.reset_form(form_name)
@@ -159,6 +160,7 @@ def _gallery(b: Backend, project: Project, scene_ids: list[int], scene_label: Ca
     latest = b.reviews.latest_reviews(project.id)
     open_counts = b.reviews.open_issue_counts(project.id)
     _version_ids, version_label, _versions = ui.prompt_version_choices(project.id)
+    locked = bool(b.projects.edit_lock(project.id))  # de reden staat al bovenaan (page_header)
     st.caption(ui.plural(len(images), "beeld", "beelden"))
     for column, image in ui.grid(images, 4):
         with column, st.container(border=True):
@@ -178,41 +180,30 @@ def _gallery(b: Backend, project: Project, scene_ids: list[int], scene_label: Ca
                 facts.append(image.generator)
             facts.append(ui.fmt_dt(image.created_at))
             st.caption(ui.esc(" · ".join(facts)))
-            _actions(b, image)
+            _actions(b, image, locked=locked)
 
 
-def _actions(b: Backend, image: ImageRecord) -> None:
+def _actions(b: Backend, image: ImageRecord, *, locked: bool) -> None:
+    """De knoppen onder een beeld: alleen de stappen die de backend nu toestaat."""
+    blocked: list[str] = []
     with st.container(horizontal=True):
         if image.is_archived:
-            if st.button("Terugzetten", key=f"image_unarchive_{image.id}", icon=":material/unarchive:"):
+            if not locked and st.button("Terugzetten", key=f"image_unarchive_{image.id}", icon=":material/unarchive:"):
                 _apply(lambda: b.images.set_archived(image.id, False, actor=ui.actor()), f"Beeld #{image.id} is teruggezet.")
             return
-        if image.status == "candidate":
-            if st.button(
-                "Kiezen",
-                key=f"image_select_{image.id}",
-                icon=":material/check:",
-                help="Kies dit beeld voor het boek. Een eerder gekozen beeld van dezelfde scène wordt weer kandidaat.",
-                disabled=image.scene_id is None,
-            ):
-                _apply(
-                    lambda: b.images.set_status(image.id, "selected", actor=ui.actor()),
-                    f"Beeld #{image.id} is gekozen voor het boek.",
-                )
-            if st.button("Afkeuren", key=f"image_reject_{image.id}", icon=":material/close:"):
-                _apply(
-                    lambda: b.images.set_status(image.id, "rejected", actor=ui.actor()),
-                    f"Beeld #{image.id} is afgekeurd. Het blijft bewaard.",
-                )
-        else:
-            label = "Niet meer gekozen" if image.status == "selected" else "Toch kandidaat"
-            if st.button(label, key=f"image_candidate_{image.id}", icon=":material/undo:"):
-                _apply(
-                    lambda: b.images.set_status(image.id, "candidate", actor=ui.actor()),
-                    f"Beeld #{image.id} is weer kandidaat.",
-                )
+        if not locked:
+            blocked = ui.image_status_buttons(image, key="image", labels=_button_labels(image))
         if st.button("Beoordelen", key=f"image_review_{image.id}", icon=":material/rate_review:"):
             ui.open_review(image.id)
+    ui.blocked_reasons(blocked)
+
+
+def _button_labels(image: ImageRecord) -> dict[str, str]:
+    """Korte knopteksten voor de smalle tegels in de galerij."""
+    return {
+        "selected": "Kiezen",
+        "candidate": "Niet meer gekozen" if image.status == "selected" else "Toch kandidaat",
+    }
 
 
 def _apply(action: Callable[[], object], message: str) -> None:

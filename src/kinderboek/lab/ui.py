@@ -10,6 +10,7 @@ tonen alleen wat ``kinderboek.core`` teruggeeft.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -207,6 +208,20 @@ def page_header(title: str, intro: str = "", *, project: Project | None = None) 
     st.title(title, anchor=False)
     if intro:
         st.caption(intro)
+    if project is not None:
+        lock_notice(project)
+
+
+def lock_notice(project: Project) -> str:
+    """Zeg het als de inhoud van dit project alleen-lezen is (afgerond of gearchiveerd).
+
+    De reden komt uit de backend (dezelfde regel die het opslaan weigert). Geeft de reden terug;
+    leeg betekent: het project is te bewerken.
+    """
+    reason = backend().projects.edit_lock(project.id)
+    if reason:
+        st.warning(esc(reason), icon=":material/lock:")
+    return reason
 
 
 def labels_for(items: Iterable[tuple[int, str]]) -> dict[int, str]:
@@ -497,13 +512,25 @@ def _field_widget(field: taxonomy.Field, value: Any, key_prefix: str) -> Any:
     help_text = field.help or None
     if field.type == "long":
         return st.text_area(field.label, value=str(value or ""), key=key, help=help_text, height="content")
-    if field.type == "number":
-        if isinstance(value, float) and not value.is_integer():
-            return st.number_input(
-                field.label, min_value=0.0, value=value, step=0.5, format="%g", key=key, help=help_text
-            )
-        number = int(value) if isinstance(value, int | float) else None
-        return st.number_input(field.label, min_value=0, value=number, step=1, key=key, help=help_text)
+    if field.type == "integer":
+        # Bewust een gewoon tekstveld en geen getalveld: het getalveld van de browser maakt van "3,5"
+        # stilletjes 35, van "3.9" een 3 en van "1,0" een 10, en meldt grenzen in het Engels. Hier gaat
+        # de getypte tekst via taxonomy.number_from_form ongewijzigd naar de kern; die weigert een
+        # kommagetal, tekst of een getal buiten de grenzen met een Nederlandse melding.
+        try:
+            taxonomy.clean_field_value(field, value)
+        except ValidationError as exc:
+            # Een oude waarde die niet meer geldig is (bijv. 6,5 of 0). Die blijft in het veld staan:
+            # opslaan lukt pas als het veld klopt of leeg is, zodat de waarde nooit stilletjes verdwijnt.
+            st.warning(esc(f"De opgeslagen waarde is niet meer geldig. {exc} Pas het veld aan of maak het leeg."))
+        typed = st.text_input(
+            field.label,
+            value=_number_text(value),
+            key=key,
+            help=help_text,
+            placeholder="Niet ingevuld",
+        )
+        return taxonomy.number_from_form(typed)
     if field.type == "choice":
         options = list(field.options)
         if value and value not in options:
@@ -517,6 +544,21 @@ def _field_widget(field: taxonomy.Field, value: Any, key_prefix: str) -> Any:
             placeholder="Maak een keuze",
         )
     return st.text_input(field.label, value=str(value or ""), key=key, help=help_text)
+
+
+def _number_text(value: Any) -> str:
+    """Een opgeslagen waarde van een getalveld zoals die in het tekstveld komt te staan.
+
+    Precies wat er is opgeslagen, in gewone schrijfwijze: 6 als "6", 6.5 als "6,5". Ook een oude,
+    ongeldige waarde (tekst, ja/nee, een lijst) staat er letterlijk, zodat je ziet wat je aanpast.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else repr(value).replace(".", ",")
+    return str(value)
 
 
 def change_note_input(key: str) -> str:
@@ -685,30 +727,104 @@ def open_review(image_id: int) -> None:
     nav.go("review")
 
 
-def import_uploads(files: Sequence[Any] | None, importer: Callable[[bytes, str], Any]) -> bool:
+#: Hoe de knop voor een nieuwe status van een gegenereerd beeld eruitziet: tekst, pictogram en de
+#: melding na afloop. Welke knoppen er staan, beslist de backend (``images.status_choices``).
+IMAGE_STATUS_BUTTONS: dict[str, tuple[str, str, str]] = {
+    "selected": ("Kiezen voor het boek", ":material/check:", "Beeld #{id} is gekozen voor het boek."),
+    "rejected": ("Afkeuren", ":material/close:", "Beeld #{id} is afgekeurd. Het blijft bewaard."),
+    "candidate": ("Weer kandidaat", ":material/undo:", "Beeld #{id} is weer kandidaat."),
+}
+
+_IMAGE_STATUS_HELP = {
+    "selected": "Per scène is er één gekozen beeld. "
+    "Een eerder gekozen beeld van dezelfde scène wordt weer kandidaat.",
+}
+
+
+def image_status_buttons(
+    image: ImageRecord, *, key: str, labels: dict[str, str] | None = None, primary: str | None = None
+) -> list[str]:
+    """Teken een knop voor elke statusstap die dit beeld nu mag zetten; geef de redenen van de rest.
+
+    Welke stap mag, beslist de backend (``images.status_choices``: dezelfde regels als bij het
+    opslaan). Een stap die nu niet mag, krijgt geen knop. De aanroeper toont de teruggegeven
+    redenen, bijvoorbeeld dat een afgekeurd beeld eerst opnieuw beoordeeld moet worden. Weigert de
+    backend de stap toch (iemand anders was net eerder), dan verschijnt zijn melding.
+
+    Niet gebruiken als het project op slot zit (``lock_notice``): dan heeft elke stap dezelfde reden.
+    """
+    b = backend()
+    blocked: list[str] = []
+    for choice in b.images.status_choices(image.id):
+        if not choice.allowed:
+            if choice.reason and choice.reason not in blocked:
+                blocked.append(choice.reason)
+            continue
+        label, icon, message = IMAGE_STATUS_BUTTONS.get(
+            choice.status, (taxonomy.IMAGE_STATUSES.get(choice.status, choice.status), "", "Beeld #{id} is bijgewerkt.")
+        )
+        if st.button(
+            (labels or {}).get(choice.status, label),
+            key=f"{key}_{choice.status}_{image.id}",
+            icon=icon or None,
+            type="primary" if choice.status == primary else "secondary",
+            help=_IMAGE_STATUS_HELP.get(choice.status),
+        ):
+            with error_box():
+                b.images.set_status(image.id, choice.status, actor=actor())
+                flash(message.format(id=image.id))
+                st.rerun()
+    return blocked
+
+
+def blocked_reasons(reasons: Iterable[str]) -> None:
+    """Zeg kort waarom een stap nu niet kan (de redenen komen uit de backend)."""
+    for reason in reasons:
+        st.caption(f":material/info: {esc(reason)}")
+
+
+def import_uploads(
+    files: Sequence[Any] | None, importer: Callable[[bytes, str], Any], *, project_id: int | None = None
+) -> bool:
     """Importeer geüploade bestanden één voor één en meld per bestand wat er misging.
 
-    Geeft ``True`` terug als er minstens één bestand is geïmporteerd (de aanroeper herlaadt dan).
+    Geeft ``True`` terug als er minstens één bestand is geïmporteerd of hersteld (de aanroeper
+    herlaadt dan). Met ``project_id`` meldt het ook een herstel: krijgt een import een beeld terug dat
+    er al was, dan heeft die import (volgens de backend) alleen het beschadigde bestand hersteld.
     """
     if not files:
         st.error("Kies eerst één of meer afbeeldingen.", icon=":material/error:")
         return False
+    known = (
+        {image.id for image in backend().images.list(project_id, include_archived=True)}
+        if project_id is not None
+        else set()
+    )
     done = 0
+    repaired: list[str] = []
     errors: list[str] = []
     for file in files:
         try:
-            importer(file.getvalue(), file.name)
-            done += 1
+            result = importer(file.getvalue(), file.name)
         except KinderboekError as exc:
             errors.append(f"{file.name}: {exc}")
+            continue
+        if getattr(result, "id", None) in known:
+            repaired.append(
+                f"Het bestand van afbeelding #{result.id} was beschadigd of weg en is hersteld ({file.name})."
+            )
+        else:
+            done += 1
     if done:
         flash(f"{plural(done, 'afbeelding', 'afbeeldingen')} geïmporteerd.")
+    for message in repaired:
+        flash(message, ":material/build:")
     for message in errors:
-        if done:
+        if done or repaired:
             flash(message, error=True)  # zichtbaar na het herladen
         else:
             st.error(esc(message), icon=":material/error:")
-    return done > 0
+    return bool(done or repaired)
 
 
 # ----------------------------------------------------------------------------
@@ -896,6 +1012,7 @@ def issue_card(
 # ----------------------------------------------------------------------------
 
 _EVENT_STATUS_LABELS = {
+    "project": taxonomy.PROJECT_STATUSES,
     "image": taxonomy.IMAGE_STATUSES,
     "prompt_version": taxonomy.PROMPT_STATUSES,
     "issue": taxonomy.ISSUE_STATUSES,
@@ -925,4 +1042,8 @@ def describe_event(event: Event) -> str:
     old, new = details.get("old"), details.get("new")
     if labels and isinstance(new, str) and (old is None or isinstance(old, str)):
         text += f" · {labels.get(old, old or '–')} → {labels.get(new, new)}"
+    if isinstance(details.get("problem"), str):
+        text += f" · {taxonomy.FILE_PROBLEMS.get(details['problem'], details['problem'])}"
+    if isinstance(details.get("reason"), str) and details["reason"]:
+        text += f" · reden: {details['reason']}"
     return text

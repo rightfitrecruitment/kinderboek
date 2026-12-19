@@ -13,7 +13,15 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable
 
-from ._shared import clean_name, clean_text, next_version_no, record_event, require_project, require_row, unique_ids
+from ._shared import (
+    clean_name,
+    clean_text,
+    next_version_no,
+    record_event,
+    require_editable,
+    require_row,
+    unique_ids,
+)
 from .db import Database, utc_now
 from .errors import NotFoundError, ValidationError
 from .models import Scene, SceneVersion, scene_from_row, scene_version_from_row
@@ -41,7 +49,7 @@ class SceneService:
         title = clean_name(title, "De titel")
         links = unique_ids(entity_ids)
         with self._db.write() as conn:
-            require_project(conn, project_id)
+            require_editable(conn, project_id)
             _check_links(conn, project_id, links)
             position = 1 + int(
                 conn.execute(
@@ -83,6 +91,7 @@ class SceneService:
         links = unique_ids(entity_ids)
         with self._db.write() as conn:
             current = get_scene(conn, scene_id)
+            require_editable(conn, current.project_id)
             unchanged = (
                 title == current.title
                 and story_text == current.story_text
@@ -112,6 +121,7 @@ class SceneService:
         """Zet een oude versie terug door hem als nieuwe versie toe te voegen (inclusief koppelingen)."""
         with self._db.write() as conn:
             current = get_scene(conn, scene_id)
+            require_editable(conn, current.project_id)
             old = _get_version(conn, scene_id, version_no)
             unchanged = (
                 old.title == current.title
@@ -146,6 +156,7 @@ class SceneService:
         """Schuif een scène ``offset`` plaatsen op (negatief = naar voren, positief = naar achteren)."""
         with self._db.write() as conn:
             scene = get_scene(conn, scene_id)
+            require_editable(conn, scene.project_id)
             if scene.is_archived:
                 raise ValidationError("Een gearchiveerde scène heeft geen plaats in het boek.")
             order = _active_ids(conn, scene.project_id)
@@ -169,7 +180,7 @@ class SceneService:
         """Leg de volgorde van alle actieve scènes in één keer vast."""
         new_order = [int(scene_id) for scene_id in ordered_scene_ids]
         with self._db.write() as conn:
-            require_project(conn, project_id)
+            require_editable(conn, project_id)
             current_order = _active_ids(conn, project_id)
             if sorted(new_order) != sorted(current_order):
                 raise ValidationError("De nieuwe volgorde moet precies alle actieve scènes van dit project bevatten.")
@@ -190,6 +201,7 @@ class SceneService:
         """Archiveer een scène (hij verdwijnt uit het boek) of haal hem terug (achteraan)."""
         with self._db.write() as conn:
             scene = get_scene(conn, scene_id)
+            require_editable(conn, scene.project_id)
             if scene.is_archived != bool(archived):
                 if archived:
                     conn.execute("UPDATE scenes SET is_archived = 1, position = 0 WHERE id = ?", (scene_id,))

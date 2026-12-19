@@ -10,6 +10,12 @@ dat anders: versies bestaan *naast elkaar* als experimenten. Wat telt is de **st
 
 De tekst en instellingen van een versie zijn onveranderlijk. Een aanpassing is altijd een
 nieuwe versie, met een verwijzing naar de versie waarop hij gebaseerd is.
+
+Welke statusovergang mag, staat in ``taxonomy.PROMPT_STATUS_TRANSITIONS``: een experiment wordt
+goedgekeurd of afgekeurd; een goedgekeurde versie wordt alleen vervangen doordat een andere versie
+wordt goedgekeurd; afgekeurd en vervangen zijn eindstatussen. Een oude versie terughalen = er een
+nieuwe versie van maken (dat mag: alleen een kopie van de nieuwste versie is "niets veranderd").
+In een afgerond of gearchiveerd project verandert er aan de prompts niets.
 """
 
 from __future__ import annotations
@@ -20,8 +26,10 @@ from ._shared import (
     clean_name,
     clean_settings,
     clean_text,
+    edit_lock,
     next_version_no,
     record_event,
+    require_editable,
     require_project,
     require_row,
     to_json,
@@ -29,7 +37,15 @@ from ._shared import (
 from .db import Database, utc_now
 from .errors import ValidationError
 from .models import Prompt, PromptVersion, prompt_from_row, prompt_version_from_row
-from .taxonomy import PROMPT_PURPOSES, PROMPT_STATUSES, require_choice
+from .taxonomy import (
+    PROMPT_AUTOMATIC_STATUSES,
+    PROMPT_PURPOSES,
+    PROMPT_STATUS_TRANSITIONS,
+    PROMPT_STATUSES,
+    next_statuses,
+    require_choice,
+    transition_problem,
+)
 
 _PROMPT_QUERY = """
 SELECT p.*,
@@ -72,7 +88,7 @@ class PromptService:
         require_choice(purpose, PROMPT_PURPOSES, "het doel van de prompt")
         content = _clean_content(text, negative_text, model, settings)
         with self._db.write() as conn:
-            require_project(conn, project_id)
+            require_editable(conn, project_id)
             _check_scene(conn, project_id, scene_id)
             cursor = conn.execute(
                 "INSERT INTO prompts (project_id, scene_id, name, purpose, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -107,19 +123,23 @@ class PromptService:
 
         ``based_on_version_id`` legt vast van welke versie deze is afgeleid. Dat mag ook een
         versie van een andere prompt in hetzelfde project zijn.
+
+        Is de inhoud precies die van de nieuwste versie van deze prompt, dan verandert er niets en
+        komt er geen versie bij. Een oudere versie (bijvoorbeeld een vervangen productieversie)
+        ongewijzigd opnieuw opslaan mag wel: zo haal je die terug als nieuw experiment.
         """
         content = _clean_content(text, negative_text, model, settings)
         with self._db.write() as conn:
             prompt = get_prompt(conn, prompt_id)
+            require_editable(conn, prompt.project_id)
             if based_on_version_id is not None:
                 base = get_version(conn, based_on_version_id)
                 if get_prompt(conn, base.prompt_id).project_id != prompt.project_id:
                     raise ValidationError("De versie waarop je voortbouwt hoort bij een ander project.")
-            else:
-                base = _latest_version(conn, prompt_id)
-            if base.prompt_id == prompt_id and _content_of(base) == content:
+            latest = _latest_version(conn, prompt_id)
+            if _content_of(latest) == content:
                 raise ValidationError(
-                    f"De nieuwe versie is identiek aan versie {base.version_no}; er is niets opgeslagen."
+                    f"De nieuwe versie is identiek aan versie {latest.version_no}; er is niets opgeslagen."
                 )
             version_id = _insert_version(conn, prompt_id, content, based_on_version_id, change_note, actor)
             version = get_version(conn, version_id)
@@ -135,17 +155,22 @@ class PromptService:
             return version
 
     def set_status(self, version_id: int, status: str, *, actor: str = "") -> PromptVersion:
-        """Wijzig de status van een versie.
+        """Wijzig de status van een versie (alleen de overgangen uit ``PROMPT_STATUS_TRANSITIONS``).
 
         Goedkeuren vervangt een eventueel eerder goedgekeurde versie van dezelfde prompt:
-        die krijgt de status 'vervangen'. Zo is er altijd hooguit één productieversie.
+        die krijgt de status 'vervangen'. Zo is er altijd hooguit één productieversie. Welke
+        statussen nu mogen, vertelt ``allowed_statuses``.
         """
         require_choice(status, PROMPT_STATUSES, "de status")
         with self._db.write() as conn:
             version = get_version(conn, version_id)
+            prompt = get_prompt(conn, version.prompt_id)
+            require_editable(conn, prompt.project_id)
             if version.status == status:
                 return version
-            prompt = get_prompt(conn, version.prompt_id)
+            problem = _status_problem(version.status, status)
+            if problem:
+                raise ValidationError(problem)
             details = {
                 "prompt": prompt.name,
                 "version_no": version.version_no,
@@ -184,6 +209,7 @@ class PromptService:
         require_choice(purpose, PROMPT_PURPOSES, "het doel van de prompt")
         with self._db.write() as conn:
             prompt = get_prompt(conn, prompt_id)
+            require_editable(conn, prompt.project_id)
             _check_scene(conn, prompt.project_id, scene_id)
             new_values = {"name": name, "purpose": purpose, "scene_id": scene_id}
             changes = {
@@ -210,6 +236,7 @@ class PromptService:
     def set_archived(self, prompt_id: int, archived: bool, *, actor: str = "") -> Prompt:
         with self._db.write() as conn:
             prompt = get_prompt(conn, prompt_id)
+            require_editable(conn, prompt.project_id)
             if prompt.is_archived != bool(archived):
                 conn.execute("UPDATE prompts SET is_archived = ? WHERE id = ?", (int(archived), prompt_id))
                 record_event(
@@ -242,6 +269,36 @@ class PromptService:
     def get_version(self, version_id: int) -> PromptVersion:
         with self._db.read() as conn:
             return get_version(conn, version_id)
+
+    def allowed_statuses(self, version_id: int) -> tuple[str, ...]:
+        """De statussen die je deze versie nu kunt geven. Leeg bij een eindstatus of een project op slot.
+
+        "Vervangen" staat er nooit bij: dat volgt uit het goedkeuren van een andere versie.
+        """
+        with self._db.read() as conn:
+            version = get_version(conn, version_id)
+            prompt = get_prompt(conn, version.prompt_id)
+            if edit_lock(require_project(conn, prompt.project_id)):
+                return ()
+            return tuple(
+                status
+                for status in next_statuses(PROMPT_STATUS_TRANSITIONS, version.status)
+                if not _status_problem(version.status, status)
+            )
+
+    def status_note(self, version_id: int) -> str:
+        """Uitleg in gewone taal als je de status van deze versie niet zelf kunt veranderen.
+
+        Bijvoorbeeld bij een eindstatus: "maak er een nieuwe versie van". Leeg als er wel een stap is
+        (``allowed_statuses``), en ook als het project op slot zit: dan geldt de reden van het slot
+        (``projects.edit_lock``), die het scherm al bovenaan toont.
+        """
+        with self._db.read() as conn:
+            version = get_version(conn, version_id)
+            prompt = get_prompt(conn, version.prompt_id)
+            if edit_lock(require_project(conn, prompt.project_id)):
+                return ""
+            return _status_note(version.status)
 
     def project_versions(self, project_id: int, *, include_archived: bool = False) -> list[PromptVersion]:
         """Alle promptversies van een project (voor keuzelijsten), per prompt de nieuwste eerst."""
@@ -279,6 +336,47 @@ def get_version(conn: sqlite3.Connection, version_id: int) -> PromptVersion:
 def list_versions(conn: sqlite3.Connection, prompt_id: int) -> list[PromptVersion]:
     rows = conn.execute(_VERSION_QUERY + " WHERE v.prompt_id = ? ORDER BY v.version_no DESC", (prompt_id,))
     return [prompt_version_from_row(row) for row in rows]
+
+
+#: Wat je dan wél kunt doen. Deze teksten staan alleen hier: de weigering (``_status_problem``) en de
+#: uitleg in het scherm (``status_note``) gebruiken dezelfde.
+_REPLACE_BY_APPROVING = "Wil je een andere versie in productie? Keur die goed; deze wordt dan vervangen."
+_NEW_VERSION_INSTEAD = (
+    "Wil je deze versie toch weer gebruiken? Maak er een nieuwe versie van (die begint als experiment)."
+)
+
+
+def _status_problem(current: str, new_status: str) -> str:
+    """Leeg als een versie van ``current`` naar ``new_status`` mag, anders de reden in gewone taal."""
+    if new_status in PROMPT_AUTOMATIC_STATUSES:
+        return (
+            "Een versie wordt alleen 'vervangen' doordat je een andere versie van deze prompt goedkeurt."
+        )
+    problem = transition_problem(PROMPT_STATUS_TRANSITIONS, PROMPT_STATUSES, current, new_status, "Een promptversie")
+    if problem and _only_automatic_steps(current):
+        problem += f" {_REPLACE_BY_APPROVING}"
+    elif problem and not next_statuses(PROMPT_STATUS_TRANSITIONS, current):
+        problem += f" {_NEW_VERSION_INSTEAD}"
+    return problem
+
+
+def _only_automatic_steps(status: str) -> bool:
+    """Volgt elke stap vanaf ``status`` uit een andere handeling (zoals goedgekeurd -> vervangen)?"""
+    steps = next_statuses(PROMPT_STATUS_TRANSITIONS, status)
+    return bool(steps) and all(step in PROMPT_AUTOMATIC_STATUSES for step in steps)
+
+
+def _status_note(status: str) -> str:
+    """Uitleg bij een versie zonder statusstap die je zelf kunt kiezen; leeg als die er wel is.
+
+    Afgeleid van de overgangstabel in taxonomy.py, zodat een scherm de regels niet zelf hoeft te kennen.
+    """
+    label = PROMPT_STATUSES.get(status, status)
+    if _only_automatic_steps(status):
+        return f"Deze versie is '{label}'. {_REPLACE_BY_APPROVING}"
+    if not next_statuses(PROMPT_STATUS_TRANSITIONS, status):
+        return f"'{label}' is een eindstatus: de status van deze versie verandert niet meer. {_NEW_VERSION_INSTEAD}"
+    return ""
 
 
 def _latest_version(conn: sqlite3.Connection, prompt_id: int) -> PromptVersion:

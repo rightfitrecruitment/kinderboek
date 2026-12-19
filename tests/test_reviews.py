@@ -201,6 +201,9 @@ def test_summarize_changes_describes_differences_in_plain_language(
     old = backend.snapshots.export_current(project.id)
     assert summarize_changes(old, old) == []
 
+    # Aangescherpt (statusregels): van concept direct naar "ter beoordeling" mag niet meer; een
+    # project gaat eerst in productie. De samenvatting vergelijkt alleen begin en eind.
+    backend.projects.update(project.id, status="in_production")
     backend.projects.update(project.id, status="in_review")
     backend.bible.update_entity(world["mila"], "Milla", {"clothing": "gele regenjas"})
     backend.bible.create_entity(project.id, "object", "Sterrenlamp")

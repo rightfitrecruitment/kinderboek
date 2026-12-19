@@ -14,14 +14,52 @@ ze staan in de database. De labels zijn Nederlands en mogen altijd worden aangep
 
 from __future__ import annotations
 
+import math
+import numbers
+import re
 from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
+from typing import Any
 
 from .errors import ValidationError
-
 
 # ----------------------------------------------------------------------------
 # Onderdelen van de Story Bible
 # ----------------------------------------------------------------------------
+
+#: De soorten invulvelden. De soort bepaalt welke waarden geldig zijn én hoe het Lab het veld
+#: toont. Elk veld noemt zijn soort zelf; er is geen stille standaard.
+#:
+#: Wat de kern aanneemt (``normalize_entity_data``):
+#:
+#: - ``text`` en ``long``: alleen tekst. Een getal, ja/nee-waarde of lijst wordt geweigerd, niet
+#:   stilletjes omgezet in tekst.
+#: - ``integer``: alleen een echt geheel getal (``5``; ``5.0`` of hetzelfde getal in een ander
+#:   getaltype, zoals ``Decimal("5")``, telt als 5). Tekst wordt geweigerd, ook als het een getal
+#:   lijkt (``"5"``). Een ja/nee-waarde (``True``), een getal met cijfers achter de komma en een
+#:   getal buiten de grenzen van het veld worden geweigerd.
+#: - ``choice``: alleen een van de opties van het veld.
+#:
+#: Leeg (``None`` of alleen spaties) betekent bij elke soort: niet ingevuld. Het veld vervalt dan.
+#:
+#: Getypte getallen: een formulier krijgt tekst binnen, ook in een getalveld. Het formulier zet die
+#: tekst om met ``number_from_form`` en geeft het resultaat ongewijzigd door; de kern beslist en meldt
+#: wat er mis is. Zo wordt "5" het getal 5, wordt "3,5" geweigerd (geen heel getal) en "250" ook
+#: (buiten de grenzen). Het Lab gebruikt daarom een gewoon tekstveld: een getalveld van de browser
+#: maakt van "3,5" stilletjes 35 of 3 en daarmee een ander getal dan er stond.
+FIELD_TYPES: dict[str, str] = {
+    "text": "Korte tekst",
+    "long": "Lange tekst",
+    "integer": "Geheel getal",
+    "choice": "Keuze uit een vaste lijst",
+}
+
+#: Geldige leeftijd van het kind, in hele jaren. Dit is een harde grens voor geldige invoer (een
+#: leeftijd van 0 of 250 is een tikfout), géén uitspraak over de leeftijden waarvoor het product
+#: geschikt is: die keuze hoort bij het product zelf en komt later.
+CHILD_AGE_MIN = 1
+CHILD_AGE_MAX = 12
 
 
 @dataclass(frozen=True)
@@ -30,10 +68,26 @@ class Field:
 
     key: str
     label: str
-    type: str = "text"  # "text" | "long" | "number" | "choice"
+    type: str  # een sleutel uit FIELD_TYPES; altijd expliciet opgegeven
     help: str = ""
-    options: tuple[str, ...] = ()
+    options: tuple[str, ...] = ()  # alleen bij "choice"
     group: str = ""
+    minimum: int | None = None  # alleen bij "integer": de kleinste geldige waarde
+    maximum: int | None = None  # alleen bij "integer": de grootste geldige waarde
+    unit: str = ""  # alleen bij "integer": de eenheid in meldingen, bijvoorbeeld "jaar"
+
+    def __post_init__(self) -> None:
+        # Dit bewaakt de woordenlijst zelf (een programmeerfout), niet de invoer van een gebruiker.
+        if self.type not in FIELD_TYPES:
+            raise ValueError(f"Veld {self.key!r}: onbekende soort {self.type!r}.")
+        if (self.type == "choice") != bool(self.options):
+            raise ValueError(f"Veld {self.key!r}: alleen een keuzeveld heeft opties, en een keuzeveld heeft ze altijd.")
+        if self.type == "integer" and (self.minimum is None or self.maximum is None or self.minimum > self.maximum):
+            # Altijd grenzen: zo wordt elk getal eerst daaraan getoetst en wordt een absurd groot getal
+            # nooit uitgeschreven of opgeslagen.
+            raise ValueError(f"Veld {self.key!r}: een getalveld heeft altijd een kleinste en een grootste waarde.")
+        if self.type != "integer" and (self.minimum is not None or self.maximum is not None or self.unit):
+            raise ValueError(f"Veld {self.key!r}: grenzen en een eenheid horen alleen bij een getalveld.")
 
 
 @dataclass(frozen=True)
@@ -58,9 +112,18 @@ PERSONALIZATION = EntityKind(
     singleton=True,
     intro="De gegevens van het kind voor wie het boek wordt gemaakt. Gebruik voorlopig uitsluitend fictieve gegevens.",
     fields=(
-        Field("child_first_name", "Voornaam", group="Het kind"),
-        Field("child_nickname", "Roepnaam (indien anders)", group="Het kind"),
-        Field("child_age", "Leeftijd", type="number", group="Het kind"),
+        Field("child_first_name", "Voornaam", type="text", group="Het kind"),
+        Field("child_nickname", "Roepnaam (indien anders)", type="text", group="Het kind"),
+        Field(
+            "child_age",
+            "Leeftijd",
+            type="integer",
+            help=f"In hele jaren, van {CHILD_AGE_MIN} tot en met {CHILD_AGE_MAX}.",
+            group="Het kind",
+            minimum=CHILD_AGE_MIN,
+            maximum=CHILD_AGE_MAX,
+            unit="jaar",
+        ),
         Field(
             "child_pronouns",
             "Aanspreekvorm in het verhaal",
@@ -68,10 +131,10 @@ PERSONALIZATION = EntityKind(
             options=("zij / haar", "hij / hem", "hen / hun"),
             group="Het kind",
         ),
-        Field("child_birthday", "Verjaardag", help="Bijvoorbeeld: 12 mei", group="Het kind"),
-        Field("hair", "Haar (kleur en model)", group="Uiterlijk"),
-        Field("eyes", "Oogkleur", group="Uiterlijk"),
-        Field("skin_tone", "Huidskleur", group="Uiterlijk"),
+        Field("child_birthday", "Verjaardag", type="text", help="Bijvoorbeeld: 12 mei", group="Het kind"),
+        Field("hair", "Haar (kleur en model)", type="text", group="Uiterlijk"),
+        Field("eyes", "Oogkleur", type="text", group="Uiterlijk"),
+        Field("skin_tone", "Huidskleur", type="text", group="Uiterlijk"),
         Field(
             "distinguishing_features",
             "Herkenningspunten",
@@ -79,11 +142,11 @@ PERSONALIZATION = EntityKind(
             help="Bril, sproeten, een moedervlek, een beugel …",
             group="Uiterlijk",
         ),
-        Field("favourite_color", "Lievelingskleur", group="Voorkeuren"),
-        Field("favourite_animal", "Lievelingsdier", group="Voorkeuren"),
-        Field("favourite_toy", "Lievelingsknuffel of -speelgoed", group="Voorkeuren"),
+        Field("favourite_color", "Lievelingskleur", type="text", group="Voorkeuren"),
+        Field("favourite_animal", "Lievelingsdier", type="text", group="Voorkeuren"),
+        Field("favourite_toy", "Lievelingsknuffel of -speelgoed", type="text", group="Voorkeuren"),
         Field("interests", "Hobby's en interesses", type="long", group="Voorkeuren"),
-        Field("hometown", "Woonplaats", group="Omgeving"),
+        Field("hometown", "Woonplaats", type="text", group="Omgeving"),
         Field(
             "companions",
             "Familie, vrienden en huisdieren in het verhaal",
@@ -91,8 +154,8 @@ PERSONALIZATION = EntityKind(
             help="Eén per regel: naam – relatie – korte omschrijving.",
             group="Omgeving",
         ),
-        Field("occasion", "Aanleiding", help="Bijvoorbeeld: zesde verjaardag", group="Het boek"),
-        Field("giver", "Gegeven door", group="Het boek"),
+        Field("occasion", "Aanleiding", type="text", help="Bijvoorbeeld: zesde verjaardag", group="Het boek"),
+        Field("giver", "Gegeven door", type="text", group="Het boek"),
         Field("dedication", "Opdracht voorin het boek", type="long", group="Het boek"),
         Field("wishes", "Bijzondere wensen", type="long", group="Het boek"),
     ),
@@ -105,11 +168,11 @@ STORY = EntityKind(
     singleton=True,
     intro="De grote lijn van het verhaal. De tekst per pagina staat bij de scènes.",
     fields=(
-        Field("book_title", "Titel van het boek"),
-        Field("target_age", "Leeftijdsgroep", help="Bijvoorbeeld: 4–6 jaar"),
-        Field("language", "Taal", help="Bijvoorbeeld: Nederlands"),
-        Field("theme", "Thema of boodschap"),
-        Field("tone", "Toon en sfeer"),
+        Field("book_title", "Titel van het boek", type="text"),
+        Field("target_age", "Leeftijdsgroep", type="text", help="Bijvoorbeeld: 4–6 jaar"),
+        Field("language", "Taal", type="text", help="Bijvoorbeeld: Nederlands"),
+        Field("theme", "Thema of boodschap", type="text"),
+        Field("tone", "Toon en sfeer", type="text"),
         Field("synopsis", "Samenvatting", type="long"),
         Field("structure", "Opbouw", type="long", help="Begin, midden en einde in een paar zinnen."),
         Field(
@@ -129,13 +192,13 @@ STYLE = EntityKind(
     singleton=True,
     intro="De stijlafspraken die voor álle illustraties in dit boek gelden.",
     fields=(
-        Field("medium", "Techniek / medium", help="Bijvoorbeeld: zachte aquarel met potloodlijnen"),
+        Field("medium", "Techniek / medium", type="text", help="Bijvoorbeeld: zachte aquarel met potloodlijnen"),
         Field("palette", "Kleurenpalet", type="long"),
-        Field("linework", "Lijnvoering"),
-        Field("lighting", "Licht en sfeer"),
+        Field("linework", "Lijnvoering", type="text"),
+        Field("lighting", "Licht en sfeer", type="text"),
         Field("composition", "Compositie en kadrering", type="long"),
         Field("character_rendering", "Weergave van personages", type="long", help="Proporties, gezichten, mate van detail."),
-        Field("format", "Formaat / beeldverhouding", help="Bijvoorbeeld: vierkant 1:1, 21 × 21 cm"),
+        Field("format", "Formaat / beeldverhouding", type="text", help="Bijvoorbeeld: vierkant 1:1, 21 × 21 cm"),
         Field("avoid", "Vermijden", type="long"),
         Field("notes", "Notities", type="long"),
     ),
@@ -149,12 +212,12 @@ CHARACTER = EntityKind(
     intro="Iedereen die in het boek voorkomt. Hoe preciezer de beschrijving, hoe beter afwijkingen op te sporen zijn.",
     fields=(
         Field("role", "Rol", type="choice", options=("Hoofdpersoon", "Bijfiguur", "Dier", "Fantasiefiguur")),
-        Field("age", "Leeftijd", help="Bijvoorbeeld: 6 jaar, volwassen"),
-        Field("build", "Lichaamsbouw en lengte"),
-        Field("face", "Gezicht"),
-        Field("hair", "Haar"),
-        Field("eyes", "Ogen"),
-        Field("skin_tone", "Huidskleur of vacht"),
+        Field("age", "Leeftijd", type="text", help="Bijvoorbeeld: 6 jaar, volwassen"),
+        Field("build", "Lichaamsbouw en lengte", type="text"),
+        Field("face", "Gezicht", type="text"),
+        Field("hair", "Haar", type="text"),
+        Field("eyes", "Ogen", type="text"),
+        Field("skin_tone", "Huidskleur of vacht", type="text"),
         Field("clothing", "Vaste kleding", type="long", help="Beschrijf precies: kledingstuk, kleur, details."),
         Field("accessories", "Vaste attributen", type="long"),
         Field("distinguishing_features", "Herkenningspunten", type="long"),
@@ -180,7 +243,7 @@ LOCATION = EntityKind(
         ),
         Field("furniture", "Meubels en vaste elementen", type="long"),
         Field("colors_materials", "Kleuren en materialen", type="long"),
-        Field("lighting", "Licht en tijdstip"),
+        Field("lighting", "Licht en tijdstip", type="text"),
         Field("notes", "Notities", type="long"),
     ),
 )
@@ -193,10 +256,10 @@ OBJECT = EntityKind(
     intro="Voorwerpen die vaker terugkomen en er dus steeds hetzelfde uit moeten zien.",
     fields=(
         Field("description", "Beschrijving", type="long"),
-        Field("colors_materials", "Kleur en materiaal"),
-        Field("size", "Grootte en verhouding", help="Bijvoorbeeld: past in één hand van het kind"),
+        Field("colors_materials", "Kleur en materiaal", type="text"),
+        Field("size", "Grootte en verhouding", type="text", help="Bijvoorbeeld: past in één hand van het kind"),
         Field("distinguishing_features", "Herkenningspunten", type="long"),
-        Field("owner_place", "Hoort bij / vaste plek"),
+        Field("owner_place", "Hoort bij / vaste plek", type="text"),
         Field("notes", "Notities", type="long"),
     ),
 )
@@ -217,40 +280,164 @@ def entity_kind(key: str) -> EntityKind:
 
 
 def normalize_entity_data(kind_key: str, data: dict) -> dict:
-    """Maak de ingevulde velden schoon en controleer ze.
+    """Maak de ingevulde velden schoon en controleer ze streng (zie ``FIELD_TYPES``).
 
     - alleen velden die bij deze soort horen zijn toegestaan;
     - tekst wordt ontdaan van spaties aan begin en eind, lege velden vervallen;
-    - getallen moeten getallen zijn, keuzes moeten een bestaande optie zijn.
+    - elke waarde moet bij de soort van het veld passen. Wat niet past, wordt geweigerd met een
+      ``ValidationError``; er wordt nooit iets stilletjes weggelaten of omgezet.
 
     Het resultaat heeft een vaste vorm, zodat "is er iets veranderd?" een simpele vergelijking is.
     """
     kind = entity_kind(kind_key)
-    unknown = [key for key in data if kind.field(key) is None]
+    if not isinstance(data, dict):
+        raise ValidationError(f"De gegevens van '{kind.label}' moeten uit velden met een waarde bestaan.")
+    unknown = [str(key) for key in data if not isinstance(key, str) or kind.field(key) is None]
     if unknown:
         raise ValidationError(f"Onbekende velden voor {kind.label.lower()}: {', '.join(sorted(unknown))}.")
 
     clean: dict = {}
     for field in kind.fields:
-        value = data.get(field.key)
-        if value is None:
-            continue
-        if field.type == "number":
-            if isinstance(value, bool) or (isinstance(value, str) and not value.strip()):
-                continue
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                raise ValidationError(f"'{field.label}' moet een getal zijn.") from None
-            clean[field.key] = int(number) if number.is_integer() else number
-            continue
-        text = str(value).strip()
-        if not text:
-            continue
-        if field.type == "choice" and text not in field.options:
-            raise ValidationError(f"'{text}' is geen geldige keuze voor '{field.label}'.")
-        clean[field.key] = text
+        value = clean_field_value(field, data.get(field.key))
+        if value is not None:
+            clean[field.key] = value
     return clean
+
+
+def clean_field_value(field: Field, value: Any) -> str | int | None:
+    """Controleer één ingevulde waarde. Geeft ``None`` terug als het veld niet is ingevuld."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if field.type == "integer":
+        return _clean_integer(field, value)
+    if not isinstance(value, str):
+        raise ValidationError(f"'{field.label}' moet tekst zijn, geen {_kind_of_value(value)}.")
+    text = value.strip()
+    if field.type == "choice" and text not in field.options:
+        raise ValidationError(f"'{text}' is geen geldige keuze voor '{field.label}'.")
+    return text
+
+
+#: Getallen vanaf deze grootte noemen we niet in een melding: zo'n getal is altijd een vergissing en
+#: kan honderden cijfers lang zijn.
+_SHOWN_LIMIT = 10**9
+
+
+def _clean_integer(field: Field, value: Any) -> int:
+    expected = f"'{field.label}' moet een getal zijn"
+    if isinstance(value, bool):  # in Python is True ook een getal (1); hier is het een vergissing
+        raise ValidationError(f"{expected}, geen ja/nee-waarde.")
+    if isinstance(value, str):
+        raise ValidationError(f"{expected} (bijvoorbeeld 5), geen tekst: “{value.strip()}”.")
+    # Alles hieronder rekent zonder het getal uit te schrijven: Decimal("1E+99999999") omzetten naar
+    # een int zou minutenlang duren. Pas als het getal binnen de grenzen ligt, wordt het een int.
+    if isinstance(value, float | Decimal):
+        if not (value.is_finite() if isinstance(value, Decimal) else math.isfinite(value)):
+            raise ValidationError(f"{expected}.")
+        whole = value == value.to_integral_value() if isinstance(value, Decimal) else value.is_integer()
+    elif isinstance(value, numbers.Integral):
+        whole = True
+    elif isinstance(value, numbers.Rational):
+        # Bijvoorbeeld een breuk (Fraction): hetzelfde soort getal in een ander type. Alleen een heel
+        # getal telt.
+        whole = value.denominator == 1
+    else:
+        raise ValidationError(f"{expected}, geen {_kind_of_value(value)}.")
+    if not whole:
+        raise ValidationError(_not_whole(field, value))
+    if not field.minimum <= value <= field.maximum:  # elk getalveld heeft grenzen (zie Field)
+        shown = int(value) if -_SHOWN_LIMIT < value < _SHOWN_LIMIT else "zo'n groot getal"
+        unit = f" {field.unit}" if field.unit else ""
+        raise ValidationError(
+            f"'{field.label}' moet tussen {field.minimum} en {field.maximum}{unit} liggen; {shown} kan niet."
+        )
+    return int(value)
+
+
+#: Een getal dat langer is dan dit, noemen we niet in een melding.
+_SHOWN_CHARACTERS = 40
+
+
+def _not_whole(field: Field, value: float | Decimal | numbers.Rational) -> str:
+    message = f"'{field.label}' moet een heel getal zijn, zonder cijfers achter de komma"
+    shown = _dutch_number(value) if -_SHOWN_LIMIT < value < _SHOWN_LIMIT else ""
+    if not shown or len(shown) > _SHOWN_CHARACTERS:
+        return f"{message}."
+    return f"{message} (niet {shown})."
+
+
+def _dutch_number(value: float | Decimal | numbers.Rational) -> str:
+    """Een getal met een komma, zoals in het Nederlands, zonder cijfers weg te laten.
+
+    Dus 12,000000000000002 en niet 12: een melding moet het getal tonen dat werkelijk is geweigerd.
+    """
+    if isinstance(value, Decimal):
+        text = str(value)
+    elif isinstance(value, float):
+        text = repr(value)  # de kortste schrijfwijze die precies dit getal is
+    elif Fraction(float(value)) == value:
+        text = repr(float(value))  # een breuk die precies een kommagetal is, zoals 7/2 = 3,5
+    else:
+        return f"{value.numerator}/{value.denominator}"  # zoals 1/3: als kommagetal gaan er cijfers verloren
+    return text.replace(".", ",")
+
+
+#: Wat een formulier als getal leest (zie ``number_from_form``): alleen de cijfers 0-9, eventueel met
+#: een min- of plusteken ervoor, en hooguit één komma of punt met daarna nog cijfers.
+_TYPED_NUMBER = re.compile(r"([+-]?)([0-9]+)(?:([,.])([0-9]+))?")
+
+#: Een geheel getal met meer cijfers wordt een Decimal: ``int()`` weigert getallen van duizenden
+#: cijfers, en het veld weigert zo'n getal toch (buiten de grenzen).
+_TYPED_INT_DIGITS = 18
+
+
+def number_from_form(text: Any) -> int | Decimal | str | None:
+    """Lees wat iemand in een formulier in een getalveld heeft getypt, zonder iets te raden.
+
+    Alleen voor formulieren: de kern zelf neemt geen tekst aan als getal (zie ``FIELD_TYPES``). Het
+    resultaat gaat ongewijzigd naar de service; het veld (``clean_field_value``) beslist wat geldig is.
+
+    - leeg of alleen spaties: niet ingevuld (``None``);
+    - alleen cijfers, eventueel met een min- of plusteken ervoor (``"5"``, ``" 6 "``, ``"-3"``): dat
+      gehele getal. Of het binnen de grenzen ligt, beslist het veld (``"0"`` en ``"250"`` kunnen niet);
+    - cijfers met één komma of één punt en daarna cijfers (``"3,5"``, ``"3.5"``, ``"5,0"``): precies
+      dat getal, als ``Decimal``. Het veld weigert 3,5 (geen heel getal); 5,0 is gewoon 5;
+    - al het andere blijft de getypte tekst (``"vijf"``, ``"5 jaar"``, ``"1.000,5"``), zodat het veld die
+      weigert met zijn eigen melding. Ook ``"1.000"`` en ``"1,000"`` blijven tekst: dat kan duizend of
+      één betekenen, en raden doen we niet.
+
+    Er verdwijnt dus nooit een cijfer of een komma: "1,0" wordt geen 10 en "3,9" geen 3.
+    Wat geen tekst is (al een getal, of ``None``), komt ongewijzigd terug.
+    """
+    if not isinstance(text, str):
+        return text
+    clean = text.strip()
+    if not clean:
+        return None
+    match = _TYPED_NUMBER.fullmatch(clean)
+    if match is None:
+        return clean
+    sign, whole, separator, fraction = match.groups()
+    if separator is None:
+        return int(clean) if len(whole) <= _TYPED_INT_DIGITS else Decimal(clean)
+    if len(fraction) == 3:
+        return clean  # "1.000": duizend of één? Dat raden we niet.
+    return Decimal(f"{sign}{whole}.{fraction}")
+
+
+def _kind_of_value(value: Any) -> str:
+    """Hoe een waarde in een melding heet ("een lijst", "een getal" …)."""
+    if isinstance(value, bool):
+        return "ja/nee-waarde"
+    if isinstance(value, int | float):
+        if isinstance(value, int) and not -_SHOWN_LIMIT < value < _SHOWN_LIMIT:
+            return "getal"  # een int van duizenden cijfers kan Python niet eens als tekst tonen
+        return f"getal ({_dutch_number(value) if isinstance(value, float) else value})"
+    if isinstance(value, list | tuple | set | frozenset):
+        return "lijst"
+    if isinstance(value, dict):
+        return "verzameling velden"
+    return f"waarde van het soort {type(value).__name__}"
 
 
 # ----------------------------------------------------------------------------
@@ -299,6 +486,86 @@ REVIEW_VERDICTS: dict[str, str] = {
     "needs_changes": "Aanpassen",
     "rejected": "Afgekeurd",
 }
+
+#: Het oordeel dat een afgekeurd beeld weer vrijgeeft (zie ``IMAGE_STATUS_TRANSITIONS``).
+POSITIVE_REVIEW_VERDICTS: frozenset[str] = frozenset({"approved"})
+
+# ----------------------------------------------------------------------------
+# Statusovergangen
+# ----------------------------------------------------------------------------
+#
+# Per status: naar welke statussen het daarna mag. De services weigeren elke andere overgang met
+# een Nederlandse uitleg; de database weigert ze ook (migratie 0004). Wie hier een overgang
+# toevoegt of weghaalt, past die triggers aan in een nieuwe migratie.
+
+#: Een boekproject. Terug van "ter beoordeling" naar "in productie" is herzien. Een afgerond
+#: project gaat alleen terug naar productie via heropenen, met een vastgelegde reden
+#: (``PROJECT_REOPEN``; ``ProjectService.reopen``).
+PROJECT_STATUS_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "draft": ("in_production",),
+    "in_production": ("in_review",),
+    "in_review": ("completed", "in_production"),
+    "completed": ("in_production",),
+}
+
+#: De overgang die alleen via heropenen mag: (van, naar).
+PROJECT_REOPEN: tuple[str, str] = ("completed", "in_production")
+
+#: In deze statussen is de inhoud van een project alleen-lezen: Story Bible, scènes, prompts,
+#: beelden (ook welk beeld gekozen is) en de opmaak. Voor een gearchiveerd project geldt hetzelfde.
+#: Beoordelen, fouten afhandelen, snapshots, exports teruglezen en back-ups blijven mogelijk.
+LOCKED_PROJECT_STATUSES: frozenset[str] = frozenset({"completed"})
+
+#: Een promptversie. Afgekeurd en vervangen zijn eindstatussen. "Vervangen" kies je niet zelf: een
+#: goedgekeurde versie wordt vervangen doordat je een andere versie van dezelfde prompt goedkeurt.
+#: Wil je een oude versie terug, maak er dan een nieuwe versie van en keur die goed.
+PROMPT_STATUS_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "experimental": ("approved", "rejected"),
+    "approved": ("superseded",),
+    "superseded": (),
+    "rejected": (),
+}
+
+#: Statussen die alleen volgen uit een andere handeling en dus niet direct te kiezen zijn.
+PROMPT_AUTOMATIC_STATUSES: frozenset[str] = frozenset({"superseded"})
+
+#: Een gegenereerd beeld. Een afgekeurd beeld komt alleen terug (kandidaat of gekozen) als het ná het
+#: afkeuren opnieuw is beoordeeld en de laatste beoordeling positief is (``POSITIVE_REVIEW_VERDICTS``).
+IMAGE_STATUS_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "candidate": ("selected", "rejected"),
+    "selected": ("candidate", "rejected"),
+    "rejected": ("candidate", "selected"),
+}
+
+#: Vanuit deze statussen is een nieuwe, positieve beoordeling nodig om verder te mogen.
+IMAGE_STATUSES_NEEDING_NEW_REVIEW: frozenset[str] = frozenset({"rejected"})
+
+
+def next_statuses(transitions: dict[str, tuple[str, ...]], current: str | None) -> tuple[str, ...]:
+    """De statussen die volgens de tabel ná ``current`` mogen (zonder de extra voorwaarden)."""
+    return transitions.get(current or "", ())
+
+
+def transition_problem(
+    transitions: dict[str, tuple[str, ...]],
+    labels: dict[str, str],
+    current: str,
+    new: str,
+    what: str,
+) -> str:
+    """Leeg als de tabel de overgang toestaat, anders een uitleg in gewone taal.
+
+    ``what`` is het onderwerp van de zin, bijvoorbeeld "Een project".
+    """
+    allowed = next_statuses(transitions, current)
+    if new in allowed:
+        return ""
+    old_label, new_label = labels.get(current, current), labels.get(new, new)
+    if not allowed:
+        return f"{what} met de status '{old_label}' verandert niet meer van status."
+    options = ", ".join(f"'{labels.get(status, status)}'" for status in allowed)
+    return f"{what} kan niet van '{old_label}' naar '{new_label}'. Vanaf '{old_label}' kan alleen: {options}."
+
 
 ISSUE_SEVERITIES: dict[str, str] = {
     "low": "Klein",
@@ -454,6 +721,8 @@ EVENT_LABELS: dict[str, str] = {
     "project.updated": "Projectgegevens gewijzigd",
     "project.archived": "Project gearchiveerd",
     "project.unarchived": "Project teruggezet",
+    "project.reopened": "Afgerond project heropend",
+    "file.repaired": "Beschadigd bestand hersteld",
     "entity.created": "Story Bible-onderdeel toegevoegd",
     "entity.version_added": "Story Bible-onderdeel gewijzigd",
     "entity.restored": "Oude versie hersteld",
@@ -483,6 +752,14 @@ EVENT_LABELS: dict[str, str] = {
     "book.layout_saved": "Opmaak van het boek opgeslagen",
     "book.exported": "Drukklare PDF's geëxporteerd",
     "print_spec.saved": "Drukspecificatie vastgelegd",
+}
+
+
+#: Wat er mis was met een opgeslagen bestand dat is hersteld (logboekregel "file.repaired").
+FILE_PROBLEMS: dict[str, str] = {
+    "corrupt": "de inhoud klopte niet meer",
+    "unreadable": "het bestand was niet te lezen",
+    "missing": "het bestand ontbrak",
 }
 
 

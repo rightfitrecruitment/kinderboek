@@ -1562,11 +1562,13 @@ def test_migration_0003_applies_to_a_database_with_data_without_touching_it(
     monkeypatch.setattr(db_module, "load_migrations", lambda: migrations)
     new = Backend(data_dir)
 
-    assert new.db.schema_version() == 3
+    # Bijgewerkt bij migratie 0004 (statusregels): de nieuwe software brengt het schema in één keer
+    # naar de nieuwste versie. 0004 voegt alleen triggers toe; voor de rijen hieronder verandert niets.
+    assert new.db.schema_version() == len(migrations)
     assert (data_dir / "kinderboek.voor-migratie-0003.db").is_file()  # de kopie van vóór de migratie
     with closing(raw(new)) as conn:
         after = dump(conn)
-        assert [row[1] for row in after.pop("schema_migrations")] == [1, 2, 3]
+        assert [row[1] for row in after.pop("schema_migrations")] == list(range(1, len(migrations) + 1))
         assert len(before.pop("schema_migrations")) == 2
         # Nieuw is alleen de hulptabel van de bewaking: per tabel met geschiedenis één regel.
         assert {row[1]: row[2] for row in after.pop(GUARD_TABLE)} == dict.fromkeys(HISTORY_TABLES, 0)
