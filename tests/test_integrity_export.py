@@ -10,6 +10,10 @@ Bevindingen uit docs/audit-2026-12-18/scenarios-en-bevindingen.md:
 - O12  tegengehouden exportpogingen kwamen niet in het logboek (proef p11b);
 - O15  een technische fout bij het exporteren (bijvoorbeeld een volle schijf).
 
+En uit de onafhankelijke controle van de hele integriteitslaag (19-12-2026, "controle G-1" t/m "G-4"):
+een plaatje dat elders in het project is afgekeurd (hetzelfde bestand), het eigen omslagbeeld in de kern,
+invoer die de database niet kan bewaren, en de export van een gearchiveerd project.
+
 Drie lagen, elk apart getest:
 
 1. de engine (``engine.export_final``): de controle vóór het drukken; elke poging staat in het logboek;
@@ -29,6 +33,7 @@ from pathlib import Path
 
 import pytest
 from engine_helpers import (
+    COVER_150,
     PAGE_150,
     TEST_ACTOR,
     add_scene,
@@ -39,6 +44,7 @@ from engine_helpers import (
     make_book,
     pdf_document,
     picture,
+    set_layout,
 )
 
 from kinderboek import engine
@@ -168,6 +174,109 @@ def test_selected_image_whose_latest_review_is_a_rejection_blocks_the_export(
     assert not {"image_review_needs_changes", "image_review_rejected"} & set(warning_codes(approved))
 
 
+def _blocked_once(backend: Backend, project: Project, attempt_id: int, expected: list[tuple[str, str]]) -> list:
+    """De poging is tegengehouden met precies deze redenen (code, waar), en dat staat als laatste in het logboek."""
+    closed = backend.books.get_export_attempt(attempt_id)
+    assert (closed.status, closed.export_id) == ("blocked", None)
+    assert [(reason["code"], reason["where"]) for reason in closed.reasons] == expected
+    event = backend.projects.events(project.id, limit=1)[0]
+    assert (event.action, event.subject_id) == ("book.export_blocked", attempt_id)
+    assert event.details["count"] == len(expected)
+    return closed.reasons
+
+
+def test_a_chosen_image_with_the_file_of_a_rejected_image_is_not_printed(backend: Backend, project: Project) -> None:
+    """Controle G-1: hetzelfde bestand is hetzelfde plaatje (``images.rejected_file_problem``).
+
+    Het plaatje van scène 2 staat ook als kandidaat bij scène 1 en wordt daar afgekeurd. Het gekozen beeld
+    van scène 2 blijft gekozen (er verandert niets stilletjes), maar het plaatje komt niet in de
+    drukbestanden: niet via de engine en niet via de kern alleen. Alleen een nieuwe, positieve beoordeling
+    van het afgekeurde beeld zelf geeft het vrij; een goedkeuring van het gekozen beeld telt niet.
+    """
+    garden, forest = make_book(backend, project, ["page", "page"])
+    chosen = {image.scene_id: image for image in backend.images.list(project.id, kind="generated", status="selected")}
+    printed = chosen[forest.id]
+    data = backend.images.path(printed).read_bytes()
+    twin = backend.images.import_generated(project.id, data, "tuin-poging.png", scene_id=garden.id)
+    assert (twin.sha256, twin.status) == (printed.sha256, "candidate")
+    backend.reviews.add_review(twin.id, "rejected", notes="Mila heeft drie armen")
+    backend.images.set_status(twin.id, "rejected")
+    assert backend.images.get(printed.id).status == "selected"
+    expected = [("image_rejected_file", f"Scène {forest.position}: {forest.title}")]
+
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert [(finding.code, finding.where) for finding in blocked.value.findings] == expected
+    assert f"afbeelding #{twin.id}" in blocked.value.findings[0].message
+    _blocked_once(backend, project, blocked.value.attempt.id, expected)
+    # De kern alleen, met een leeg verslag van de controle (de engine omzeild), houdt het net zo goed tegen.
+    with pytest.raises(ExportRefused) as refusal:
+        core_export(backend, project.id)
+    assert _blocked_once(backend, project, refusal.value.attempt.id, expected) == refusal.value.reasons
+    assert f"afbeelding #{twin.id}" in refusal.value.reasons[0]["message"]
+    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+
+    backend.reviews.add_review(printed.id, "approved", notes="Het gekozen beeld is mooi")
+    with pytest.raises(ExportRefused) as still:
+        core_export(backend, project.id)
+    _blocked_once(backend, project, still.value.attempt.id, expected)
+
+    backend.reviews.add_review(twin.id, "approved", notes="Bij nader inzien toch goed")
+    export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert export.manifest["scenes"][1]["image_id"] == printed.id
+    assert backend.images.get(twin.id).status == "rejected"  # het afgekeurde beeld zelf blijft afgekeurd
+    assert core_export(backend, project.id).id > export.id
+
+
+def test_a_reference_copy_of_an_image_rejected_later_does_not_return_as_the_cover(
+    backend: Backend, project: Project
+) -> None:
+    """Controle G-1 en G-2: het omslag is een referentiekopie (zelfde bestand) van de illustratie van scène 2.
+
+    Die illustratie wordt daarna vervangen en afgekeurd. Het omslag staat nog in de opmaak, maar het plaatje
+    komt niet op het omslag: de engine en de kern houden de export tegen, en de opmaak met dit omslag
+    opnieuw opslaan kan ook niet. Een nieuwe, positieve beoordeling van het afgekeurde beeld geeft het vrij;
+    een latere beoordeling "aanpassen" houdt het weer tegen.
+    """
+    garden, _ = add_scene(backend, project, "De tuin", size=PAGE_150)
+    # Groot genoeg voor het omslag, zodat de kopie als omslag kan dienen.
+    forest, original = add_scene(backend, project, "Het bos", size=COVER_150, color="#1F3B73")
+    mila = backend.bible.create_entity(project.id, "character", "Mila", {"role": "Hoofdpersoon"})
+    reference = backend.images.add_reference_from(original.id, [mila.id])
+    pages = {garden.id: {"template": "page"}, forest.id: {"template": "page"}}
+    set_layout(backend, project, pages, cover={"image_id": reference.id})
+    confirm_spec(backend)
+    cover = engine.export_final(backend, project.id, actor=TEST_ACTOR).manifest["cover"]
+    assert (cover["image_id"], cover["image_sha256"]) == (reference.id, original.sha256)
+
+    new = picture(PAGE_150, "#8A4B2A")
+    backend.images.import_generated(project.id, new, "bos-nieuw.png", scene_id=forest.id, status="selected")
+    backend.images.set_status(original.id, "rejected")
+    expected = [("image_rejected_file", "Omslag")]
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert [(finding.code, finding.where) for finding in blocked.value.findings] == expected
+    _blocked_once(backend, project, blocked.value.attempt.id, expected)
+    with pytest.raises(ExportRefused) as refusal:
+        core_export(backend, project.id)
+    assert _blocked_once(backend, project, refusal.value.attempt.id, expected) == refusal.value.reasons
+    assert f"afbeelding #{original.id}" in refusal.value.reasons[0]["message"]
+
+    layout = backend.books.get_layout(project.id)
+    with pytest.raises(ValidationError, match="Het gekozen omslagbeeld kan niet worden gebruikt") as unusable:
+        backend.books.save_layout(project.id, {**layout.data, "font_size": 18})
+    assert f"afbeelding #{original.id}" in str(unusable.value)
+    assert backend.books.layout_history(project.id) == [layout]
+
+    backend.reviews.add_review(original.id, "approved", notes="Toch een mooi omslag")
+    assert engine.export_final(backend, project.id, actor=TEST_ACTOR).manifest["cover"]["image_id"] == reference.id
+    assert backend.books.save_layout(project.id, {**layout.data, "font_size": 18}).version_no == 2
+    backend.reviews.add_review(original.id, "needs_changes", notes="Toch nog iets aanpassen")
+    with pytest.raises(ExportRefused) as again:
+        core_export(backend, project.id)
+    _blocked_once(backend, project, again.value.attempt.id, expected)
+
+
 def test_unconfirmed_dimensions_block_the_export_and_the_attempt_is_logged(backend: Backend, project: Project) -> None:
     make_book(backend, project, ["page"], confirm=False)
     with pytest.raises(engine.ExportBlocked) as blocked:
@@ -274,6 +383,25 @@ def test_a_technical_failure_closes_the_attempt_as_failed(
     assert backend.books.get_export_attempt(export.attempt_id).export_id == export.id
 
 
+def test_when_the_database_refuses_the_export_no_pdf_file_is_left_behind(backend: Backend, project: Project) -> None:
+    """Controle G-3: eerst de regel in de database, pas daarna de bestanden (``BookService._store_export``).
+
+    Hier weigert de database elke export (een extra trigger, alleen in deze test). Dan staat er ook geen
+    PDF-bestand op schijf dat bij geen enkele export hoort, en de poging is "mislukt".
+    """
+    make_book(backend, project, ["page"])
+    with closing(raw(backend)) as conn:
+        conn.execute(
+            "CREATE TRIGGER test_refuses_every_export BEFORE INSERT ON book_exports"
+            " BEGIN SELECT RAISE(ABORT, 'test: de database weigert deze export'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="de database weigert deze export"):
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    (attempt,) = backend.books.list_export_attempts(project.id)
+    assert (attempt.status, attempt.reasons[0]["code"]) == ("failed", "technical_error")
+    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+
+
 def test_exporting_twice_gives_two_exports_each_with_its_own_attempt(backend: Backend, project: Project) -> None:
     """Bevinding O10, vastgelegd zoals het nu werkt: een export vervangt nooit een oude; een tweede klik is
     een tweede export. De bestanden zijn gelijk (dezelfde invoer geeft dezelfde bytes) en staan er één keer."""
@@ -297,6 +425,38 @@ def test_completed_project_can_still_be_exported_but_its_layout_is_locked(backen
 
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert backend.books.read_export(export, "interior").startswith(b"%PDF-")
+
+
+def test_an_archived_project_can_still_be_exported_but_only_through_the_whole_gate(
+    backend: Backend, project: Project
+) -> None:
+    """Controle G-4 (audit O11): een bewuste keuze, hier vastgelegd zodat ze niet ongemerkt verandert.
+
+    Ook een gearchiveerd project mag worden geëxporteerd (migratie 0005; ontwerp A21: exports zitten niet
+    op het slot van 0004). De inhoud ligt dan vast, en de export gaat door de hele controle: een afkeuring
+    houdt hem ook hier tegen. Kiest de eigenaar anders, dan verandert ``BookService.begin_export`` (nu
+    ``require_project``, niet ``require_editable``) en deze test.
+    """
+    make_book(backend, project, ["page"])
+    backend.projects.set_archived(project.id, True)
+    layout = backend.books.get_layout(project.id)
+    with pytest.raises(ValidationError, match="Dit project is gearchiveerd"):
+        backend.books.save_layout(project.id, {**layout.data, "font_size": 18})
+
+    export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert backend.books.read_export(export, "cover").startswith(b"%PDF-")
+    assert core_export(backend, project.id).layout_version_id == layout.id
+
+    backend.reviews.add_review(selected_image(backend, project).id, "rejected", notes="Na het archiveren afgekeurd")
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert codes(blocked.value.findings) == ["image_review_rejected"]
+    with pytest.raises(ExportRefused) as refusal:
+        core_export(backend, project.id)
+    assert [reason["code"] for reason in refusal.value.reasons] == ["image_review_rejected"]
+    statuses = [attempt.status for attempt in backend.books.list_export_attempts(project.id)]
+    assert statuses == ["blocked", "blocked", "completed", "completed"]
+    assert backend.projects.get(project.id).is_archived
 
 
 # ----------------------------------------------------------------------------
@@ -422,6 +582,11 @@ FORGERIES: list[tuple[str, str, Callable[[Backend, Project, dict], dict]]] = [
         "pdf_not_as_reported",
         lambda b, p, parts: _manifest(parts, lambda m: m["interior_pdf"].update(bytes=m["interior_pdf"]["bytes"] + 1)),
     ),
+    (  # controle G-2: ook het omslag-PDF wordt vergeleken met wat de verantwoording erover zegt
+        "de verantwoording beschrijft een ander omslagbestand",
+        "pdf_not_as_reported",
+        lambda b, p, parts: _manifest(parts, lambda m: m["cover_pdf"].update(bytes=m["cover_pdf"]["bytes"] + 1)),
+    ),
     (
         "een rug die niet bij het aantal pagina's hoort",
         "cover_width_mismatch",
@@ -479,6 +644,11 @@ FORGERIES: list[tuple[str, str, Callable[[Backend, Project, dict], dict]]] = [
         "image_not_as_chosen",
         lambda b, p, parts: _manifest(parts, lambda m: m["scenes"][0].update(image_sha256="0" * 64)),
     ),
+    (  # controle G-2: de verantwoording noemt het beeld nog, maar het is intussen niet meer gekozen
+        "de gekozen illustratie is intussen niet meer gekozen",
+        "image_missing",
+        lambda b, p, parts: b.images.set_status(selected_image(b, p).id, "candidate") and {},
+    ),
     (
         "een ander omslagbeeld dan het gekozen beeld",
         "cover_not_as_chosen",
@@ -533,6 +703,156 @@ def test_the_core_refuses_an_export_that_does_not_check_out(
         TEST_ACTOR,
         1,
     )
+
+
+def _reject_a_twin(backend: Backend, image) -> None:
+    """Zet precies hetzelfde bestand als kandidaat bij scène 1 en keur die kandidaat af."""
+    scene = backend.scenes.list(image.project_id)[0]
+    data = backend.images.path(image).read_bytes()
+    twin = backend.images.import_generated(image.project_id, data, "kopie.png", scene_id=scene.id)
+    backend.reviews.add_review(twin.id, "rejected", notes="Mila heeft drie armen")
+    backend.images.set_status(twin.id, "rejected")
+
+
+#: (wat er met het eigen omslagbeeld gebeurt, de reden van de kern, de fout die de engine vooraf geeft).
+COVER_PROBLEMS: list[tuple[str, str, str, Callable[[Backend, object], object]]] = [
+    (
+        "afgekeurd bij Beoordelen",
+        "image_review_rejected",
+        "image_review_rejected",
+        lambda b, cover: b.reviews.add_review(cover.id, "rejected", notes="Te donker"),
+    ),
+    (
+        "een ernstige fout staat open",
+        "image_open_issue",
+        "image_open_issue",
+        lambda b, cover: b.reviews.add_issue(cover.id, "character", "high", "Mila heeft geen gezicht"),
+    ),
+    ("hetzelfde bestand is elders afgekeurd", "image_rejected_file", "image_rejected_file", _reject_a_twin),
+    (
+        "het bestand is beschadigd",
+        "image_file_changed",
+        "cover_image_missing",
+        lambda b, cover: b.images.path(cover).write_bytes(picture(COVER_150, "#FF00FF")),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("core_code", "engine_code", "change"),
+    [(core_code, engine_code, change) for _what, core_code, engine_code, change in COVER_PROBLEMS],
+    ids=[what for what, *_rest in COVER_PROBLEMS],
+)
+def test_the_core_checks_a_separate_cover_itself(
+    backend: Backend, project: Project, core_code: str, engine_code: str, change: Callable[[Backend, object], object]
+) -> None:
+    """Controle G-2: het eigen omslagbeeld (geen illustratie van een scène) telt in de kern net zo goed mee.
+
+    De engine ziet het vooraf (``engine.build_plan``); de kern houdt het ook tegen als de engine wordt omzeild.
+    """
+    make_book(backend, project, ["page"])
+    cover = backend.images.get(backend.books.get_layout(project.id).data["cover"]["image_id"])
+    assert cover.scene_id is None
+    parts = gate_parts(backend, project.id)
+    change(backend, cover)
+    found = [(finding.code, finding.where) for finding in engine.build_plan(backend, project.id).errors]
+    assert found == [(engine_code, "Omslag")], found
+
+    attempt = backend.books.begin_export(project.id, actor=TEST_ACTOR)
+    with pytest.raises(ExportRefused) as refusal:
+        backend.books.complete_export(attempt, **parts)
+    assert _blocked_once(backend, project, attempt.id, [(core_code, "Omslag")]) == refusal.value.reasons
+    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+
+
+def _nested(depth: int) -> list:
+    value: list = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+#: Controle G-3: invoer die de database niet kan bewaren of opzoeken. Vroeger gaf dat een technische fout
+#: (bijvoorbeeld "CHECK constraint failed: json_valid(manifest)"), bleef de poging open en stonden de twee
+#: PDF-bestanden al op schijf. Nu: een gewone reden, een tegengehouden poging en geen bestand.
+UNSTORABLE: list[tuple[str, str, Callable[[dict], dict]]] = [
+    (
+        "een getal dat oneindig is",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m.update(x=float("inf"))),
+    ),
+    (
+        "geen getal (NaN) bij een scène",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m["scenes"][0].update(dpi=float("nan"))),
+    ),
+    (
+        "een getal met honderden cijfers als paginamaat",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m["print_spec"].update(page_width_mm=10**400)),
+    ),
+    (
+        "een half teken in de titel",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m.update(title="Mila \ud800")),
+    ),
+    (
+        "een te diep geneste verantwoording",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m.update(x=_nested(100_000))),
+    ),
+    (
+        "een scène zonder 'image_id'",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m["scenes"][0].pop("image_id")),
+    ),
+    (
+        "een omslag zonder 'image_sha256'",
+        "manifest_invalid",
+        lambda parts: _manifest(parts, lambda m: m["cover"].pop("image_sha256")),
+    ),
+    (
+        "een half teken in een bevinding van de controle",
+        "report_invalid",
+        lambda parts: {"check_report": [{"severity": "error", "code": "x", "where": "Boek", "message": "Fout \ud800"}]},
+    ),
+    ("een half teken in de notitie", "note_invalid", lambda parts: {"note": "eerste proef \ud800"}),
+    ("een half teken in de vingerafdruk", "fingerprint_invalid", lambda parts: {"fingerprint": "\udc00"}),
+    ("een opmaakversie die niet kan bestaan", "layout_invalid", lambda parts: {"layout_version_id": 2**70}),
+    ("maten van de drukker die niet kunnen bestaan", "spec_missing", lambda parts: {"print_spec_version_id": 2**70}),
+]
+
+
+@pytest.mark.parametrize(
+    ("code", "change"),
+    [(code, change) for _what, code, change in UNSTORABLE],
+    ids=[what for what, *_rest in UNSTORABLE],
+)
+def test_input_that_cannot_be_stored_is_refused_with_a_reason_and_writes_no_file(
+    backend: Backend, project: Project, code: str, change: Callable[[dict], dict]
+) -> None:
+    make_book(backend, project, ["page"])
+    parts = gate_parts(backend, project.id)
+    attempt = backend.books.begin_export(project.id, actor=TEST_ACTOR)
+    with pytest.raises(ExportRefused) as refusal:
+        backend.books.complete_export(attempt, **{**parts, **change(parts)})
+    reasons = refusal.value.reasons
+    assert [reason["code"] for reason in reasons] == [code]
+    assert _blocked_once(backend, project, attempt.id, [(code, reasons[0]["where"])]) == reasons
+    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+    # Daarna gewoon opnieuw, met goede invoer: dat lukt.
+    assert core_export(backend, project.id).attempt_id != attempt.id
+
+
+def test_an_attempt_number_the_database_cannot_hold_is_not_found(backend: Backend, project: Project) -> None:
+    """Controle G-3: zo'n nummer gaf een technische fout ("Python int too large to convert to SQLite INTEGER")."""
+    make_book(backend, project, ["page"])
+    for number in (2**63, 2**70, -(2**63) - 1, 0, -1):
+        with pytest.raises(NotFoundError, match=f"Exportpoging {number} bestaat niet"):
+            backend.books.complete_export(number, **gate_parts(backend, project.id))
+        with pytest.raises(NotFoundError, match=f"Exportpoging {number} bestaat niet"):
+            backend.books.get_export_attempt(number)
+    assert backend.books.list_export_attempts(project.id) == [] and pdf_files(backend) == []
 
 
 def test_an_attempt_is_closed_once_and_only_its_own_project_counts(backend: Backend, project: Project) -> None:

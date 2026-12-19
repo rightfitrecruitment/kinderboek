@@ -49,6 +49,7 @@ from ._shared import (
     require_editable,
     require_project,
     require_row,
+    storable_json,
     to_json,
 )
 from .db import Database, utc_now
@@ -328,7 +329,10 @@ class BookService:
         - het verslag van de controle bevat geen blokkerende fout en dezelfde waarschuwingen als de
           verantwoording;
         - beide bestanden zijn PDF-bestanden die de kern zelf kan nalezen, met het aantal pagina's en
-          de paginamaten die de drukker vraagt én die de verantwoording noemt.
+          de paginamaten die de drukker vraagt én die de verantwoording noemt;
+        - wat wordt vastgelegd, kan de database ook echt bewaren: geen getal dat oneindig of geen getal
+          is, geen half teken, geen nummer dat de database niet kan opzoeken (controle G-3). Pas als de
+          export in de database staat, komen de PDF-bestanden op schijf.
 
         Klopt er iets niet, dan wordt de poging afgesloten als "tegengehouden", met alle redenen
         (logboek: "book.export_blocked"), en volgt ``ExportRefused``. Is de poging al afgesloten, dan
@@ -340,19 +344,36 @@ class BookService:
         attempt_id = _attempt_id(attempt)
         # Eerst nameten (dat kan even duren), buiten de transactie en zonder iets op te slaan.
         measured: dict[str, PdfMeasurement | None] = {}
-        unreadable: list[dict] = []
+        early: list[dict] = []  # wat al vóór de transactie niet klopt
         for part, data in (("interior", interior_pdf), ("cover", cover_pdf)):
             label = EXPORT_PARTS[part]
             try:
                 measured[part] = measure_pdf(data)
             except ValidationError as exc:
                 measured[part] = None
-                unreadable.append(_reason("pdf_unreadable", f"PDF {label.lower()}", f"{label}: {exc}"))
+                early.append(_reason("pdf_unreadable", f"PDF {label.lower()}", f"{label}: {exc}"))
+        # De notitie en de vingerafdruk gaan zo de database in; een half teken kan daar niet in (controle G-3).
+        for code, text, message in (
+            (
+                "note_invalid",
+                note,
+                "De notitie bij de export bevat een teken dat niet kan worden opgeslagen. Pas de notitie aan en "
+                "probeer het opnieuw.",
+            ),
+            (
+                "fingerprint_invalid",
+                fingerprint,
+                "De vingerafdruk van de export bevat een teken dat niet kan worden opgeslagen. Probeer de export "
+                "opnieuw.",
+            ),
+        ):
+            if not storable_json(clean_text(text)):
+                early.append(_reason(code, "Export", message))
 
         refused: ExportRefused | None = None
         with self._db.write() as conn:
             current = _open_attempt(conn, attempt_id)
-            problems = unreadable + _gate_problems(
+            problems = early + _gate_problems(
                 conn,
                 self._files,
                 current,
@@ -511,16 +532,19 @@ class BookService:
         fingerprint: str,
         note: str,
     ) -> BookExport:
-        """Bewaar de bestanden en leg de export vast (binnen de transactie van ``complete_export``).
+        """Leg de export vast en bewaar de bestanden (binnen de transactie van ``complete_export``).
 
         De database sluit de poging zelf af zodra de export erbij komt (migratie 0005,
         book_exports_needs_attempt). Was een bestand met dezelfde inhoud beschadigd of weg terwijl
         een eerdere export het gebruikt, dan is het nu hersteld en staat dat in het logboek.
+
+        Eerst de regel in de database, pas daarna de bestanden: weigert de database de export, dan
+        komt er ook geen PDF-bestand op schijf dat bij geen enkele export hoort (controle G-3). Lukt
+        het opslaan van een bestand niet, dan draait de transactie de regel terug.
         """
-        stored: dict[str, StoredPdf] = {}
-        for part, data in (("interior", interior_pdf), ("cover", cover_pdf)):
-            stored[part] = self._files.store_pdf(data)
-        users = {item.sha256: _pdf_users(conn, item.sha256) for item in stored.values()}
+        parts = {"interior": interior_pdf, "cover": cover_pdf}
+        hashes = {part: hashlib.sha256(data).hexdigest() for part, data in parts.items()}
+        users = {sha256: _pdf_users(conn, sha256) for sha256 in hashes.values()}
         cursor = conn.execute(
             "INSERT INTO book_exports (project_id, layout_version_id, print_spec_version_id, page_count,"
             " interior_sha256, interior_bytes, cover_sha256, cover_bytes, fingerprint, manifest, note,"
@@ -530,10 +554,10 @@ class BookService:
                 layout_version_id,
                 print_spec_version_id,
                 manifest["page_count"],
-                stored["interior"].sha256,
-                stored["interior"].byte_size,
-                stored["cover"].sha256,
-                stored["cover"].byte_size,
+                hashes["interior"],
+                len(interior_pdf),
+                hashes["cover"],
+                len(cover_pdf),
                 clean_text(fingerprint),
                 to_json(manifest),
                 clean_text(note),
@@ -544,6 +568,7 @@ class BookService:
             ),
         )
         export_id = int(cursor.lastrowid)
+        stored: dict[str, StoredPdf] = {part: self._files.store_pdf(data) for part, data in parts.items()}
         repaired: set[str] = set()
         for item in stored.values():
             if item.sha256 in repaired:  # binnenwerk en omslag met precies dezelfde inhoud
@@ -785,10 +810,13 @@ def _manifest_problem(manifest: Any, project_id: int) -> str:
     """Wat er mis is met de vorm van de verantwoording (de eerste fout), of "" als de vorm klopt."""
     if not isinstance(manifest, dict):
         return "het is geen verzameling gegevens"
-    try:
-        to_json(manifest)
-    except (TypeError, ValueError):
-        return "de gegevens kunnen niet worden bewaard"
+    if not storable_json(manifest):
+        # Bijvoorbeeld een getal dat oneindig of "geen getal" (NaN) is, of een half teken: de database
+        # zou de export dan pas bij het vastleggen weigeren, met een technische fout (controle G-3).
+        return (
+            "er staat iets in dat niet kan worden bewaard (bijvoorbeeld een getal dat oneindig of geen getal "
+            "is, of een teken dat niet kan worden opgeslagen)"
+        )
     for key in ("engine_version", "project_id", "page_count"):
         if not _is_int(manifest.get(key)) or manifest[key] < 1:
             return f"'{key}' ontbreekt of is geen positief geheel getal"
@@ -822,15 +850,15 @@ def _manifest_problem(manifest: Any, project_id: int) -> str:
             not isinstance(entry, dict)
             or not _is_int(entry.get("scene_id"))
             or not _is_int(entry.get("scene_version_no"))
-            or not (entry.get("image_id") is None or _is_int(entry.get("image_id")))
-            or not (entry.get("image_sha256") is None or isinstance(entry.get("image_sha256"), str))
+            or not _given_id(entry, "image_id")
+            or not _given_text(entry, "image_sha256")
         ):
             return "een scène in 'scenes' is onvolledig"
     cover = manifest.get("cover")
     if (
         not isinstance(cover, dict)
-        or not (cover.get("image_id") is None or _is_int(cover.get("image_id")))
-        or not (cover.get("image_sha256") is None or isinstance(cover.get("image_sha256"), str))
+        or not _given_id(cover, "image_id")
+        or not _given_text(cover, "image_sha256")
         or not all(_is_number(cover.get(key)) for key in ("width_mm", "height_mm", "spine_mm"))
     ):
         return "'cover' is onvolledig"
@@ -869,7 +897,10 @@ def _report_items(check_report: Any) -> tuple[list[dict], str]:
             or not item["code"]
         ):
             return [], "een bevinding is onvolledig"
-        items.append({name: item[name] for name in ("severity", "code", "where", "message")})
+        found = {name: item[name] for name in ("severity", "code", "where", "message")}
+        if not storable_json(found):  # een half teken: de redenen van de poging moeten bewaard kunnen worden
+            return [], "een bevinding bevat een teken dat niet kan worden opgeslagen"
+        items.append(found)
     return items, ""
 
 
@@ -884,7 +915,11 @@ def _spec_problems(conn: sqlite3.Connection, version_id: Any) -> tuple[list[dict
                 "Er zijn nog geen bevestigde maten van de drukker. Bevestig ze bij Drukspecificatie, met de bron.",
             )
         ], None
-    row = conn.execute("SELECT * FROM print_spec_versions WHERE id = ?", (version_id,)).fetchone()
+    row = (
+        conn.execute("SELECT * FROM print_spec_versions WHERE id = ?", (version_id,)).fetchone()
+        if _is_row_id(version_id)
+        else None
+    )
     if row is None:
         return [_reason("spec_missing", where, f"De maten van de drukker (versie-id {version_id}) bestaan niet.")], None
     spec = print_spec_version_from_row(row)
@@ -972,7 +1007,7 @@ def _layout_problems(conn: sqlite3.Connection, project_id: int, version_id: Any)
         ], data
     row = (
         conn.execute("SELECT project_id FROM book_layout_versions WHERE id = ?", (version_id,)).fetchone()
-        if _is_int(version_id)
+        if _is_row_id(version_id)
         else None
     )
     if row is None or row["project_id"] != project_id:
@@ -1228,11 +1263,12 @@ def _attempt_id(attempt: Any) -> int:
 
 
 def _get_attempt(conn: sqlite3.Connection, attempt_id: int) -> ExportAttempt:
-    row = require_row(
-        conn.execute("SELECT * FROM export_attempts WHERE id = ?", (attempt_id,)).fetchone(),
-        f"Exportpoging {attempt_id}",
+    row = (
+        conn.execute("SELECT * FROM export_attempts WHERE id = ?", (attempt_id,)).fetchone()
+        if _is_row_id(attempt_id)
+        else None
     )
-    return export_attempt_from_row(row)
+    return export_attempt_from_row(require_row(row, f"Exportpoging {attempt_id}"))
 
 
 def _open_attempt(conn: sqlite3.Connection, attempt_id: int) -> ExportAttempt:
@@ -1347,8 +1383,37 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+#: De gehele getallen die SQLite kan bewaren (64 bits, met teken). Een id daarbuiten kan niet bestaan; de
+#: database kan er niet eens naar zoeken (een OverflowError in plaats van "bestaat niet", controle G-3).
+_SQLITE_INTEGERS = range(-(2**63), 2**63)
+
+
+def _is_row_id(value: Any) -> bool:
+    """Kan de database naar dit id zoeken (een geheel getal dat SQLite kan bewaren)?"""
+    return _is_int(value) and value in _SQLITE_INTEGERS
+
+
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """Een eindig getal (geen ``True``/``False``, geen NaN, niet oneindig, niet te groot voor een kommagetal)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # een geheel getal met honderden cijfers
+        return False
+
+
+def _given_id(data: dict, key: str) -> bool:
+    """Staat ``key`` in ``data``, met ``None`` (= niet van toepassing) of een geheel getal?
+
+    Een sleutel die helemaal ontbreekt, telt niet als ``None``: dan is de verantwoording onvolledig.
+    """
+    return key in data and (data[key] is None or _is_int(data[key]))
+
+
+def _given_text(data: dict, key: str) -> bool:
+    """Zoals ``_given_id``, voor een tekst (bijvoorbeeld een hash)."""
+    return key in data and (data[key] is None or isinstance(data[key], str))
 
 
 def _has_visible_text(text: Any) -> bool:

@@ -137,6 +137,34 @@ def test_rejected_image_cannot_be_chosen_for_the_cover(backend: Backend, project
     assert backend.books.save_layout(project.id, {"cover": {"image_id": image.id}}).data["cover"]["image_id"] == image.id
 
 
+def test_cover_follows_rejected_file_rule(backend: Backend, project: Project) -> None:
+    """Hetzelfde bestand is hetzelfde plaatje (``images.rejected_file_problem``), ook op het omslag (controle G-2).
+
+    Een kopie van een beeld dat later is afgekeurd (een tweede import zonder scène, of een referentie)
+    wordt geen omslag, en een opmaak met zo'n omslag wordt niet opnieuw opgeslagen. Een nieuwe, positieve
+    beoordeling van het afgekeurde beeld zelf geeft het bestand weer vrij.
+    """
+    scene = backend.scenes.create(project.id, "De tuin")
+    data = png_bytes("blue")
+    original = backend.images.import_generated(project.id, data, "tuin.png", scene_id=scene.id)
+    twin = backend.images.import_generated(project.id, data, "omslag.png")  # zelfde bestand, zonder scène
+    mila = backend.bible.create_entity(project.id, "character", "Mila", {"role": "Hoofdpersoon"})
+    reference = backend.images.add_reference_from(original.id, [mila.id])
+    layout = backend.books.save_layout(project.id, {"cover": {"image_id": twin.id}})
+
+    backend.reviews.add_review(original.id, "rejected", notes="Mila heeft drie armen.")
+    backend.images.set_status(original.id, "rejected")
+    for cover in (twin, reference):
+        with pytest.raises(ValidationError, match="Het gekozen omslagbeeld kan niet worden gebruikt") as refusal:
+            backend.books.save_layout(project.id, {"cover": {"image_id": cover.id}, "font_size": 18})
+        assert f"afgekeurd (afbeelding #{original.id})" in str(refusal.value)
+    assert backend.books.layout_history(project.id) == [layout]
+
+    backend.reviews.add_review(original.id, "approved", notes="Bij nader inzien toch goed.")
+    saved = backend.books.save_layout(project.id, {"cover": {"image_id": reference.id}, "font_size": 18})
+    assert (saved.version_no, saved.data["cover"]["image_id"]) == (2, reference.id)
+
+
 def test_layout_of_unknown_project(backend: Backend) -> None:
     with pytest.raises(NotFoundError):
         backend.books.get_layout(12345)

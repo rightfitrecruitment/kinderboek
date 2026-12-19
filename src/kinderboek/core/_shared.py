@@ -22,6 +22,22 @@ def to_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def storable_json(value: Any) -> bool:
+    """Kan ``value`` met ``to_json`` precies zo in de database worden bewaard?
+
+    Nee bij iets wat JSON niet kent (bijvoorbeeld een verzameling of bytes), bij oneindig of "geen
+    getal" (NaN: Python schrijft dat wel op, maar het is geen geldige JSON en de database weigert het),
+    bij een half teken (een losse surrogaat: die kan niet als UTF-8 worden opgeslagen) en bij een
+    document dat te diep genest is. Zo kan een service zulke invoer weigeren met een eigen melding,
+    in plaats van een technische fout van de database achteraf.
+    """
+    try:
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):  # een UnicodeEncodeError is ook een ValueError
+        return False
+    return True
+
+
 def from_json(text: str | None) -> Any:
     return json.loads(text) if text else {}
 
