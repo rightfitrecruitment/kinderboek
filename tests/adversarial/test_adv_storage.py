@@ -721,6 +721,15 @@ def test_failed_preview_write_falls_back_to_the_original_without_leftovers(
 # ----------------------------------------------------------------------------
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): een dubbel die een beschadigd bestand herstelt, is bewust geen fout"
+        " meer; het bestaande beeld komt terug en het herstel staat in het logboek (core/images.py,"
+        " _import_image). Het herstel zelf: test_truncated_file_is_repaired_and_the_existing_image_comes_back"
+    ),
+)
 def test_truncated_file_is_repaired_by_importing_the_same_bytes_again(backend: Backend, project: Project) -> None:
     data = png_bytes("red", (50, 40))
     image = backend.images.import_reference(project.id, data)
@@ -736,10 +745,30 @@ def test_truncated_file_is_repaired_by_importing_the_same_bytes_again(backend: B
     assert image_rows(backend) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: een beschadigd bestand van dezelfde grootte wordt bij opnieuw opslaan niet hersteld (alleen de grootte wordt vergeleken)",
-)
+# Ronde 1 (514ce39) maakte dit bewust anders: is herstellen het enige wat een dubbele import doet, dan is
+# dat geen fout. Het bestaande beeld komt terug en het herstel staat in het logboek. Een dubbel zonder iets
+# te herstellen blijft een fout. Zelfde beweringen over het bestand als hierboven.
+def test_truncated_file_is_repaired_and_the_existing_image_comes_back(backend: Backend, project: Project) -> None:
+    data = png_bytes("red", (50, 40))
+    image = backend.images.import_reference(project.id, data)
+    backend.images.path(image).write_bytes(data[: len(data) // 2])
+    assert [problem for _, problem in backend.images.file_problems()] == ["corrupt"]
+
+    assert backend.images.import_reference(project.id, data) == image
+
+    assert backend.images.path(image).read_bytes() == data
+    assert backend.check_integrity() == []
+    assert image_rows(backend) == 1
+    [repair] = [event for event in backend.projects.events(project.id) if event.action == "file.repaired"]
+    assert (repair.subject_id, repair.details["problem"]) == (image.id, "corrupt")
+    # Nu valt er niets meer te herstellen: nogmaals aanbieden is weer gewoon een dubbel.
+    with pytest.raises(ValidationError, match=f"#{image.id}"):
+        backend.images.import_reference(project.id, data)
+    assert image_rows(backend) == 1
+
+
+# Was xfail ("alleen de grootte wordt vergeleken"). Opgelost in 514ce39 (de hash wordt nagerekend):
+# markering weggehaald.
 def test_damaged_file_of_the_same_size_is_repaired_by_storing_the_same_bytes_again(
     backend: Backend, project: Project
 ) -> None:
@@ -1383,10 +1412,8 @@ def test_backup_during_an_open_write_transaction_is_consistent(backend: Backend,
     assert files_under(backend.data_dir / "backups") == [backup_path.name]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: twee back-ups binnen dezelfde seconde: de tweede faalt met 'Back-upbestand bestaat al'",
-)
+# Was xfail ("de tweede faalt met 'Back-upbestand bestaat al'"). Opgelost in 3794989 (nieuwe back-up-
+# opzet): markering weggehaald.
 def test_two_backups_within_the_same_second_both_succeed(
     backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1481,9 +1508,16 @@ def test_timestamps_written_by_the_services_use_that_same_format(backend: Backen
     backend.images.import_generated(project.id, png_bytes(), scene_id=scene.id)
     pattern = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
     with backend.db.read() as conn:
-        stamps = [row[0] for row in conn.execute("SELECT occurred_at FROM events ORDER BY id")]
-        stamps += [row[0] for row in conn.execute("SELECT created_at FROM images")]
-        stamps += [row[0] for row in conn.execute("SELECT applied_at FROM schema_migrations")]
+        event_stamps = [row[0] for row in conn.execute("SELECT occurred_at FROM events ORDER BY id")]
+        image_stamps = [row[0] for row in conn.execute("SELECT created_at FROM images")]
+        migration_stamps = [row[0] for row in conn.execute("SELECT applied_at FROM schema_migrations")]
+    stamps = event_stamps + image_stamps + migration_stamps
     assert len(stamps) >= 5 and all(pattern.fullmatch(stamp) for stamp in stamps)
-    event_stamps = stamps[:-2]
+    assert event_stamps and image_stamps and migration_stamps  # elke bron telt echt mee
+    # Aangepast in de stresstestanalyse van ronde 2: eerst stond hier stamps[:-2], alsof er precies twee
+    # migraties zijn (nu zijn het er meer, en er komen er bij). De stempels van het logboek worden nu apart
+    # gelezen; de eis aan het formaat en aan de volgorde is dezelfde gebleven.
     assert event_stamps == sorted(event_stamps)
+    # De oude test vergeleek zo ook (in dezelfde milliseconde) het tijdstip van het beeld met dat van de
+    # laatste logregel. Robuust gezegd: het beeld is gemaakt tussen de eerste en de laatste logregel.
+    assert event_stamps[0] <= image_stamps[0] <= event_stamps[-1]

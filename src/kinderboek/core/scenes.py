@@ -14,6 +14,7 @@ import sqlite3
 from collections.abc import Iterable
 
 from ._shared import (
+    archive_choice,
     clean_name,
     clean_text,
     next_version_no,
@@ -199,6 +200,7 @@ class SceneService:
 
     def set_archived(self, scene_id: int, archived: bool, *, actor: str = "") -> Scene:
         """Archiveer een scène (hij verdwijnt uit het boek) of haal hem terug (achteraan)."""
+        archived = archive_choice(archived)
         with self._db.write() as conn:
             scene = get_scene(conn, scene_id)
             require_editable(conn, scene.project_id)

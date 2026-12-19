@@ -26,6 +26,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1020,6 +1021,15 @@ def test_snapshot_of_an_empty_project_and_summaries_against_a_full_one(backend: 
     assert sum(line.startswith("Fout verwijderd of gearchiveerd") for line in emptied) == 4
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): leeftijd '6.5' is geen geldige invoer meer (geen tekst, alleen hele"
+        " getallen). Dezelfde bewering met een geldige leeftijd:"
+        " test_same_state_gives_the_same_hash_whoever_asks_and_however_it_was_written_with_a_valid_age"
+    ),
+)
 def test_same_state_gives_the_same_hash_whoever_asks_and_however_it_was_written(
     backend: Backend, world: SimpleNamespace, data_dir: Path
 ) -> None:
@@ -1063,10 +1073,63 @@ def test_same_state_gives_the_same_hash_whoever_asks_and_however_it_was_written(
     assert backend.snapshots.get(first.id) == first
 
 
+# Ronde 1 (514ce39): een getalveld neemt alleen hele getallen aan en geen tekst ("6.5" is dus twee keer
+# ongeldig). Een kommagetal kan daardoor nergens meer in de Story Bible staan: dat deel van de "lastige
+# inhoud" vervalt. De rest van de bewering blijft staan, en "hoe het geschreven is" geldt nu ook voor het
+# getal: Decimal("6"), 6.0 en 6 zijn dezelfde toestand.
+def test_same_state_gives_the_same_hash_whoever_asks_and_however_it_was_written_with_a_valid_age(
+    backend: Backend, world: SimpleNamespace, data_dir: Path
+) -> None:
+    # Lastige inhoud: regeleinden, aanhalingstekens, emoji, niet-Latijns schrift en een NUL-teken.
+    tricky = 'Mila zegt: "Hé, ster!" ✨\n\tТам, 那里 \u2028 a\x00b \\n'
+    backend.scenes.update(world.s3, "Opa komt", tricky, "", [world.opa])
+    backend.bible.save_singleton(
+        world.project, "personalization", {"child_first_name": "Mila", "child_age": Decimal("6")}
+    )
+    backend.reviews.add_review(world.g4, "approved", notes=tricky, reviewer="Zoë")
+    backend.images.set_entities(world.r1, [world.opa, world.mila])
+
+    first = backend.snapshots.create(world.project, "v1")
+    document = backend.snapshots.content(first.id)
+    assert document["scenes"][2]["story_text"] == tricky
+    child_age = document["bible"]["personalization"]["data"]["child_age"]
+    assert (child_age, type(child_age)) == (6, int)
+    assert first.content_hash == doc_hash(document)  # de hash bewijst de inhoud, ook na teruglezen
+    assert document == backend.snapshots.export_current(world.project)
+    assert not backend.snapshots.changed_since_latest(world.project)
+
+    # Dezelfde toestand nog eens opschrijven in een andere volgorde of spelling is geen wijziging.
+    backend.bible.save_singleton(world.project, "personalization", {"child_age": 6.0, "child_first_name": " Mila "})
+    backend.images.set_entities(world.r1, [world.mila, world.opa, world.mila])
+    backend.scenes.update(
+        world.s1, "Wakker worden", "Mila opent haar ogen en gaapt.", "Ochtendlicht", [world.room, world.mila]
+    )
+    backend.images.update_provenance(
+        world.g1,
+        scene_id=world.s1,
+        prompt_version_id=world.pa_v1,
+        generator=" handmatig ",
+        generation_settings={"seed": 7},
+    )
+    backend.scenes.reorder(world.project, [world.s1, world.s2, world.s3])
+    assert not backend.snapshots.changed_since_latest(world.project)
+
+    # Een vers Backend-object op dezelfde datamap ziet exact hetzelfde document en dezelfde hash.
+    reopened = Backend(data_dir)
+    assert reopened.snapshots.export_current(world.project) == document
+    assert not reopened.snapshots.changed_since_latest(world.project)
+    second = reopened.snapshots.create(world.project, "v2 - zelfde inhoud")
+    assert (second.version_no, second.content_hash) == (2, first.content_hash)
+    assert backend.snapshots.list(world.project) == [second, first]
+    assert backend.snapshots.get(first.id) == first
+
+
 CHANGES: dict[str, Callable[[Backend, SimpleNamespace], object]] = {
     "project-title": lambda b, w: b.projects.update(w.project, title="Mila en de maan"),
     "project-description": lambda b, w: b.projects.update(w.project, description="Nieuwe omschrijving"),
     "project-status": lambda b, w: b.projects.update(w.project, status="in_review"),
+    # Ronde 1 (514ce39): vanuit 'concept' mag alleen 'in productie' (zie STATUS_ROUTE_REFUSED hieronder).
+    "project-status-start": lambda b, w: b.projects.update(w.project, status="in_production"),
     "singleton-edit": lambda b, w: b.bible.save_singleton(w.project, "style", {"medium": "gouache"}),
     "entity-create": lambda b, w: b.bible.create_entity(w.project, "object", "Knuffelkonijn"),
     "entity-edit": lambda b, w: b.bible.update_entity(w.opa, "Opa Jan", {"hair": "grijs"}),
@@ -1134,7 +1197,26 @@ UNREPORTED_CHANGES = {
 UNREPORTED_WHEN_REVERSED = UNREPORTED_CHANGES | {"review-add", "prompt-add-version"}
 
 
-@pytest.mark.parametrize("change", sorted(CHANGES))
+#: Ronde 1 (514ce39) legde de projectstatussen vast (taxonomy.PROJECT_STATUS_TRANSITIONS): vanuit 'concept'
+#: kan alleen 'in productie'. "project-status" (concept -> in beoordeling) wordt daarom geweigerd; dezelfde
+#: bewering met de overgang die wel mag, staat onder "project-status-start".
+STATUS_ROUTE_REFUSED = pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): concept -> in beoordeling is geen toegestane overgang meer"
+        " (taxonomy.PROJECT_STATUS_TRANSITIONS). Dezelfde bewering met concept -> in productie: project-status-start"
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(change, marks=STATUS_ROUTE_REFUSED) if change == "project-status" else change
+        for change in sorted(CHANGES)
+    ],
+)
 def test_every_real_change_flips_changed_since_latest_and_leaves_the_snapshot_alone(
     backend: Backend, world: SimpleNamespace, change: str
 ) -> None:

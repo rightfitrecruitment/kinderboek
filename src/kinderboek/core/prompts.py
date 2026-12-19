@@ -23,6 +23,7 @@ from __future__ import annotations
 import sqlite3
 
 from ._shared import (
+    archive_choice,
     clean_name,
     clean_settings,
     clean_text,
@@ -234,6 +235,7 @@ class PromptService:
             return get_prompt(conn, prompt_id)
 
     def set_archived(self, prompt_id: int, archived: bool, *, actor: str = "") -> Prompt:
+        archived = archive_choice(archived)
         with self._db.write() as conn:
             prompt = get_prompt(conn, prompt_id)
             require_editable(conn, prompt.project_id)

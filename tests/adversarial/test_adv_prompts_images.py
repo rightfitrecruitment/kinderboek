@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 from helpers import jpeg_bytes, png_bytes
 
-from kinderboek.core import Backend, KinderboekError, NotFoundError, Project, ValidationError
+from kinderboek.core import Backend, KinderboekError, NotFoundError, Project, Prompt, ValidationError
 
 PROMPT_STATUSES = ("experimental", "approved", "superseded", "rejected")
 IMAGE_STATUSES = ("candidate", "selected", "rejected")
@@ -163,6 +163,16 @@ def foreign(backend: Backend) -> dict[str, int]:
 # ============================================================================
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): de wandeling neemt aan dat elke statusovergang mag; de overgangen"
+        " liggen nu vast (taxonomy.PROMPT_STATUS_TRANSITIONS: 'vervangen' en 'afgekeurd' zijn eindstatussen,"
+        " 'vervangen' kies je niet zelf). Dezelfde invarianten met de vaste overgangen:"
+        " test_at_most_one_approved_version_after_any_sequence_of_allowed_and_refused_status_changes"
+    ),
+)
 def test_at_most_one_approved_version_after_any_sequence_of_status_changes(backend: Backend, project: Project) -> None:
     """Een lange, vaste reeks willekeurige statuswijzigingen (ook op gearchiveerde prompts).
 
@@ -224,6 +234,160 @@ def test_at_most_one_approved_version_after_any_sequence_of_status_changes(backe
         assert statuses(prompt.id) == expected
 
 
+def prompt_statuses(backend: Backend, prompt_id: int) -> dict[int, str]:
+    return {version.id: version.status for version in backend.prompts.versions(prompt_id)}
+
+
+def status_step(
+    backend: Backend,
+    project_id: int,
+    prompt: Prompt,
+    other: Prompt,
+    version_id: int,
+    new_status: str,
+    taken: dict[str, int],
+) -> None:
+    """Eén statuswijziging uit de wandelingen hieronder, met alle eisen die daarbij horen.
+
+    Mag de overgang volgens de vaste overgangen niet, dan komt er een nette ``ValidationError`` zonder
+    enig spoor. Anders: hooguit één goedgekeurde versie, een kloppende ``approved_version_no``, precies
+    één logregel per echte wijziging en geen enkel effect op de andere prompt. ``taken`` telt welke
+    soort stap het was.
+    """
+    before = backend.prompts.get_version(version_id)
+    statuses_before = prompt_statuses(backend, prompt.id)
+    other_before = prompt_statuses(backend, other.id)
+    approved_before = backend.prompts.get(prompt.id).approved_version_no
+    marker = last_event_id(backend)
+
+    if before.status != new_status and new_status not in backend.prompts.allowed_statuses(version_id):
+        with pytest.raises(ValidationError):
+            backend.prompts.set_status(version_id, new_status, actor="Anna")
+        assert events_since(backend, project_id, marker) == []
+        assert (prompt_statuses(backend, prompt.id), prompt_statuses(backend, other.id)) == (
+            statuses_before,
+            other_before,
+        )
+        assert backend.prompts.get(prompt.id).approved_version_no == approved_before
+        assert broken_rules(backend) == []
+        taken["geweigerd"] += 1
+        return
+
+    result = backend.prompts.set_status(version_id, new_status, actor="Anna")
+
+    assert result.status == new_status
+    versions = backend.prompts.versions(prompt.id)
+    approved = [version for version in versions if version.status == "approved"]
+    assert len(approved) <= 1
+    assert backend.prompts.get(prompt.id).approved_version_no == (approved[0].version_no if approved else None)
+    assert prompt_statuses(backend, other.id) == other_before
+    assert broken_rules(backend) == []
+
+    new_events = events_since(backend, project_id, marker)
+    if before.status == new_status:
+        assert new_events == [], "een lege statuswijziging hoort geen logregel te geven"
+        assert prompt_statuses(backend, prompt.id) == statuses_before
+        taken["leeg"] += 1
+        return
+    assert [event.action for event in new_events] == ["prompt_version.status_changed"]
+    details = new_events[0].details
+    assert (new_events[0].subject_id, new_events[0].actor) == (version_id, "Anna")
+    assert (details["old"], details["new"], details["version_no"]) == (before.status, new_status, before.version_no)
+    taken["gewijzigd"] += 1
+
+    # Alleen deze versie verandert, plus (bij goedkeuren) de vorige productieversie.
+    expected = dict(statuses_before)
+    expected[version_id] = new_status
+    if new_status == "approved" and approved_before is not None:
+        replaced = next(version for version in versions if version.version_no == approved_before)
+        expected[replaced.id] = "superseded"
+        assert details["superseded_version_no"] == approved_before
+        taken["vervangen"] += 1
+    else:
+        assert "superseded_version_no" not in details
+    assert prompt_statuses(backend, prompt.id) == expected
+
+
+# Ronde 1 (514ce39) legde de statusovergangen vast (taxonomy.PROMPT_STATUS_TRANSITIONS). De wandeling
+# hierboven neemt aan dat elke overgang mag en is daarom geparkeerd. Deze wandeling zet precies dezelfde
+# stappen met dezelfde invarianten, en eist bovendien dat een geweigerde overgang een nette
+# ValidationError geeft zonder enig spoor. Let op: met de vaste eindstatussen zijn de acht versies hier
+# snel "op". Gemeten: van de 160 stappen worden er 115 geweigerd en zijn er 37 leeg; maar 8 veranderen
+# echt iets, en maar 2 keer wordt een goedgekeurde versie vervangen. Dat wisselen toetst daarom vooral
+# de wandeling hierna, waarin onderweg nieuwe versies ontstaan.
+def test_at_most_one_approved_version_after_any_sequence_of_allowed_and_refused_status_changes(
+    backend: Backend, project: Project
+) -> None:
+    """Dezelfde vaste reeks als hierboven; wat volgens de vaste overgangen niet mag, wordt netjes geweigerd."""
+    rng = random.Random(20261214)
+    prompts = [backend.prompts.create(project.id, f"Prompt {number}", "basis") for number in (1, 2)]
+    version_ids: dict[int, list[int]] = {}
+    for prompt in prompts:
+        version_ids[prompt.id] = [backend.prompts.versions(prompt.id)[0].id]
+        version_ids[prompt.id] += [backend.prompts.add_version(prompt.id, f"variant {n}").id for n in range(3)]
+
+    taken = {"geweigerd": 0, "leeg": 0, "gewijzigd": 0, "vervangen": 0}
+    for _ in range(160):
+        prompt, other = rng.sample(prompts, 2)
+        if rng.random() < 0.15:  # af en toe (de)archiveren: dat mag de statussen niet raken
+            backend.prompts.set_archived(prompt.id, rng.random() < 0.5)
+        version_id = rng.choice(version_ids[prompt.id])
+        new_status = rng.choice(PROMPT_STATUSES)
+        status_step(backend, project.id, prompt, other, version_id, new_status, taken)
+
+    assert all(taken.values()), taken  # elke soort stap is in deze reeks echt voorgekomen
+
+
+#: Ondergrenzen voor de wandeling hieronder. Gemeten met deze vaste reeks: 50 echte wijzigingen, waarvan
+#: 23 keer een goedgekeurde versie werd vervangen (en 93 nieuwe versies, 109 geweigerde en 48 lege stappen).
+MIN_REAL_CHANGES = 40
+MIN_SWAPS = 15
+
+
+# Dezelfde eisen per stap als hierboven, maar er ontstaan onderweg nieuwe versies (een nieuw experiment
+# mag altijd). Zo blijven er echte wijzigingen komen en wisselt de goedgekeurde versie vaak van rol.
+def test_at_most_one_approved_version_while_new_versions_keep_arriving(backend: Backend, project: Project) -> None:
+    """Een lange, vaste reeks statuswijzigingen tussen steeds nieuwe versies door, ook op gearchiveerde prompts."""
+    rng = random.Random(20261219)
+    prompts = [backend.prompts.create(project.id, f"Prompt {number}", "basis") for number in (1, 2)]
+    version_ids = {prompt.id: [backend.prompts.versions(prompt.id)[0].id] for prompt in prompts}
+
+    taken = {"nieuwe versie": 0, "geweigerd": 0, "leeg": 0, "gewijzigd": 0, "vervangen": 0}
+    for step in range(300):
+        prompt, other = rng.sample(prompts, 2)
+        if rng.random() < 0.1:  # af en toe (de)archiveren: dat mag de statussen niet raken
+            backend.prompts.set_archived(prompt.id, rng.random() < 0.5)
+        if rng.random() < 0.3:
+            # Een nieuw experiment raakt geen enkele bestaande status en niet de goedgekeurde versie.
+            statuses_before, other_before = prompt_statuses(backend, prompt.id), prompt_statuses(backend, other.id)
+            approved_before = backend.prompts.get(prompt.id).approved_version_no
+            marker = last_event_id(backend)
+            new = backend.prompts.add_version(prompt.id, f"variant {step}")
+            assert [event.action for event in events_since(backend, project.id, marker)] == ["prompt.version_added"]
+            assert prompt_statuses(backend, prompt.id) == {**statuses_before, new.id: "experimental"}
+            assert prompt_statuses(backend, other.id) == other_before
+            assert backend.prompts.get(prompt.id).approved_version_no == approved_before
+            version_ids[prompt.id].append(new.id)
+            taken["nieuwe versie"] += 1
+            continue
+        version_id = rng.choice(version_ids[prompt.id])
+        new_status = rng.choice(PROMPT_STATUSES)
+        status_step(backend, project.id, prompt, other, version_id, new_status, taken)
+
+    # Hier gebeurt het wisselen echt vaak (zie de gemeten aantallen bij MIN_REAL_CHANGES). De ondergrens
+    # houdt dat zo, ook als de reeks of de regels later veranderen.
+    assert taken["gewijzigd"] >= MIN_REAL_CHANGES and taken["vervangen"] >= MIN_SWAPS, taken
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): een vervangen versie opnieuw goedkeuren mag niet meer; 'vervangen' is"
+        " een eindstatus (taxonomy.PROMPT_STATUS_TRANSITIONS, melding: maak er een nieuwe versie van). De route"
+        " die wel mag: test_a_superseded_version_comes_back_as_a_new_version_that_swaps_the_roles"
+    ),
+)
 def test_reapproving_a_superseded_version_swaps_the_roles(backend: Backend, project: Project) -> None:
     """A goedkeuren, dan B, dan weer A: A is productie, B is vervangen, en het logboek zegt dat ook."""
     prompt = backend.prompts.create(project.id, "Scène 1", "versie A")
@@ -250,6 +414,48 @@ def test_reapproving_a_superseded_version_swaps_the_roles(backend: Backend, proj
     # Nogmaals goedkeuren verandert niets: geen logregel, en B wordt niet opnieuw "vervangen".
     marker = last_event_id(backend)
     assert backend.prompts.set_status(version_a.id, "approved").status == "approved"
+    assert events_since(backend, project.id, marker) == []
+    assert backend.prompts.get_version(version_b.id).status == "superseded"
+
+
+# Ronde 1 (514ce39): 'vervangen' is een eindstatus. Wie versie A terug wil, maakt er een nieuwe versie van
+# (herstellen = een kopie toevoegen als nieuwe versie). Dezelfde eisen aan rollen en logboek als hierboven.
+def test_a_superseded_version_comes_back_as_a_new_version_that_swaps_the_roles(
+    backend: Backend, project: Project
+) -> None:
+    """A goedkeuren, dan B. A zelf blijft vervangen; een nieuwe versie met de tekst van A neemt het over."""
+    prompt = backend.prompts.create(project.id, "Scène 1", "versie A")
+    version_a = backend.prompts.versions(prompt.id)[0]
+    version_b = backend.prompts.add_version(prompt.id, "versie B")
+    backend.prompts.set_status(version_a.id, "approved")
+    backend.prompts.set_status(version_b.id, "approved")
+
+    marker = last_event_id(backend)
+    with pytest.raises(ValidationError, match="Maak er een nieuwe versie van"):
+        backend.prompts.set_status(version_a.id, "approved")
+    assert events_since(backend, project.id, marker) == []
+    assert backend.prompts.get_version(version_a.id).status == "superseded"
+    assert backend.prompts.get(prompt.id).approved_version_no == 2
+
+    copy_of_a = backend.prompts.add_version(prompt.id, "versie A", based_on_version_id=version_a.id)
+    marker = last_event_id(backend)
+    again = backend.prompts.set_status(copy_of_a.id, "approved")
+
+    assert (again.status, again.version_no) == ("approved", 3)
+    assert backend.prompts.get_version(version_b.id).status == "superseded"
+    assert backend.prompts.get(prompt.id).approved_version_no == 3
+    (event,) = events_since(backend, project.id, marker)
+    assert event.details == {
+        "prompt": "Scène 1",
+        "version_no": 3,
+        "old": "experimental",
+        "new": "approved",
+        "superseded_version_no": 2,
+    }
+
+    # Nogmaals goedkeuren verandert niets: geen logregel, en B wordt niet opnieuw "vervangen".
+    marker = last_event_id(backend)
+    assert backend.prompts.set_status(copy_of_a.id, "approved").status == "approved"
     assert events_since(backend, project.id, marker) == []
     assert backend.prompts.get_version(version_b.id).status == "superseded"
 
@@ -348,10 +554,7 @@ def test_identical_content_is_recognised_whatever_the_notation(backend: Backend,
     assert backend.prompts.get(prompt.id).version_count == 4
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: add_version vergelijkt alleen met based_on; een kopie van de nieuwste versie wordt gewoon opgeslagen",
-)
+# Was xfail ("add_version vergelijkt alleen met based_on"). Opgelost in 514ce39: markering weggehaald.
 def test_copy_of_latest_version_is_refused_when_based_on_an_older_version(backend: Backend, project: Project) -> None:
     """Voortbouwen op versie 1 maar exact versie 2 intikken: er verandert niets, dus geen versie 3."""
     prompt = backend.prompts.create(project.id, "Scène 1", "eerste poging", settings={"seed": "1"})
@@ -363,10 +566,7 @@ def test_copy_of_latest_version_is_refused_when_based_on_an_older_version(backen
     assert backend.prompts.get(prompt.id).version_count == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: based_on van een andere prompt schakelt de controle op identieke versies helemaal uit",
-)
+# Was xfail ("based_on van een andere prompt schakelt de controle uit"). Opgelost in 514ce39: markering weggehaald.
 def test_copy_of_latest_version_is_refused_when_based_on_another_prompt(backend: Backend, project: Project) -> None:
     """Dezelfde inhoud nogmaals opslaan met een afstamming uit een andere prompt is nog steeds een kopie."""
     source = backend.prompts.create(project.id, "Bron", "gedeelde tekst")
@@ -460,11 +660,10 @@ TRUTHY_ARCHIVE_CALLS = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=sqlite3.IntegrityError,
-    reason="BUG: set_archived vergelijkt met bool(archived) maar schrijft int(archived): rauwe sqlite3.IntegrityError",
-)
+# Was geparkeerd als BUG (set_archived vergeleek met bool(archived) maar schreef int(archived): een rauwe
+# sqlite3.IntegrityError bij 2, en bij "0" of 0.5 een onware logregel "gearchiveerd"). Opgelost met
+# _shared.archive_choice: elke set_archived weigert nu alles wat geen echte bool is (bevinding STR-V1).
+# Regressietest voor alle vijf services: tests/test_integrity_extra.py.
 @pytest.mark.parametrize("subject", sorted(TRUTHY_ARCHIVE_CALLS))
 def test_set_archived_with_a_truthy_non_bool_never_leaks_a_raw_sqlite_error(
     backend: Backend, project: Project, subject: str
@@ -670,6 +869,15 @@ def test_unarchiving_a_formerly_selected_image_does_not_steal_the_slot(
     assert broken_rules(backend) == []
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): een afgekeurd beeld wordt pas weer kandidaat na een nieuwe, positieve"
+        " beoordeling (taxonomy.IMAGE_STATUSES_NEEDING_NEW_REVIEW); de test zet het zonder beoordeling terug."
+        " Dezelfde beweringen met die beoordeling: test_status_rules_for_archived_images_with_a_new_review"
+    ),
+)
 def test_status_rules_for_archived_images(backend: Backend, project: Project, world: dict[str, int]) -> None:
     """Een gearchiveerd beeld kan worden afgekeurd, maar nooit gekozen; een mislukte keuze laat de scène met rust."""
     chosen = backend.images.import_generated(project.id, png_bytes("red"), scene_id=world["first"], status="selected")
@@ -687,6 +895,36 @@ def test_status_rules_for_archived_images(backend: Backend, project: Project, wo
     assert backend.images.set_status(shelved.id, "candidate").status == "candidate"  # leeg: geen logregel
     assert event_count(backend) == events + 2
     assert backend.images.get(shelved.id).is_archived
+
+
+# Ronde 1 (514ce39): een afgekeurd beeld gaat pas terug naar kandidaat (of gekozen) na een nieuwe, positieve
+# beoordeling van ná de afkeuring. De test hierboven zet het gearchiveerde beeld zonder beoordeling terug en
+# is daarom geparkeerd; hier dezelfde beweringen met die beoordeling ertussen.
+def test_status_rules_for_archived_images_with_a_new_review(
+    backend: Backend, project: Project, world: dict[str, int]
+) -> None:
+    """Een gearchiveerd beeld kan worden afgekeurd, maar nooit gekozen; een mislukte keuze laat de scène met rust."""
+    chosen = backend.images.import_generated(project.id, png_bytes("red"), scene_id=world["first"], status="selected")
+    shelved = backend.images.import_generated(project.id, png_bytes("blue"), scene_id=world["first"])
+    backend.images.set_archived(shelved.id, True)
+    state, events = db_state(backend), event_count(backend)
+
+    with pytest.raises(ValidationError, match="gearchiveerd"):
+        backend.images.set_status(shelved.id, "selected")
+    assert (db_state(backend), event_count(backend)) == (state, events)
+    assert backend.images.get(chosen.id).status == "selected"  # niet alvast "onttroond"
+
+    assert backend.images.set_status(shelved.id, "rejected").status == "rejected"
+    with pytest.raises(ValidationError, match="nieuwe beoordeling"):
+        backend.images.set_status(shelved.id, "candidate")  # zonder nieuwe beoordeling nog niet
+    backend.reviews.add_review(shelved.id, "approved", notes="Bij nader inzien goed.")
+    assert backend.images.set_status(shelved.id, "candidate").status == "candidate"
+    assert backend.images.set_status(shelved.id, "candidate").status == "candidate"  # leeg: geen logregel
+    assert event_count(backend) == events + 3  # afgekeurd, beoordeling, weer kandidaat
+    with pytest.raises(ValidationError, match="gearchiveerd"):
+        backend.images.set_status(shelved.id, "selected")  # ook na de goedkeuring: gearchiveerd wordt nooit gekozen
+    assert backend.images.get(shelved.id).is_archived
+    assert backend.images.get(chosen.id).status == "selected"
 
 
 def test_failed_import_as_selected_does_not_dethrone_the_current_choice(
@@ -937,10 +1175,8 @@ def test_update_provenance_with_the_same_values_is_a_silent_no_op(
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: update_provenance overschrijft scene_version_id zonder de oude en nieuwe waarde te loggen",
-)
+# Was xfail ("update_provenance overschrijft scene_version_id zonder te loggen"). Opgelost in de
+# stresstestanalyse van ronde 2 (core/images.py); regressietest in tests/test_integrity_extra.py.
 def test_moving_an_image_logs_the_old_and_new_scene_version(
     backend: Backend, project: Project, world: dict[str, int]
 ) -> None:
@@ -960,10 +1196,8 @@ def test_moving_an_image_logs_the_old_and_new_scene_version(
     assert event.details.get("scene_version_id") == {"old": image.scene_version_id, "new": moved.scene_version_id}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: archiveren zet een gekozen beeld stil terug naar kandidaat; de statuswijziging staat niet in het logboek",
-)
+# Was xfail ("archiveren zet een gekozen beeld stil terug naar kandidaat"). Opgelost in de
+# stresstestanalyse van ronde 2 (core/images.py); regressietest in tests/test_integrity_extra.py.
 def test_archiving_a_selected_image_logs_the_status_change(
     backend: Backend, project: Project, world: dict[str, int]
 ) -> None:
