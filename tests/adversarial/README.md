@@ -1,13 +1,20 @@
-# Geparkeerde stresstests (niet nagekeken)
+# Geparkeerde stresstests
 
-Deze tests zijn automatisch geschreven om de kern met randgevallen te belasten. Ze zijn **niet
-nagekeken** en horen niet bij de gewone testronde: `python -m pytest` slaat deze map over.
+Deze tests zijn automatisch geschreven om de kern met randgevallen te belasten. Ze horen niet bij de
+gewone testronde: `python -m pytest` slaat deze map over. Bewaren (zie CLAUDE.md).
 
 - Draaien: `python -m pytest tests/adversarial`
-- Stand op 14 december 2026: 268 geslaagd, 80 verwacht mislukt (`xfail`), 0 mislukt, ruim een halve minuut.
-- Een `xfail` met de reden "BUG: ..." is een **vermoeden**, geen vastgestelde fout. De 80 gevallen
-  horen bij ongeveer 38 verschillende vermoedens. Het gaat vooral om uitzonderlijke invoer, zoals
-  NUL-tekens in een naam, een 16-bits PNG of twee reservekopieen binnen dezelfde seconde.
-- Wordt zo'n punt opgelost, dan meldt pytest dat de test onverwacht slaagt. Haal de markering dan weg.
-
-Deze map kan zonder gevolgen worden verwijderd.
+- Stand op 19 december 2026, na de analyse van ronde 2 en de onafhankelijke controle daarvan: 284
+  geslaagd, 80 verwacht mislukt (`xfail`), 0 mislukt, ongeveer anderhalve minuut. Elke test is uitgezocht
+  in `docs/ADVERSARIAL-ANALYSE.md`.
+- Er zijn twee soorten `xfail`:
+  - reden **"BUG: ..."** (65 gevallen): een echt gebrek dat nog bestaat. Nagelopen met `--runxfail`: elk
+    van deze tests faalt nog precies om de reden die erbij staat. Ze staan onder "Nog open" in de analyse.
+  - reden **"VERWACHTING ACHTERHAALD (514ce39): ..."** (15 gevallen): de test verwacht iets wat een bewuste
+    regel uit ronde 1 verbiedt. De test zelf is niet veranderd. De reden noemt de regel en de test die
+    dezelfde bewering nu doet langs een route die de regel wel toestaat.
+- Wordt een "BUG"-punt opgelost, dan meldt pytest dat de test onverwacht slaagt (XPASS; dat telt als
+  mislukt). Kijk dan of de test echt het opgeloste gedrag test, haal de markering weg en werk de analyse bij.
+- Een markering "VERWACHTING ACHTERHAALD" gaat alleen weg als de regel zelf verandert. Dat beslist de
+  eigenaar.
+- Een test wordt nooit verwijderd of afgezwakt om de suite groen te krijgen.

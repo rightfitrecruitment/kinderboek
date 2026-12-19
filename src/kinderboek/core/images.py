@@ -19,7 +19,10 @@ na een nieuwe beoordeling met een positief oordeel. In een afgerond of gearchive
 verandert er aan de beelden niets (``_shared.require_editable``).
 
 Een beschadigd bestand wordt hersteld door exact hetzelfde bestand opnieuw te importeren. Dat herstel
-komt altijd in het logboek ("file.repaired").
+komt in het logboek ("file.repaired") van elk project waarvan beelden dat bestand gebruiken. Een
+bestand dat geen enkel beeld gebruikt (dat blijft alleen over na een import die na het opslaan
+misliep), hoort bij geen project: het herstel daarvan krijgt bewust geen logregel (zie
+``_import_image``).
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from ._shared import (
+    archive_choice,
     clean_settings,
     clean_text,
     edit_lock,
@@ -37,6 +41,7 @@ from ._shared import (
     require_editable,
     require_project,
     require_row,
+    storable_json,
     to_json,
     unique_ids,
 )
@@ -276,6 +281,10 @@ class ImageService:
             status = image.status
             if "scene_id" in changes:
                 scene_version_id = _current_scene_version_id(conn, image.project_id, scene_id)
+                if scene_version_id != image.scene_version_id:
+                    # Ook de scèneversie is herkomst: zonder deze regel is nergens meer te zien voor
+                    # welke versie van de scène het beeld gemaakt was.
+                    changes["scene_version_id"] = {"old": image.scene_version_id, "new": scene_version_id}
                 if status == "selected":
                     status = "candidate"
                     changes["status"] = {"old": "selected", "new": "candidate"}
@@ -332,12 +341,16 @@ class ImageService:
 
     def set_archived(self, image_id: int, archived: bool, *, actor: str = "") -> ImageRecord:
         """Archiveer een beeld (uit het zicht, niet weg). Een gekozen beeld wordt daarbij weer kandidaat."""
+        archived = archive_choice(archived)
         with self._db.write() as conn:
             image = get_image(conn, image_id)
             require_editable(conn, image.project_id)
             if image.is_archived != bool(archived):
+                details = None
                 if archived and image.status == "selected":
                     conn.execute("UPDATE images SET status = 'candidate' WHERE id = ?", (image_id,))
+                    # Het logboek is de enige geschiedenis van statuswijzigingen: ook deze hoort erin.
+                    details = {"status": {"old": "selected", "new": "candidate"}}
                 conn.execute("UPDATE images SET is_archived = ? WHERE id = ?", (int(archived), image_id))
                 record_event(
                     conn,
@@ -345,6 +358,7 @@ class ImageService:
                     action="image.archived" if archived else "image.unarchived",
                     subject_type="image",
                     subject_id=image_id,
+                    details=details,
                     actor=actor,
                 )
             return get_image(conn, image_id)
@@ -753,6 +767,39 @@ def _file_users(conn: sqlite3.Connection, project_id: int, sha256: str, file_ext
     return [int(row[0]) for row in rows]
 
 
+def _check_import_text(
+    *,
+    filename: str,
+    title: str,
+    notes: str,
+    generator: str,
+    generation_settings: dict | None,
+    actor: str,
+) -> None:
+    """Toets de tekst en instellingen van een import vóórdat het bestand wordt opgeslagen.
+
+    Instellingen die geen namen met waarden zijn, en tekst met een teken dat de database niet kan
+    opslaan (een half teken: een los surrogaat, bijvoorbeeld van een afgekapte emoji), werden eerder
+    pas ná het opslaan van het bestand geweigerd. Een beschadigd bestand dat een ander beeld gebruikte,
+    was dan al hersteld, en de logregel over dat herstel verdween met de rest van de transactie
+    (stresstests, bij bevinding STR-V2).
+    """
+    settings = clean_settings(generation_settings)  # geen namen met waarden: hier al de ValidationError
+    for label, value in (
+        ("De bestandsnaam", clean_text(filename)),
+        ("De titel", clean_text(title)),
+        ("De notitie", clean_text(notes)),
+        ("Het programma", clean_text(generator)),
+        ("Een van de instellingen", settings),
+        ("De naam van wie importeert", clean_text(actor)),
+    ):
+        if not storable_json(value):
+            raise ValidationError(
+                f"{label} bevat een teken dat niet kan worden opgeslagen. Pas dit aan en probeer het opnieuw; "
+                "er is niets opgeslagen."
+            )
+
+
 def _import_image(
     conn: sqlite3.Connection,
     files: FileStore,
@@ -773,17 +820,29 @@ def _import_image(
 ) -> ImageRecord:
     """Sla een gecontroleerde afbeelding op en leg haar vast (binnen de transactie van de aanroeper).
 
-    Volgorde: eerst alles controleren, dan het bestand, dan de databaserij. Zo wordt een beschadigd
-    bestand nooit hersteld door een import die daarna toch wordt geweigerd: elk herstel staat in het
-    logboek. Gaat het na het opslaan nog mis, dan staat er hooguit een (goed) bestand op schijf dat
-    niemand gebruikt; nooit een rij zonder bestand.
+    Volgorde: eerst alles controleren (ook of alle tekst kan worden opgeslagen: ``_check_import_text``),
+    dan het bestand, dan de databaserij. Na het opslaan van het bestand kan de import dus niet meer op
+    de invoer stuklopen. Zo wordt een beschadigd bestand nooit hersteld door een import die daarna toch
+    wordt geweigerd: dan zou de transactie de logregel over het herstel terugdraaien, maar het herstelde
+    bestand niet. Gaat het na het opslaan toch nog mis (bijvoorbeeld doordat de computer uitvalt), dan
+    staat er hooguit een (goed) bestand op schijf dat niemand gebruikt; nooit een rij zonder bestand.
 
     Was het opgeslagen bestand beschadigd of weg terwijl beelden het gebruiken, dan is het nu hersteld
     en komt er een logregel "file.repaired" bij, in het logboek van elk project waarvan beelden dit
-    bestand gebruiken (zie ``_record_repairs``). Is deze import verder een dubbel (zelfde bestand,
-    zelfde doel), dan is herstellen het hele doel: er komt geen tweede beeld en het bestaande beeld
-    komt terug. Een dubbel zónder herstel blijft een fout.
+    bestand gebruiken (zie ``_record_repairs``). Gebruikte geen enkel beeld het bestand (zo'n
+    ongebruikt bestand blijft alleen over na een import die na het opslaan misliep), dan is er geen
+    project waarvoor het herstel iets betekent: dan komt er bewust geen logregel. Is deze import
+    verder een dubbel (zelfde bestand, zelfde doel), dan is herstellen het hele doel: er komt geen
+    tweede beeld en het bestaande beeld komt terug. Een dubbel zónder herstel blijft een fout.
     """
+    _check_import_text(
+        filename=filename,
+        title=title,
+        notes=notes,
+        generator=generator,
+        generation_settings=generation_settings,
+        actor=actor,
+    )
     scene_version_id, duplicate_id = _check_new_image(
         conn,
         project_id=project_id,
@@ -853,12 +912,14 @@ def _record_repairs(
     Het bestand is gedeeld, dus een herstel via het ene project herstelt het ook voor een ander
     project; dat moet daar ook te zien zijn. Elk logboek noemt alleen zijn eigen beelden: het logboek
     van een project noemt geen ander project. Voor het importerende project gaat de regel over
-    ``image``. Ontbrak het bestand en gebruikte dit project het nog niet, dan is dit voor dit project
-    gewoon een import; alleen de projecten die het bestand kwijt waren, krijgen dan een regel.
+    ``image``. Gebruikte dit project het bestand nog niet, dan is dit voor dit project gewoon een
+    import, of het bestand nu ontbrak of beschadigd was: alleen de projecten die het bestand al
+    gebruikten, krijgen dan een regel. Gebruikte geen enkel project het bestand, dan komt er dus
+    nergens een regel: er is geen project waarvoor het herstel iets betekent.
     """
     for project_id in sorted({image.project_id, *users_before}):
         if project_id == image.project_id:
-            if problem == "missing" and not users_before.get(project_id):
+            if not users_before.get(project_id):
                 continue
             subject_id = image.id
         else:

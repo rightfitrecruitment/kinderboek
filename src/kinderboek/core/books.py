@@ -47,6 +47,7 @@ from ._shared import (
     next_version_no,
     record_event,
     record_file_repair,
+    require_bool,
     require_editable,
     require_project,
     require_row,
@@ -220,8 +221,10 @@ class BookService:
         ``confirmed=True`` betekent: deze maten zijn overgenomen uit de officiële
         aanleverspecificatie. Dat kan alleen een mens verklaren: alleen met bronvermelding, alleen
         voor een volledige set (alle maten die de drukker bepaalt moeten erbij staan) en alleen met
-        de naam van wie bevestigt (audit 18-12-2026, bevinding O2).
+        de naam van wie bevestigt (audit 18-12-2026, bevinding O2). Alleen ``True`` of ``False``: de
+        tekst ``"0"`` of ``"nee"`` telde anders als bevestigd (stresstests, zelfde soort fout als STR-V1).
         """
+        confirmed = require_bool(confirmed, "Bevestigen")
         product = " ".join(clean_text(product_id).split())
         if not product:
             raise ValidationError("De productcode mag niet leeg zijn.")

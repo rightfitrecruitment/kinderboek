@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from ._shared import clean_name, clean_text, edit_lock, record_event, require_project
+from ._shared import archive_choice, clean_name, clean_text, edit_lock, record_event, require_project
 from .db import Database, utc_now
 from .errors import ValidationError
 from .models import Event, Project, ProjectStats, event_from_row, project_from_row
@@ -136,6 +136,7 @@ class ProjectService:
             return project_from_row(require_project(conn, project_id))
 
     def set_archived(self, project_id: int, archived: bool, *, actor: str = "") -> Project:
+        archived = archive_choice(archived)
         with self._db.write() as conn:
             current = require_project(conn, project_id)
             if bool(current["is_archived"]) != bool(archived):

@@ -25,6 +25,7 @@ import pytest
 
 from helpers import png_bytes
 from kinderboek.core import Backend, Event, NotFoundError, Project, ValidationError
+from kinderboek.core.taxonomy import number_from_form
 
 CAST_KINDS = ("character", "location", "object")
 SINGLETON_KINDS = ("personalization", "story", "style")
@@ -161,7 +162,33 @@ def test_entity_resave_in_other_spelling_leaves_no_trace(
     assert backend.bible.history(mila.id) == [backend.bible.get_version(mila.id, 1)]
 
 
-@pytest.mark.parametrize("age", ["6", 6.0, " 6 ", "6.0", "06", "6e0", "\t6\n", Decimal("6"), "６"])
+#: Ronde 1 (514ce39): de kern neemt geen tekst aan als getal (taxonomy.FIELD_TYPES). Een formulier zet
+#: getypte tekst eerst om met ``number_from_form``; tekst die zo bij de kern aankomt, is een invoerfout.
+TEXT_IS_NO_NUMBER = pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): de kern neemt geen tekst aan als getal (taxonomy.FIELD_TYPES), dus"
+        " een getal als tekst is een invoerfout en geen 'zelfde waarde'. De beweringen met de regel:"
+        " test_number_spellings_typed_in_a_form_are_no_change_or_a_clean_refusal"
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "age",
+    [
+        pytest.param("6", marks=TEXT_IS_NO_NUMBER),
+        6.0,
+        pytest.param(" 6 ", marks=TEXT_IS_NO_NUMBER),
+        pytest.param("6.0", marks=TEXT_IS_NO_NUMBER),
+        pytest.param("06", marks=TEXT_IS_NO_NUMBER),
+        pytest.param("6e0", marks=TEXT_IS_NO_NUMBER),
+        pytest.param("\t6\n", marks=TEXT_IS_NO_NUMBER),
+        Decimal("6"),
+        pytest.param("６", marks=TEXT_IS_NO_NUMBER),
+    ],
+)
 def test_number_spellings_of_the_same_value_are_no_change(backend: Backend, project: Project, age: object) -> None:
     first = backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Mila", "child_age": 6})
 
@@ -175,6 +202,46 @@ def test_number_spellings_of_the_same_value_are_no_change(backend: Backend, proj
     assert type(same.data["child_age"]) is int  # geen 6.0 of True in de opslag
 
 
+# Ronde 1 (514ce39): de kern neemt geen tekst aan als getal; een formulier zet getypte tekst eerst om met
+# taxonomy.number_from_form. "Zelfde getal, andere spelling = geen wijziging" geldt nu voor wat het formulier
+# ervan maakt. Wat tekst blijft, en tekst die buiten het formulier om binnenkomt, is een nette invoerfout.
+# Alles zonder spoor.
+@pytest.mark.parametrize("age", ["6", " 6 ", "6.0", "06", "6e0", "\t6\n", "６"])
+def test_number_spellings_typed_in_a_form_are_no_change_or_a_clean_refusal(
+    backend: Backend, project: Project, age: str
+) -> None:
+    first = backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Mila", "child_age": 6})
+    typed = number_from_form(age)
+
+    with leaves_no_trace(backend, project.id):
+        if isinstance(typed, str):  # het formulier laat het als tekst staan: het veld weigert het
+            with pytest.raises(ValidationError, match="geen tekst"):
+                backend.bible.save_singleton(
+                    project.id, "personalization", {"child_age": typed, "child_first_name": " Mila "}
+                )
+        else:
+            same = backend.bible.save_singleton(
+                project.id, "personalization", {"child_age": typed, "child_first_name": " Mila "}
+            )
+            assert same == first
+        with pytest.raises(ValidationError, match="geen tekst"):  # buiten het formulier om: altijd een invoerfout
+            backend.bible.save_singleton(project.id, "personalization", {"child_age": age, "child_first_name": "Mila"})
+
+    stored = backend.bible.get_singleton(project.id, "personalization")
+    assert stored == first
+    assert stored.data == {"child_first_name": "Mila", "child_age": 6}
+    assert type(stored.data["child_age"]) is int  # geen 6.0 of Decimal in de opslag
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): leeftijd 6.5 en '6' zijn geen geldige invoer meer (alleen hele getallen"
+        " 1 t/m 12, geen tekst). De wijzigingen met geldige waarden:"
+        " test_case_and_real_text_changes_do_count_as_changes_with_valid_numbers"
+    ),
+)
 def test_case_and_real_text_changes_do_count_as_changes(backend: Backend, project: Project) -> None:
     """De andere kant van de medaille: een echte wijziging mag nooit als 'hetzelfde' worden gezien."""
     mila = backend.bible.create_entity(project.id, "character", "Mila", {"hair": "bruin haar"})
@@ -198,6 +265,34 @@ def test_case_and_real_text_changes_do_count_as_changes(backend: Backend, projec
         backend, project.id, lambda: backend.bible.save_singleton(project.id, "personalization", {"child_age": "6"})
     )
     assert (half.data, again.data, again.version_no) == ({"child_age": 6.5}, {"child_age": 6}, 2)
+
+
+# Ronde 1 (514ce39): een getalveld neemt alleen hele getallen binnen de grenzen aan, geen tekst. Dezelfde
+# bewering als hierboven (een echte wijziging telt altijd), met waarden die nu geldig zijn.
+def test_case_and_real_text_changes_do_count_as_changes_with_valid_numbers(backend: Backend, project: Project) -> None:
+    """De andere kant van de medaille: een echte wijziging mag nooit als 'hetzelfde' worden gezien."""
+    mila = backend.bible.create_entity(project.id, "character", "Mila", {"hair": "bruin haar"})
+
+    renamed, event = one_event(backend, project.id, lambda: backend.bible.update_entity(mila.id, "mila", mila.data))
+    assert (renamed.version_no, renamed.name) == (2, "mila")
+    assert event.details == {"kind": "character", "name": "mila", "version_no": 2}
+
+    inner, _ = one_event(
+        backend, project.id, lambda: backend.bible.update_entity(mila.id, "mila", {"hair": "bruin  haar"})
+    )
+    assert (inner.version_no, inner.data) == (3, {"hair": "bruin  haar"})  # witruimte ín tekst is inhoud
+
+    emptied, _ = one_event(backend, project.id, lambda: backend.bible.update_entity(mila.id, "mila", {"hair": " "}))
+    assert (emptied.version_no, emptied.data) == (4, {})  # een veld leegmaken is ook een wijziging
+
+    six, _ = one_event(
+        backend, project.id, lambda: backend.bible.save_singleton(project.id, "personalization", {"child_age": 6})
+    )
+    seven, _ = one_event(
+        backend, project.id, lambda: backend.bible.save_singleton(project.id, "personalization", {"child_age": 7.0})
+    )
+    assert (six.data, seven.data, seven.version_no) == ({"child_age": 6}, {"child_age": 7}, 2)
+    assert type(seven.data["child_age"]) is int
 
 
 def test_name_length_limit_counts_the_cleaned_name(backend: Backend, project: Project) -> None:
@@ -331,10 +426,9 @@ def test_noop_saves_do_not_make_the_bible_look_changed_since_the_snapshot(
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: nan/inf/te grote getallen in een getalveld geven sqlite3.IntegrityError of OverflowError i.p.v. ValidationError",
-)
+# Was xfail ("nan/inf/te grote getallen geven IntegrityError of OverflowError"). Opgelost in 514ce39:
+# markering weggehaald. Bij de vier tekstwaarden komt de ValidationError nu uit de regel "geen tekst als
+# getal"; bij float('nan'), float('inf') en 10**400 uit de controle op eindige getallen en grenzen.
 @pytest.mark.parametrize(
     "age",
     [
@@ -353,6 +447,15 @@ def test_non_finite_numbers_are_rejected_as_input_errors(backend: Backend, proje
         backend.bible.save_singleton(project.id, "personalization", {"child_age": age})
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValidationError,
+    reason=(
+        "VERWACHTING ACHTERHAALD (514ce39): de 'geldige' vervolgpoging gebruikt leeftijd -0.0, en dat is nu buiten"
+        " de grenzen (1 t/m 12). Dezelfde beweringen met een geldige leeftijd:"
+        " test_a_save_that_blows_up_leaves_nothing_half_written_and_the_next_valid_save_is_version_1"
+    ),
+)
 def test_a_save_that_blows_up_leaves_nothing_half_written(backend: Backend, project: Project) -> None:
     """Welke fout een onmogelijk getal ook geeft: er mag geen half onderdeel (zonder versie) achterblijven."""
     with leaves_no_trace(backend, project.id):
@@ -365,6 +468,26 @@ def test_a_save_that_blows_up_leaves_nothing_half_written(backend: Backend, proj
     # De volgende, geldige poging begint gewoon bij versie 1.
     saved = backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Mila", "child_age": -0.0})
     assert (saved.version_no, saved.data) == (1, {"child_first_name": "Mila", "child_age": 0})
+    assert backend.check_integrity() == []
+
+
+# Ronde 1 (514ce39): een leeftijd ligt tussen 1 en 12. Dezelfde beweringen als hierboven; de geldige
+# vervolgpoging gebruikt nu 6.0 (ook een kommagetal dat als heel getal wordt opgeslagen).
+def test_a_save_that_blows_up_leaves_nothing_half_written_and_the_next_valid_save_is_version_1(
+    backend: Backend, project: Project
+) -> None:
+    """Welke fout een onmogelijk getal ook geeft: er mag geen half onderdeel (zonder versie) achterblijven."""
+    with leaves_no_trace(backend, project.id):
+        with pytest.raises(Exception):  # noqa: B017,PT011 - het soort fout is hier niet het punt (zie de test hierboven)
+            backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Mila", "child_age": "inf"})
+
+    assert backend.bible.get_singleton(project.id, "personalization") is None
+    with backend.db.read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM bible_entities").fetchone()[0] == 0
+    # De volgende, geldige poging begint gewoon bij versie 1.
+    saved = backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Mila", "child_age": 6.0})
+    assert (saved.version_no, saved.data) == (1, {"child_first_name": "Mila", "child_age": 6})
+    assert type(saved.data["child_age"]) is int
     assert backend.check_integrity() == []
 
 

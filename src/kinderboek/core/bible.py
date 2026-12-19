@@ -14,6 +14,7 @@ from __future__ import annotations
 import sqlite3
 
 from ._shared import (
+    archive_choice,
     clean_name,
     clean_text,
     next_version_no,
@@ -154,6 +155,7 @@ class BibleService:
             return _get_entity(conn, entity_id)
 
     def set_archived(self, entity_id: int, archived: bool, *, actor: str = "") -> Entity:
+        archived = archive_choice(archived)
         with self._db.write() as conn:
             current = _get_entity(conn, entity_id)
             require_editable(conn, current.project_id)

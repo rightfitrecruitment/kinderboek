@@ -78,6 +78,27 @@ def unique_ids(values: Any) -> tuple[int, ...]:
     return tuple(sorted({int(value) for value in (values or ())}))
 
 
+def require_bool(value: Any, what: str) -> bool:
+    """Een ja/nee-keuze: alleen ``True`` of ``False`` zelf, geen andere waarde.
+
+    Python noemt ook tekst en getallen "waar" of "onwaar": de tekst ``"0"`` en het getal ``0.5`` tellen
+    allebei als ja. Daarmee zou de kern raden wat er bedoeld is. Een service die een ja/nee-keuze
+    vastlegt, roept dit aan vóórdat er iets verandert; zo kunnen de rij en het logboek nooit iets
+    anders zeggen. (Stresstests, bevinding STR-V1: ``set_archived(…, "0")`` schreef de logregel
+    "gearchiveerd", terwijl het beeld niet was gearchiveerd en wel zijn plek in het boek kwijt was.)
+    """
+    if not isinstance(value, bool):
+        raise ValidationError(
+            f"{what} kan alleen met ja of nee (True of False), niet met een andere waarde. Er is niets veranderd."
+        )
+    return value
+
+
+def archive_choice(value: Any) -> bool:
+    """De keuze bij ``set_archived`` van elke service: archiveren (``True``) of terugzetten (``False``)."""
+    return require_bool(value, "Archiveren of terugzetten")
+
+
 def require_row(row: sqlite3.Row | None, what: str) -> sqlite3.Row:
     if row is None:
         raise NotFoundError(f"{what} bestaat niet.")
@@ -176,9 +197,14 @@ def record_file_repair(
     """Leg in het logboek vast dat een opgeslagen bestand is hersteld met de juiste inhoud.
 
     ``problem`` is wat er mis was: "corrupt" (de inhoud klopte niet met de hash), "unreadable"
-    (niet te lezen) of "missing" (het bestand ontbrak). Een herstel gebeurt nooit stilletjes: de
-    service die het bestand opnieuw aanbiedt (een import, een export) roept dit aan, in dezelfde
-    transactie als de rest van die bewerking.
+    (niet te lezen) of "missing" (het bestand ontbrak). Het herstel van een bestand dat een beeld of
+    export al gebruikte, gebeurt nooit stilletjes: de service die het bestand opnieuw aanbiedt (een
+    import, een export) roept dit aan voor elk project dat het bestand gebruikte, in dezelfde
+    transactie als de rest van die bewerking. Een bestand dat nog niets gebruikte (een rest van een
+    bewerking die na het opslaan misliep), hoort bij geen project. Bij een import komt er dan geen
+    regel (``images._record_repairs``); bij een export noemt de regel alleen de nieuwe export, ook
+    als het bestand beschadigd was (``books._record_pdf_repairs``; zie docs/ADVERSARIAL-ANALYSE.md,
+    "Nog open").
     """
     record_event(
         conn,
