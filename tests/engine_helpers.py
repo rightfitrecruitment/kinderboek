@@ -162,6 +162,11 @@ def make_book(
     return scenes
 
 
+#: Wie in de tests exporteert en de maten bevestigt (fictief). Sinds de exportpoort (audit 18-12-2026,
+#: bevinding O2) gaat dat niet meer zonder naam.
+TEST_ACTOR = "Tester"
+
+
 def confirm_spec(backend: Backend, **dimensions: float) -> None:
     """Bevestig de maten van de drukker (in tests: de standaardmaten, tenzij anders opgegeven)."""
     data = {
@@ -172,8 +177,122 @@ def confirm_spec(backend: Backend, **dimensions: float) -> None:
         "cover_wrap_mm": DEFAULT_SPEC.cover_wrap_mm,
         **dimensions,
     }
-    backend.books.save_print_spec(DEFAULT_SPEC.product_id, data, confirmed=True, source_note="test: maten uit de portal")
+    # Aangescherpt (bevinding O2): bevestigen kan alleen met de naam van wie bevestigt.
+    backend.books.save_print_spec(
+        DEFAULT_SPEC.product_id, data, confirmed=True, source_note="test: maten uit de portal", actor=TEST_ACTOR
+    )
 
 
 def codes(findings) -> list[str]:
     return [finding.code for finding in findings]
+
+
+# ----------------------------------------------------------------------------
+# De exportpoort van de kern, zonder de engine (audit 18-12-2026, bevinding O1)
+# ----------------------------------------------------------------------------
+
+
+def pdf_document(
+    page_sizes_mm: Sequence[tuple[float, float]], label: str = "", *, page_extra: str = "", trailer_extra: str = ""
+) -> bytes:
+    """Een klein maar echt PDF-bestand: lege pagina's van precies deze maten (breedte, hoogte in mm).
+
+    Met een klassieke xref-tabel, zoals ReportLab die schrijft. ``label`` komt in de metadata, zodat
+    elk bestand een eigen inhoud (en dus een eigen hash) krijgt. ``page_extra`` en ``trailer_extra``
+    komen letterlijk in elke pagina en in de trailer (om de kern iets vreemds aan te bieden).
+    """
+    count = len(page_sizes_mm)
+    kids = " ".join(f"{3 + number} 0 R" for number in range(count))
+    bodies = [b"<< /Type /Catalog /Pages 2 0 R >>", f"<< /Type /Pages /Kids [{kids}] /Count {count} >>".encode()]
+    for width, height in page_sizes_mm:
+        box = " ".join(f"{round(value * 72 / 25.4, 4)}" for value in (width, height))
+        bodies.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {box}] {page_extra}>>".encode())
+    bodies.append(f"<< /Title <{label.encode().hex()}> >>".encode())
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for number, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(bodies) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets)
+    out += f"trailer\n<< /Size {len(bodies) + 1} /Root 1 0 R /Info {len(bodies)} 0 R {trailer_extra}>>\n".encode()
+    out += f"startxref\n{start}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+#: De rugdikte in ``gate_parts``: één regel in de tabel, dus het omslag heeft de basisbreedte.
+GATE_SPINE = (24, 200, 6.0)
+
+
+def gate_parts(backend: Backend, project_id: int, *, label: str = "") -> dict:
+    """Alles wat ``complete_export`` vraagt, voor het boek zoals het nu in de opslag staat, zonder engine.
+
+    Voor tests van de kern en de opslag die een export nodig hebben, maar niet de drukbestanden zelf.
+    De PDF's zijn klein maar echt (lege pagina's van precies de maten van de drukker) en de
+    verantwoording klopt met de database. LET OP: de controle van de engine (resolutie, past de
+    tekst) draait hier niet; het verslag van de controle is leeg. Dat kan de kern niet narekenen (zie
+    de kop van core/books.py). De echte weg, ``engine.export_final``, staat in test_integrity_export.py.
+    """
+    books = backend.books
+    title = label or backend.projects.get(project_id).title
+    layout = books.get_layout(project_id)
+    data = layout.data if layout is not None else {}
+    spec = books.get_print_spec(DEFAULT_SPEC.product_id)
+    scenes = backend.scenes.list(project_id)
+    chosen = {image.scene_id: image for image in backend.images.list(project_id, kind="generated", status="selected")}
+    cover_id = (data.get("cover") or {}).get("image_id")
+    cover = backend.images.get(cover_id) if cover_id is not None else chosen[scenes[0].id]
+    page_count = int(data.get("page_count", 24))
+    page = (float(spec.data["page_width_mm"]), float(spec.data["page_height_mm"]))
+    wrap = (float(spec.data["cover_base_width_mm"]), float(spec.data["cover_height_mm"]))
+    interior = pdf_document([page] * page_count, f"binnenwerk {title}")
+    cover_pdf = pdf_document([wrap], f"omslag {title}")
+    manifest = {
+        "engine_version": 1,
+        "project_id": project_id,
+        "title": title,
+        "page_count": page_count,
+        "print_spec": {
+            "product_id": spec.product_id,
+            "version_id": spec.id,
+            **spec.data,
+            "spine_table": [list(GATE_SPINE)],
+        },
+        "scenes": [
+            {
+                "scene_id": scene.id,
+                "scene_version_no": scene.version_no,
+                "image_id": chosen[scene.id].id,
+                "image_sha256": chosen[scene.id].sha256,
+            }
+            for scene in scenes
+        ],
+        "cover": {
+            "image_id": cover.id,
+            "image_sha256": cover.sha256,
+            "width_mm": wrap[0],
+            "height_mm": wrap[1],
+            "spine_mm": GATE_SPINE[2],
+        },
+        "interior_pdf": {"bytes": len(interior), "pages": page_count, "page_sizes_mm": [list(page)]},
+        "cover_pdf": {"bytes": len(cover_pdf), "pages": 1, "page_sizes_mm": [list(wrap)]},
+        "warnings": [],
+    }
+    return {
+        "interior_pdf": interior,
+        "cover_pdf": cover_pdf,
+        "manifest": manifest,
+        "check_report": [],
+        "layout_version_id": layout.id if layout is not None else None,
+        "print_spec_version_id": spec.id,
+    }
+
+
+def core_export(backend: Backend, project_id: int, *, actor: str = TEST_ACTOR, **changes):
+    """Een export door de exportpoort van de kern (begin_export + complete_export), zonder engine.
+
+    ``changes`` vervangt onderdelen van ``gate_parts`` (om de kern iets verkeerds aan te bieden).
+    """
+    attempt = backend.books.begin_export(project_id, actor=actor)
+    return backend.books.complete_export(attempt, **{**gate_parts(backend, project_id), **changes})

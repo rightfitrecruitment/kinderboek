@@ -6,22 +6,29 @@ De engine heeft geen eigen opslag: lezen en vastleggen gaat altijd via ``Backend
 
 De stappen, van gegevens naar drukker:
 
-    build_plan()      scènes + gekozen illustraties + opmaak  ->  pagina's + bevindingen
+    build_plan()      scènes + gekozen illustraties + opmaak + beoordelingen  ->  pagina's + bevindingen
     render_*()        pagina's  ->  PDF (preview, proef of drukkwaliteit)
     export_final()    alleen zonder blokkerende fouten: twee PDF's maken, nameten en vastleggen
+
+Vastleggen gaat door de exportpoort van de kern: een exportpoging (``backend.books.begin_export``)
+die de engine afrondt (``complete_export``) of afsluit (``block_export``, ``fail_export``). De kern
+controleert bij het afronden alles nog eens zelf; de engine kan een export dus niet "doordrukken".
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..core import Backend, BookExport, BookLayout, ImageRecord, KinderboekError, Scene, ValidationError
+from ..core.books import ExportRefused, confirmed_by_name
 from ..core.filestore import PREVIEW_PX
+from ..core.models import ExportAttempt
 from ..core.taxonomy import DEFAULT_BOOK_LAYOUT, DEFAULT_SCENE_LAYOUT
 from . import imaging
 from .checks import COVER_IMAGE_PROBLEMS, ERROR, IMAGE_PROBLEMS, Finding, check_book, scene_label
@@ -43,13 +50,18 @@ PREVIEW_MAX_DPI = 100.0
 
 
 class ExportBlocked(ValidationError):
-    """Er zijn blokkerende fouten: er wordt geen definitieve export gemaakt."""
+    """Er zijn blokkerende fouten: er wordt geen definitieve export gemaakt.
 
-    def __init__(self, findings: list[Finding]) -> None:
+    ``attempt`` is de afgesloten exportpoging (status "tegengehouden"); die staat in het logboek.
+    """
+
+    def __init__(self, findings: list[Finding], attempt: ExportAttempt | None = None) -> None:
         self.findings = findings
+        self.attempt = attempt
         count = len(findings)
         what = "1 blokkerende fout" if count == 1 else f"{count} blokkerende fouten"
-        super().__init__(f"De definitieve export is tegengehouden: {what}. Los die eerst op.")
+        logged = f" Poging #{attempt.id} staat met de redenen in het logboek." if attempt is not None else ""
+        super().__init__(f"De definitieve export is tegengehouden: {what}. Los die eerst op.{logged}")
 
 
 @dataclass(frozen=True)
@@ -132,8 +144,18 @@ def build_plan(backend: Backend, project_id: int) -> BookPlan:
     book = _gather(backend, project_id)
     interior = build_interior(book)
     cover = build_cover(book, len(interior.pages))
-    findings = check_book(book, interior, cover)
+    reviews = backend.books.review_state(project_id, _printed_image_ids(book))
+    findings = check_book(book, interior, cover, reviews)
+    # Beoordelingen veranderen niets aan hoe het boek eruitziet, dus niet aan de vingerafdruk.
     return BookPlan(book, interior, cover, tuple(findings), _fingerprint(book))
+
+
+def _printed_image_ids(book: BookInput) -> list[int]:
+    """De beelden die in het boek komen: de illustraties van de scènes en het omslagbeeld."""
+    ids = [item.image.id for item in book.scenes if item.image is not None]
+    if book.cover_image is not None:
+        ids.append(book.cover_image.id)
+    return ids
 
 
 def _gather(backend: Backend, project_id: int) -> BookInput:
@@ -159,9 +181,14 @@ def _gather(backend: Backend, project_id: int) -> BookInput:
     else:
         cover_image, cover_problem, cover_notes = _usable(backend, cover_choice)
 
+    spec = load_spec(backend)
+    if spec.dimensions_confirmed and not confirmed_by_name(backend.books.get_print_spec(spec.product_id)):
+        # Een oude bevestiging zonder naam telt niet (bevinding O2): dan is bevestigen nog nodig.
+        spec = replace(spec, dimensions_confirmed=False)
+
     return BookInput(
         project=project,
-        spec=load_spec(backend),
+        spec=spec,
         settings=settings,
         layout_version_id=saved.id if saved else None,
         # Een tekst van alleen onzichtbare tekens is leeg: dan geldt de volgende bron.
@@ -342,35 +369,87 @@ def measure(plan: BookPlan, interior_pdf: bytes, cover_pdf: bytes) -> tuple[PdfR
 def export_final(backend: Backend, project_id: int, *, note: str = "", actor: str = "") -> BookExport:
     """Maak de twee drukklare PDF-bestanden en leg ze vast in de centrale backend.
 
-    Weigert (``ExportBlocked``) zolang de controle blokkerende fouten vindt, vóór of ná het maken
-    van de bestanden. Er wordt dan niets vastgelegd.
+    Elke poging begint met de naam van wie exporteert (``backend.books.begin_export``; zonder naam
+    een ``ValidationError``, en dan wordt er niets vastgelegd) en wordt altijd afgesloten:
+
+    - vindt de controle vóór het drukken, het narekenen van de bronbestanden of het nameten van de
+      PDF's iets blokkerends, dan wordt de poging "tegengehouden", met de redenen (``ExportBlocked``);
+    - daarna controleert de kern het geheel nog eens zelf (``complete_export``); houdt die het
+      tegen, dan volgt ook ``ExportBlocked``;
+    - bij een technische fout (bijvoorbeeld een volle schijf: ``OSError``) wordt de poging "mislukt"
+      en komt de oorspronkelijke fout terug.
+
+    In al die gevallen wordt er geen export vastgelegd, en staat de poging met de reden in het logboek.
     """
-    plan = build_plan(backend, project_id)
-    if plan.errors:
-        raise ExportBlocked(plan.errors)
-    changed = _changed_sources(backend, plan)
-    if changed:
-        raise ExportBlocked(changed)
+    attempt = backend.books.begin_export(project_id, actor=actor)
+    try:
+        plan = build_plan(backend, project_id)
+        if plan.errors:
+            raise _blocked(backend, attempt, plan.errors)
+        changed = _changed_sources(backend, plan)
+        if changed:
+            raise _blocked(backend, attempt, changed)
 
-    interior_pdf = render_interior(backend, plan)
-    cover_pdf = render_cover(backend, plan)
-    interior_report, cover_report, measured = measure(plan, interior_pdf, cover_pdf)
-    blocking = [finding for finding in measured if finding.blocking]
-    if blocking:
-        raise ExportBlocked(blocking)
+        interior_pdf = render_interior(backend, plan)
+        cover_pdf = render_cover(backend, plan)
+        try:
+            interior_report, cover_report, measured = measure(plan, interior_pdf, cover_pdf)
+        except ValueError as exc:  # een bestand dat niet na te meten is, gaat niet naar de drukker
+            raise _blocked(backend, attempt, [Finding(ERROR, "pdf_unreadable", str(exc), "PDF")]) from None
+        blocking = [finding for finding in measured if finding.blocking]
+        if blocking:
+            raise _blocked(backend, attempt, blocking)
 
-    warnings = [*plan.warnings, *measured]
-    return backend.books.record_export(
-        project_id,
-        interior_pdf=interior_pdf,
-        cover_pdf=cover_pdf,
-        page_count=plan.page_count,
-        manifest=_manifest(plan, interior_report, cover_report, warnings),
-        layout_version_id=plan.book.layout_version_id,
-        print_spec_version_id=plan.book.spec.version_id,
-        fingerprint=plan.fingerprint,
-        note=note,
-        actor=actor,
+        warnings = [*plan.warnings, *measured]
+        return backend.books.complete_export(
+            attempt,
+            interior_pdf=interior_pdf,
+            cover_pdf=cover_pdf,
+            manifest=_manifest(plan, interior_report, cover_report, warnings),
+            check_report=[_finding_dict(finding) for finding in (*plan.findings, *measured)],
+            layout_version_id=plan.book.layout_version_id,
+            print_spec_version_id=plan.book.spec.version_id,
+            fingerprint=plan.fingerprint,
+            note=note,
+        )
+    except ExportRefused as exc:  # de kern hield het tegen; de poging is al afgesloten
+        raise ExportBlocked([_finding_from_reason(reason) for reason in exc.reasons], exc.attempt) from None
+    except ExportBlocked:
+        raise
+    except Exception as exc:
+        _record_failure(backend, attempt, exc)
+        raise
+
+
+def _blocked(backend: Backend, attempt: ExportAttempt, findings: list[Finding]) -> ExportBlocked:
+    """Sluit de poging af als "tegengehouden" (met de redenen) en geef de fout terug om te melden."""
+    closed = backend.books.block_export(attempt, [_finding_dict(finding) for finding in findings])
+    return ExportBlocked(findings, closed)
+
+
+def _record_failure(backend: Backend, attempt: ExportAttempt, exc: Exception) -> None:
+    """Leg vast dat de poging mislukte. Lukt ook dat niet, dan blijft de poging "niet afgerond" staan;
+    de oorspronkelijke fout gaat altijd voor."""
+    if isinstance(exc, OSError):
+        reason = f"Een bestand kon niet worden gelezen of opgeslagen ({exc.strerror or exc})."
+    else:
+        reason = f"Er ging iets mis bij het maken van de export: {exc or type(exc).__name__}"
+    with contextlib.suppress(Exception):
+        backend.books.fail_export(attempt, reason)
+
+
+def _finding_dict(finding: Finding) -> dict:
+    return {"severity": finding.severity, "code": finding.code, "where": finding.where, "message": finding.message}
+
+
+def _finding_from_reason(reason: dict) -> Finding:
+    where = str(reason.get("where") or "Boek")
+    return Finding(
+        ERROR,
+        str(reason.get("code") or "blocked"),
+        str(reason.get("message") or ""),
+        where,
+        0 if where == "Omslag" else None,
     )
 
 
@@ -382,6 +461,7 @@ def _manifest(plan: BookPlan, interior: PdfReport, cover: PdfReport, warnings: l
     dpi = {page.scene_id: page.images[0].dpi for page in plan.interior.pages if page.images}
     return {
         "engine_version": ENGINE_VERSION,
+        "project_id": book.project.id,
         "title": book.title,
         "page_count": plan.page_count,
         "print_spec": spec.to_dict(),

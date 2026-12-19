@@ -15,6 +15,7 @@ from engine_helpers import (
     SPREAD_150,
     NOT_SQUARE,
     SPREAD_300,
+    TEST_ACTOR,
     add_scene,
     codes,
     confirm_spec,
@@ -581,7 +582,8 @@ def test_chosen_cover_image_is_never_silently_replaced(backend: Backend, project
     assert plan.book.cover_image is None  # dus ook niet de illustratie van de eerste scène
     assert plan.cover.images == ()
     with pytest.raises(engine.ExportBlocked):
-        engine.export_final(backend, project.id)
+        # Met naam: zonder naam begint er sinds de exportpoort geen poging (bevinding O2).
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
 
 @pytest.mark.parametrize("which", ["unknown", "foreign"])
@@ -662,9 +664,11 @@ def test_confirmation_only_counts_for_a_complete_set_of_dimensions(backend: Back
     """
     make_book(backend, project, ["spread"], confirm=False)
     with backend.db.write() as conn:
+        # Met een naam: sinds migratie 0005 weigert de database een bevestiging zonder naam (bevinding O2).
+        # Hier gaat het alleen om de onvolledige maten.
         conn.execute(
             "INSERT INTO print_spec_versions (product_id, version_no, data, is_confirmed, source_note, created_by, created_at)"
-            " VALUES (?, 1, ?, 1, 'onvolledig', '', '2026-12-14T00:00:00.000Z')",
+            " VALUES (?, 1, ?, 1, 'onvolledig', 'Tester', '2026-12-14T00:00:00.000Z')",
             (DEFAULT_SPEC.product_id, '{"page_width_mm": 216.0}'),
         )
 
@@ -866,6 +870,7 @@ def test_text_of_only_invisible_characters_counts_as_no_text(backend: Backend, p
     plan = engine.build_plan(backend, project.id)
 
     assert "scene_without_text" in codes(plan.warnings)
+    assert "no_story_text" in codes(plan.errors)  # ook voor de regel "minstens één scène met tekst" (bevinding O8)
     assert all(page.texts == () and page.panels == () for page in plan.interior.pages if page.kind == "scene")
     assert plan.book.title == project.title  # de onzichtbare "titels" tellen niet: de projectnaam geldt
     assert (plan.book.subtitle, plan.book.closing_text) == ("", "")
@@ -874,11 +879,16 @@ def test_text_of_only_invisible_characters_counts_as_no_text(backend: Backend, p
 
 
 def test_scene_without_text_is_only_a_warning(backend: Backend, project: Project) -> None:
+    # Aangescherpt (audit 18-12-2026, bevinding O8): een boek waarin géén enkele scène tekst heeft, is
+    # nu blokkerend ("no_story_text", zie tests/test_integrity_export.py). Eén stille scène naast een
+    # scène mét tekst blijft een waarschuwing; daarom heeft dit boek nu ook een scène met tekst.
     scene, _image = add_scene(backend, project, text="")
-    set_layout(backend, project, {scene.id: {"template": "spread"}})
+    told, _image = add_scene(backend, project, "Met tekst", color="#335577")
+    set_layout(backend, project, {scene.id: {"template": "spread"}, told.id: {"template": "page"}})
     plan = engine.build_plan(backend, project.id)
 
     assert "scene_without_text" in codes(plan.warnings)
+    assert "scene_without_text" not in codes(plan.errors) and "no_story_text" not in codes(plan.findings)
     assert plan.interior.pages[2].texts == ()
 
 

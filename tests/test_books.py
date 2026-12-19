@@ -5,9 +5,11 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from engine_helpers import TEST_ACTOR, make_book
 from helpers import png_bytes
 
-from kinderboek.core import Backend, NotFoundError, Project, ValidationError
+from kinderboek import engine
+from kinderboek.core import Backend, BookExport, NotFoundError, Project, ValidationError
 from kinderboek.core.taxonomy import DEFAULT_BOOK_LAYOUT, DEFAULT_SCENE_LAYOUT
 
 PRODUCT = "boek_hc_21x21"
@@ -19,8 +21,9 @@ PRINTER_DIMENSIONS = {
     "cover_height_mm": 255,
     "cover_wrap_mm": 20,
 }
-PDF_A = b"%PDF-1.4\n% binnenwerk (testbestand)\n%%EOF\n"
-PDF_B = b"%PDF-1.4\n% omslag (testbestand)\n%%EOF\n"
+#: Een "PDF" die alleen met %PDF- begint. Vroeger kon record_export zo'n bestand als export vastleggen
+#: (audit 18-12-2026, bevinding O1); nu weigert de kern dat.
+FAKE_PDF = b"%PDF-1.4\n% geen boek (testbestand)\n%%EOF\n"
 
 
 # ------------------------------------------------------------------ opmaak
@@ -195,7 +198,11 @@ def test_confirming_requires_every_dimension_of_the_printer(backend: Backend, le
 
     # Onbevestigd vastleggen mag wél met een deel van de maten; de eigen marges zijn nooit verplicht.
     assert backend.books.save_print_spec(PRODUCT, data, confirmed=False).is_confirmed is False
-    assert backend.books.save_print_spec(PRODUCT, PRINTER_DIMENSIONS, confirmed=True, source_note="portal").is_confirmed
+    # Aangescherpt (bevinding O2): bevestigen kan alleen met de naam van wie bevestigt.
+    confirmed = backend.books.save_print_spec(
+        PRODUCT, PRINTER_DIMENSIONS, confirmed=True, source_note="portal", actor="Sanne"
+    )
+    assert confirmed.is_confirmed
 
 
 @pytest.mark.parametrize(
@@ -230,69 +237,85 @@ def test_database_refuses_to_change_print_spec_versions(backend: Backend) -> Non
 
 
 # ----------------------------------------------------------------- exports
+#
+# Aangescherpt (audit 18-12-2026, bevinding O1): een export kan niet meer los worden vastgelegd met
+# record_export en zelfgemaakte bestanden. Deze tests maken daarom een echt (klein) boek en exporteren
+# het via de exportpoort (engine.export_final -> begin_export + complete_export). De poort zelf wordt
+# getest in tests/test_integrity_export.py.
+
+
+def exported(backend: Backend, project: Project, **options) -> BookExport:
+    """Een klein, compleet boek, geëxporteerd langs de gewone weg."""
+    make_book(backend, project, ["spread"])
+    return engine.export_final(backend, project.id, actor=TEST_ACTOR, **options)
 
 
 def test_export_is_recorded_with_both_files(backend: Backend, project: Project) -> None:
-    layout = backend.books.save_layout(project.id, {})
-    spec = backend.books.save_print_spec(PRODUCT, PRINTER_DIMENSIONS, confirmed=True, source_note="test")
+    export = exported(backend, project, note="eerste proefdruk")
+    interior = backend.books.export_path(export, "interior").read_bytes()
+    cover = backend.books.export_path(export, "cover").read_bytes()
 
-    export = backend.books.record_export(
-        project.id,
-        interior_pdf=PDF_A,
-        cover_pdf=PDF_B,
-        page_count=24,
-        manifest={"product_id": PRODUCT, "warnings": []},
-        layout_version_id=layout.id,
-        print_spec_version_id=spec.id,
-        fingerprint="abc",
-        note="eerste proefdruk",
-        actor="Sanne",
-    )
-
-    assert export.page_count == 24
-    assert (export.interior_bytes, export.cover_bytes) == (len(PDF_A), len(PDF_B))
-    assert export.manifest == {"product_id": PRODUCT, "warnings": []}
-    assert (export.layout_version_id, export.print_spec_version_id) == (layout.id, spec.id)
-    assert backend.books.export_path(export, "interior").read_bytes() == PDF_A
-    assert backend.books.export_path(export, "cover").read_bytes() == PDF_B
-    assert (backend.books.read_export(export, "interior"), backend.books.read_export(export, "cover")) == (PDF_A, PDF_B)
+    assert (export.page_count, export.note, export.created_by, export.kind) == (24, "eerste proefdruk", TEST_ACTOR, "final")
+    assert (export.interior_bytes, export.cover_bytes) == (len(interior), len(cover))
+    assert interior.startswith(b"%PDF-") and cover.startswith(b"%PDF-")
+    assert export.manifest["page_count"] == 24 and export.manifest["project_id"] == project.id
+    assert export.layout_version_id == backend.books.get_layout(project.id).id
+    assert export.print_spec_version_id == backend.books.get_print_spec("boek_hc_21x21").id
+    assert (backend.books.read_export(export, "interior"), backend.books.read_export(export, "cover")) == (interior, cover)
     assert backend.books.get_export(export.id) == export
     assert backend.books.list_exports(project.id) == [export]
-    assert backend.projects.events(project.id)[0].action == "book.exported"
+    attempt = backend.books.get_export_attempt(export.attempt_id)
+    assert (attempt.status, attempt.export_id, attempt.created_by, attempt.reasons) == ("completed", export.id, TEST_ACTOR, [])
+    assert [event.action for event in backend.projects.events(project.id)[:2]] == ["book.exported", "book.export_started"]
     assert backend.check_integrity() == []
 
 
 def test_exports_are_listed_newest_first(backend: Backend, project: Project) -> None:
-    first = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
-    second = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=26, manifest={})
+    first = exported(backend, project)
+    second = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert [export.id for export in backend.books.list_exports(project.id)] == [second.id, first.id]
+    assert first.attempt_id != second.attempt_id  # elke export komt uit een eigen poging
 
 
-def test_export_rejects_invalid_input(backend: Backend, project: Project) -> None:
-    other = backend.projects.create("Ander boek")
-    foreign_layout = backend.books.save_layout(other.id, {})
-    good = {"interior_pdf": PDF_A, "cover_pdf": PDF_B, "page_count": 24, "manifest": {}}
+def test_the_old_way_of_recording_an_export_is_refused(backend: Backend, project: Project) -> None:
+    """record_export legde vroeger elke aangeleverde "PDF" vast; nu weigert hij altijd, en legt niets vast."""
+    make_book(backend, project, ["spread"])
+    layout = backend.books.get_layout(project.id)
+    spec = backend.books.get_print_spec("boek_hc_21x21")
 
-    with pytest.raises(ValidationError, match="geen PDF"):
-        backend.books.record_export(project.id, **{**good, "interior_pdf": b"<html>"})
-    with pytest.raises(ValidationError, match="geen PDF"):
-        backend.books.record_export(project.id, **{**good, "cover_pdf": b""})
-    with pytest.raises(ValidationError):
-        backend.books.record_export(project.id, **{**good, "page_count": 0})
-    with pytest.raises(ValidationError):
-        backend.books.record_export(project.id, **{**good, "manifest": "tekst"})
-    with pytest.raises(ValidationError, match="opmaakversie hoort niet"):
-        backend.books.record_export(project.id, **good, layout_version_id=foreign_layout.id)
-    with pytest.raises(NotFoundError):
-        backend.books.record_export(project.id, **good, print_spec_version_id=404)
-    with pytest.raises(NotFoundError):
-        backend.books.record_export(98765, **good)
+    with pytest.raises(ValidationError, match="exportpoort"):
+        backend.books.record_export(
+            project.id,
+            interior_pdf=FAKE_PDF,
+            cover_pdf=FAKE_PDF,
+            page_count=24,
+            manifest={},
+            layout_version_id=layout.id,
+            print_spec_version_id=spec.id,
+            actor=TEST_ACTOR,
+        )
     assert backend.books.list_exports(project.id) == []
+    assert backend.books.list_export_attempts(project.id) == []
+    assert list(backend.data_dir.rglob("*.pdf")) == []
+
+
+def test_beginning_an_export_checks_its_input(backend: Backend, project: Project) -> None:
+    with pytest.raises(NotFoundError):
+        backend.books.begin_export(98765, actor=TEST_ACTOR)
+    with pytest.raises(ValidationError, match="soort export"):
+        backend.books.begin_export(project.id, actor=TEST_ACTOR, kind="proef")
+    with pytest.raises(ValidationError, match="naam"):
+        backend.books.begin_export(project.id, actor="   ")
+    assert backend.books.list_export_attempts(project.id) == []
 
 
 def test_database_refuses_to_change_or_delete_exports(backend: Backend, project: Project) -> None:
-    export = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
-    for statement in ("UPDATE book_exports SET page_count = 99", "DELETE FROM book_exports"):
+    export = exported(backend, project)
+    for statement in (
+        "UPDATE book_exports SET page_count = 99",
+        "UPDATE book_exports SET attempt_id = NULL",
+        "DELETE FROM book_exports",
+    ):
         with pytest.raises(sqlite3.IntegrityError), backend.db.write() as conn:
             conn.execute(statement)
     with backend.db.write() as conn:  # archiveren mag wél
@@ -302,7 +325,7 @@ def test_database_refuses_to_change_or_delete_exports(backend: Backend, project:
 
 
 def test_integrity_check_reports_a_missing_export_file(backend: Backend, project: Project) -> None:
-    export = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+    export = exported(backend, project)
     backend.books.export_path(export, "cover").unlink()
 
     problems = backend.check_integrity()
@@ -313,9 +336,11 @@ def test_integrity_check_reports_a_missing_export_file(backend: Backend, project
 
 def test_damaged_or_missing_export_file_is_never_handed_out(backend: Backend, project: Project) -> None:
     """Wat naar de drukker gaat, moet het vastgelegde bestand zijn: liever een foutmelding dan een kapotte PDF."""
-    export = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
-    damaged = PDF_A.replace(b"binnenwerk", b"BINNENWERK")  # even groot, andere inhoud
-    backend.books.export_path(export, "interior").write_bytes(damaged)
+    export = exported(backend, project)
+    path = backend.books.export_path(export, "interior")
+    damaged = bytearray(path.read_bytes())
+    damaged[len(damaged) // 2] ^= 0xFF  # even groot, andere inhoud
+    path.write_bytes(bytes(damaged))
     backend.books.export_path(export, "cover").unlink()
 
     with pytest.raises(ValidationError, match="beschadigd"):
@@ -326,21 +351,28 @@ def test_damaged_or_missing_export_file_is_never_handed_out(backend: Backend, pr
 
 def test_new_export_repairs_a_damaged_file_with_the_same_content(backend: Backend, project: Project) -> None:
     """Dezelfde inhoud heeft dezelfde bestandsnaam: een nieuwe export mag niet naar een kapot bestand wijzen."""
-    first = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+    first = exported(backend, project)
     path = backend.books.export_path(first, "interior")
-    path.write_bytes(PDF_A.replace(b"binnenwerk", b"BINNENWERK"))
+    original = path.read_bytes()
+    damaged = bytearray(original)
+    damaged[len(damaged) // 2] ^= 0xFF
+    path.write_bytes(bytes(damaged))
     assert backend.check_integrity() != []
 
-    second = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+    second = engine.export_final(backend, project.id, actor=TEST_ACTOR)  # hetzelfde boek: precies dezelfde bestanden
 
     assert second.interior_sha256 == first.interior_sha256
-    assert path.read_bytes() == PDF_A
-    assert backend.books.read_export(first, "interior") == PDF_A
+    assert path.read_bytes() == original
+    assert backend.books.read_export(first, "interior") == original
     assert backend.check_integrity() == []
+    # Een herstel gebeurt nooit stilletjes: het staat in het logboek, bij de nieuwe export.
+    [repair] = [event for event in backend.projects.events(project.id) if event.action == "file.repaired"]
+    assert (repair.subject_type, repair.subject_id, repair.details["problem"]) == ("book_export", second.id, "corrupt")
+    assert repair.details["export_ids"] == [first.id, second.id]
 
 
 def test_unknown_export_part(backend: Backend, project: Project) -> None:
-    export = backend.books.record_export(project.id, interior_pdf=PDF_A, cover_pdf=PDF_B, page_count=24, manifest={})
+    export = exported(backend, project)
     with pytest.raises(ValidationError):
         backend.books.export_path(export, "rug")
     with pytest.raises(ValidationError):

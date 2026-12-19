@@ -712,6 +712,37 @@ PRINT_SPEC_PRINTER_FIELDS: tuple[str, ...] = (
 MAX_PRINT_SPEC_MM = 2000.0
 
 # ----------------------------------------------------------------------------
+# Exports
+# ----------------------------------------------------------------------------
+
+#: De soorten export. Nu alleen de definitieve drukbestanden. Een nieuwe soort (bijvoorbeeld een
+#: digitale proef-PDF voor de klant, zonder bevestigde maten) komt er samen met een nieuwe migratie:
+#: de database kent de soorten ook (trigger export_attempts_known_kind, migratie 0005).
+EXPORT_KINDS: dict[str, str] = {
+    "final": "Definitieve drukbestanden",
+}
+
+#: Hoe een exportpoging is afgelopen. "open" betekent: nooit afgesloten, bijvoorbeeld omdat de
+#: computer uitviel terwijl de bestanden werden gemaakt.
+EXPORT_ATTEMPT_STATUSES: dict[str, str] = {
+    "open": "Niet afgerond",
+    "completed": "Gelukt",
+    "blocked": "Tegengehouden",
+    "failed": "Mislukt (technische fout)",
+}
+
+#: Een open fout van deze ernst bij een beeld dat in het boek komt, houdt de definitieve export
+#: tegen. Een open fout die "Klein" of "Middel" is, geeft een waarschuwing.
+BLOCKING_ISSUE_SEVERITIES: frozenset[str] = frozenset({"high"})
+
+#: Luidt de laatste beoordeling van een beeld dat in het boek komt zo, dan gaat de definitieve
+#: export niet door.
+BLOCKING_REVIEW_VERDICTS: frozenset[str] = frozenset({"rejected"})
+
+#: Luidt de laatste beoordeling zo, dan geeft de controle vóór het drukken een waarschuwing.
+WARNING_REVIEW_VERDICTS: frozenset[str] = frozenset({"needs_changes"})
+
+# ----------------------------------------------------------------------------
 # Logboek
 # ----------------------------------------------------------------------------
 
@@ -750,7 +781,10 @@ EVENT_LABELS: dict[str, str] = {
     "issue.status_changed": "Afhandeling van fout gewijzigd",
     "snapshot.created": "Snapshot van de Story Bible gemaakt",
     "book.layout_saved": "Opmaak van het boek opgeslagen",
+    "book.export_started": "Export gestart",
     "book.exported": "Drukklare PDF's geëxporteerd",
+    "book.export_blocked": "Export tegengehouden",
+    "book.export_failed": "Export mislukt (technische fout)",
     "print_spec.saved": "Drukspecificatie vastgelegd",
 }
 

@@ -14,7 +14,11 @@ het Production Lab precies dezelfde boeken als de latere webshop.
     backend = Backend()
     plan = engine.build_plan(backend, project_id)       # pagina's + bevindingen
     if plan.can_export:
-        export = engine.export_final(backend, project_id, actor="Sanne")
+        export = engine.export_final(backend, project_id, actor="Sanne")   # zonder naam: geen export
+
+Een export gaat altijd door de exportpoort van de kern (``backend.books.begin_export`` en
+``complete_export``): de kern controleert zelf nog eens of het boek klaar is en legt elke poging
+vast, ook een tegengehouden of mislukte (``backend.books.list_export_attempts``).
 
 Onderdelen:
 

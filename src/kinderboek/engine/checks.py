@@ -5,16 +5,21 @@ Twee soorten bevindingen:
 - ``error``    een **blokkerende fout**. Zolang er één is, wordt er geen definitieve export gemaakt.
 - ``warning``  een waarschuwing: het boek kan gedrukt worden, maar een mens moet er even naar kijken.
 
-Dit zijn uitsluitend technische controles met gewone, voorspelbare code (ontbreekt er een beeld,
-is de resolutie genoeg, past de tekst, kloppen de maten). Of een illustratie inhoudelijk góéd is,
-beoordeelt een mens in het Production Lab.
+Dit zijn controles met gewone, voorspelbare code (ontbreekt er een beeld, is de resolutie genoeg,
+past de tekst, kloppen de maten). Of een illustratie inhoudelijk góéd is, beoordeelt een mens in het
+Production Lab. Wat die mens vastlegt, telt hier wel mee (audit 18-12-2026, bevinding O3): een beeld
+in het boek met een afkeurende laatste beoordeling, een open fout met ernst "Ernstig" of een bestand
+dat elders is afgekeurd, houdt de export tegen. Die regel staat in de kern (``core.books.review_findings``),
+zodat de exportpoort van de kern precies hetzelfde toetst.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ..core.models import Scene
+from ..core.books import review_findings
+from ..core.models import ImageRecord, ImageReviewState, Scene
 from . import fonts
 from .layout import TEMPLATE_PAGES, BookInput, InteriorLayout, Page, PlacedImage
 from .printspec import PORTAL_READ_ON, SOURCE_PORTAL, pixels_for
@@ -71,9 +76,19 @@ class Finding:
         return self.severity == ERROR
 
 
-def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[Finding]:
-    """Alle bevindingen voor dit boek, blokkerende fouten eerst."""
+def check_book(
+    book: BookInput,
+    interior: InteriorLayout,
+    cover: Page,
+    reviews: Mapping[int, ImageReviewState] | None = None,
+) -> list[Finding]:
+    """Alle bevindingen voor dit boek, blokkerende fouten eerst.
+
+    ``reviews`` is per beeld wat beoordelaars hebben vastgelegd (``backend.books.review_state``).
+    ``build_plan`` geeft dat altijd mee; zonder (``None``) tellen beoordelingen en fouten niet mee.
+    """
     spec = book.spec
+    reviews = reviews or {}
     found: list[Finding] = []
 
     # --- de drukspecificatie zelf
@@ -159,6 +174,19 @@ def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[F
             found.append(
                 Finding(WARNING, "scene_without_text", f"Deze scène heeft geen verhaaltekst.{extra}", where, first_page, item.scene.id)
             )
+        if item.image is not None:
+            found.extend(_review_findings(item.image, reviews, where, first_page, item.scene.id))
+    # Eén scène zonder tekst kan een bewuste keuze zijn (een stille dubbele pagina). Een boek waarin
+    # géén enkele scène tekst heeft, is bijna zeker een vergissing (audit 18-12-2026, bevinding O8).
+    if book.scenes and not any(item.story_text for item in book.scenes):
+        found.append(
+            Finding(
+                ERROR,
+                "no_story_text",
+                "Geen enkele scène heeft verhaaltekst. Een boek zonder één woord verhaal wordt niet definitief "
+                "geëxporteerd (een preview of proef kan wel). Vul de tekst in bij Verhaal en scènes.",
+            )
+        )
 
     # --- per pagina van het binnenwerk
     seen: set[tuple] = set()
@@ -175,9 +203,32 @@ def check_book(book: BookInput, interior: InteriorLayout, cover: Page) -> list[F
         found.append(Finding(ERROR, "cover_image_missing", message, "Omslag", 0))
     for note in book.cover_image_notes:
         found.append(Finding(WARNING, "image_converted", note, "Omslag", 0))
+    scene_images = {item.image.id for item in book.scenes if item.image is not None}
+    if book.cover_image is not None and book.cover_image.id not in scene_images:  # anders al gemeld bij de scène
+        found.extend(_review_findings(book.cover_image, reviews, "Omslag", 0, None))
     found.extend(_check_page(cover, book, seen))
 
     return sorted(found, key=lambda finding: 0 if finding.blocking else 1)  # stabiel: verder in boekvolgorde
+
+
+def _review_findings(
+    image: ImageRecord,
+    reviews: Mapping[int, ImageReviewState],
+    where: str,
+    page: int | None,
+    scene_id: int | None,
+) -> list[Finding]:
+    """Wat beoordelingen en open fouten bij dit beeld betekenen voor het drukken.
+
+    De regel zelf staat in de kern (``core.books.review_findings``), zodat de exportpoort hetzelfde toetst.
+    """
+    state = reviews.get(image.id)
+    if state is None:
+        return []
+    return [
+        Finding(severity, code, f"Afbeelding #{image.id}: {message}", where, page, scene_id)
+        for severity, code, message in review_findings(state)
+    ]
 
 
 def _check_page(page: Page, book: BookInput, seen: set[tuple]) -> list[Finding]:

@@ -13,6 +13,7 @@ from engine_helpers import (
     PAGE_150,
     PAGE_300,
     SPREAD_300,
+    TEST_ACTOR,
     add_scene,
     codes,
     confirm_spec,
@@ -396,6 +397,9 @@ def test_unreadable_file_cannot_be_measured() -> None:
 
 
 # ------------------------------------------------------- definitieve export
+#
+# Aangescherpt (audit 18-12-2026, bevinding O2): exporteren kan niet meer zonder naam. Daarom geven
+# alle exports in deze tests een (fictieve) naam mee; zonder naam: zie tests/test_integrity_export.py.
 
 
 def test_export_is_refused_while_there_are_blocking_errors(backend: Backend, project: Project) -> None:
@@ -456,7 +460,7 @@ def test_export_measures_a_page_that_is_not_square_the_right_way_round(backend: 
     make_book(backend, project, ["spread", "page"], dpi=300)
     confirm_spec(backend, **NOT_SQUARE)
 
-    export = engine.export_final(backend, project.id)  # zou tegengehouden worden als het nameten x en y verwisselt
+    export = engine.export_final(backend, project.id, actor=TEST_ACTOR)  # zou tegengehouden worden als het nameten x en y verwisselt
 
     assert export.manifest["interior_pdf"]["page_sizes_mm"] == [[220.0, 216.0]]
     report = inspect_pdf(backend.books.export_path(export, "interior").read_bytes())
@@ -466,7 +470,7 @@ def test_export_measures_a_page_that_is_not_square_the_right_way_round(backend: 
 
 def test_export_keeps_the_warnings_it_was_made_with(backend: Backend, project: Project) -> None:
     make_book(backend, project, ["spread"])  # 150 DPI: mag, maar met een waarschuwing
-    export = engine.export_final(backend, project.id)
+    export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
     assert {entry["code"] for entry in export.manifest["warnings"]} == {"blank_pages", "image_below_target_resolution"}
 
@@ -478,7 +482,7 @@ def test_export_is_refused_when_a_file_does_not_measure_up(
     monkeypatch.setattr(book_module, "render_cover", lambda *args, **kwargs: plain_pdf(480, 255))
 
     with pytest.raises(engine.ExportBlocked) as blocked:
-        engine.export_final(backend, project.id)
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
     assert codes(blocked.value.findings) == ["pdf_page_size"]
     assert "Omslag" in blocked.value.findings[0].message
@@ -497,7 +501,7 @@ def test_export_checks_every_source_file_against_its_recorded_hash(backend: Back
 
     assert engine.build_plan(backend, project.id).can_export  # de snelle controle ziet dit niet ...
     with pytest.raises(engine.ExportBlocked) as blocked:  # ... de export rekent elk bestand na
-        engine.export_final(backend, project.id)
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
     assert codes(blocked.value.findings) == ["image_missing"]
     assert blocked.value.findings[0].scene_id == scenes[1].id
@@ -506,7 +510,7 @@ def test_export_checks_every_source_file_against_its_recorded_hash(backend: Back
     assert list(backend.data_dir.rglob("*.pdf")) == []
 
     path.write_bytes(original)
-    assert engine.export_final(backend, project.id).page_count == 24
+    assert engine.export_final(backend, project.id, actor=TEST_ACTOR).page_count == 24
 
 
 def test_export_checks_the_cover_image_against_its_recorded_hash(backend: Backend, project: Project) -> None:
@@ -517,7 +521,7 @@ def test_export_checks_the_cover_image_against_its_recorded_hash(backend: Backen
     backend.images.path(cover).write_bytes(bytes(data))
 
     with pytest.raises(engine.ExportBlocked) as blocked:
-        engine.export_final(backend, project.id)
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
     assert codes(blocked.value.findings) == ["cover_image_missing"]
     assert backend.books.list_exports(project.id) == []

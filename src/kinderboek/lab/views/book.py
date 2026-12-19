@@ -7,13 +7,15 @@ webshop gebruikt precies dezelfde functies.
 
 from __future__ import annotations
 
+import errno
 import io
 
 import streamlit as st
 
 from kinderboek import engine
 from kinderboek.core import Backend, KinderboekError, taxonomy
-from kinderboek.core.models import BookExport, Project
+from kinderboek.core.books import confirmed_by_name
+from kinderboek.core.models import BookExport, ExportAttempt, Project
 from kinderboek.engine import BookPlan, Finding, preview
 from kinderboek.engine.printspec import PORTAL_READ_ON, SOURCE_PORTAL
 
@@ -37,6 +39,17 @@ _FACT_STATUS = {
 #: De marges die we zelf kiezen; de maten die de drukker bepaalt staan in taxonomy.PRINT_SPEC_PRINTER_FIELDS.
 _OWN_FIELDS = tuple(key for key in taxonomy.PRINT_SPEC_FIELDS if key not in taxonomy.PRINT_SPEC_PRINTER_FIELDS)
 
+#: Kleur per status van een exportpoging; de labels staan in taxonomy.EXPORT_ATTEMPT_STATUSES.
+_ATTEMPT_COLORS = {"completed": "green", "blocked": "red", "failed": "red", "open": "gray"}
+
+#: Veelvoorkomende fouten van het besturingssysteem bij het opslaan, in gewone taal.
+_OS_PROBLEMS = {
+    errno.ENOSPC: "de schijf is vol",
+    errno.EACCES: "er is geen toestemming om in de datamap te schrijven",
+    errno.EPERM: "er is geen toestemming om in de datamap te schrijven",
+    errno.EROFS: "de datamap kan alleen gelezen worden",
+}
+
 
 def render() -> None:
     project = ui.require_project()
@@ -58,6 +71,37 @@ def render() -> None:
         _export(b, project, plan)
     else:
         _preview(b, project, plan)
+
+
+# ----------------------------------------------------------------------------
+# Wie doet het
+# ----------------------------------------------------------------------------
+
+
+def _name_input(label: str, key: str, *, doing: str, disabled: bool = False) -> str:
+    """De naam van wie dit doet: uit de zijbalk (“Je naam”), of hier gevraagd als die nog leeg is.
+
+    Bij het bevestigen van de maten en bij een export legt de backend vast wie dat deed, en zonder
+    naam weigert hij (bevinding O2). Dit scherm vraagt de naam daarom vooraf.
+    """
+    name = ui.actor().strip()
+    if name:
+        return name
+    value = st.text_input(
+        label,
+        key=key,
+        placeholder="Bijv. Sanne",
+        disabled=disabled,
+        help=f"Bij {doing} wordt vastgelegd wie dat deed. Je naam wordt daarna ook onthouden, links bij “Je naam”.",
+    )
+    return (value or "").strip()
+
+
+def _remember_name(b: Backend, name: str) -> None:
+    """Onthoud een hier ingevulde naam, net als het veld “Je naam” in de zijbalk."""
+    if name and name != ui.actor():
+        st.session_state["actor_name"] = name
+        b.settings.set("actor_name", name)
 
 
 # ----------------------------------------------------------------------------
@@ -213,6 +257,9 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
     scenes = [item.scene for item in plan.book.scenes]
     version_no = saved.version_no if saved else 0
     prefix = f"book_{project.id}_v{version_no}"
+    # Een afgerond of gearchiveerd project: de opmaak ligt vast (de reden staat al bovenaan, page_header).
+    # Exporteren kan nog wel.
+    locked = bool(b.projects.edit_lock(project.id))
 
     if saved is None:
         st.info(
@@ -349,7 +396,7 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             }
 
         note = ui.change_note_input(f"{prefix}__note")
-        submitted = st.form_submit_button("Opmaak opslaan", type="primary", icon=":material/save:")
+        submitted = st.form_submit_button("Opmaak opslaan", type="primary", icon=":material/save:", disabled=locked)
 
     if submitted:
         data = {
@@ -374,10 +421,10 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             ui.report_saved("Opmaak", saved.version_no if saved else None, stored.version_no)
             st.rerun()
 
-    _layout_history(b, project, current_no=version_no)
+    _layout_history(b, project, current_no=version_no, locked=locked)
 
 
-def _layout_history(b: Backend, project: Project, *, current_no: int) -> None:
+def _layout_history(b: Backend, project: Project, *, current_no: int, locked: bool) -> None:
     history = b.books.layout_history(project.id)
     if len(history) < 2:
         return
@@ -391,7 +438,9 @@ def _layout_history(b: Backend, project: Project, *, current_no: int) -> None:
             if version.change_note:
                 line += f" · {ui.esc(version.change_note)}"
             columns[0].caption(line)
-            if columns[1].button("Terugzetten", key=f"book_restore_{version.id}", icon=":material/restore:"):
+            if columns[1].button(
+                "Terugzetten", key=f"book_restore_{version.id}", icon=":material/restore:", disabled=locked
+            ):
                 with ui.error_box():
                     restored = b.books.save_layout(
                         project.id,
@@ -423,10 +472,19 @@ def _spec(b: Backend, plan: BookPlan) -> None:
         rows.append(f"| {ui.esc(fact.label)} | {ui.esc(fact.value)} | {ui.badge(label, color)} | {ui.esc(fact.source)} |")
     st.markdown("\n".join(rows))
 
+    stored = b.books.get_print_spec(spec.product_id)
     st.subheader("Maten bevestigen", anchor=False)
     if spec.dimensions_confirmed:
-        st.success(f"De maten zijn bevestigd. Bron: {ui.esc(spec.source_note)}", icon=":material/verified:")
+        who = f" door {ui.esc(stored.created_by)}" if stored is not None and stored.created_by else ""
+        st.success(f"De maten zijn bevestigd{who}. Bron: {ui.esc(spec.source_note)}", icon=":material/verified:")
     else:
+        if stored is not None and stored.is_confirmed and not confirmed_by_name(stored):
+            # Van vóór de regel dat een bevestiging een naam vraagt (bevinding O2): die telt niet.
+            st.warning(
+                "Deze maten zijn eerder als bevestigd vastgelegd, maar zonder naam. Een bevestiging telt alleen met "
+                "de naam van wie bevestigde: bevestig ze hieronder opnieuw.",
+                icon=":material/person:",
+            )
         if spec.has_portal_values:
             where = (
                 f"De maten hieronder zijn op {PORTAL_READ_ON} overgenomen uit {SOURCE_PORTAL}. Vergelijk ze met "
@@ -447,7 +505,6 @@ def _spec(b: Backend, plan: BookPlan) -> None:
         "de opmaak. Bevestigen kan alleen met alle vijf de maten van de drukker."
     )
 
-    stored = b.books.get_print_spec(spec.product_id)
     prefix = f"book_spec_v{stored.version_no if stored else 0}"
     values: dict[str, float] = {}
     lowest, highest = 0.1, taxonomy.MAX_PRINT_SPEC_MM
@@ -479,12 +536,22 @@ def _spec(b: Backend, plan: BookPlan) -> None:
             value=spec.dimensions_confirmed,
             key=f"{prefix}__confirmed",
         )
+        actor = _name_input("Wie bevestigt deze maten?", f"{prefix}__actor", doing="het bevestigen van de maten")
         submitted = st.form_submit_button("Maten vastleggen", type="primary", icon=":material/save:")
-    if submitted:
+    if submitted and confirmed and not actor:
+        # Geen lege naam naar de backend sturen (die zou weigeren): eerst om de naam vragen.
+        st.error(
+            "Vul eerst je naam in bij “Wie bevestigt deze maten?”: bij het bevestigen wordt vastgelegd wie dat "
+            "deed. Er is niets vastgelegd.",
+            icon=":material/person:",
+        )
+    elif submitted:
         with ui.error_box():
             version = b.books.save_print_spec(
-                spec.product_id, values, confirmed=confirmed, source_note=source_note, actor=ui.actor()
+                spec.product_id, values, confirmed=confirmed, source_note=source_note, actor=actor
             )
+            if version.is_confirmed:
+                _remember_name(b, actor)
             state = "bevestigd" if version.is_confirmed else "nog niet bevestigd"
             ui.flash(f"Maten vastgelegd als versie {version.version_no} ({state}).")
             st.rerun()
@@ -493,7 +560,12 @@ def _spec(b: Backend, plan: BookPlan) -> None:
     if history:
         with st.expander(f"Vastgelegde versies ({len(history)})", icon=":material/history:"):
             for version in history:
-                state = "bevestigd" if version.is_confirmed else "niet bevestigd"
+                if confirmed_by_name(version):
+                    state = "bevestigd"
+                elif version.is_confirmed:
+                    state = "bevestigd zonder naam (telt niet)"
+                else:
+                    state = "niet bevestigd"
                 line = f"{ui.version_caption(version.version_no, version.created_at, version.created_by)} · {state}"
                 if version.source_note:
                     line += f" · {ui.esc(version.source_note)}"
@@ -566,6 +638,9 @@ def _export(b: Backend, project: Project, plan: BookPlan) -> None:
                 "Los die eerst op; ze staan bovenaan dit scherm bij Controle.",
                 icon=":material/block:",
             )
+        actor = _name_input(
+            "Wie exporteert?", f"book_export_actor_{project.id}", doing="een export", disabled=bool(blocked)
+        )
         note = st.text_input(
             "Notitie bij deze export (optioneel)",
             key=ui.form_key(f"book_export_note_{project.id}"),
@@ -579,22 +654,57 @@ def _export(b: Backend, project: Project, plan: BookPlan) -> None:
             disabled=bool(blocked),
             key=f"book_export_{project.id}",
         ):
-            try:
-                with st.spinner("De drukklare PDF's worden gemaakt en nagemeten …"):
-                    export = engine.export_final(b, project.id, note=note, actor=ui.actor())
-            except engine.ExportBlocked as exc:
-                # Tegengehouden bij het narekenen van de bronbestanden of het nameten van de PDF's: er is niets vastgelegd.
-                st.error(ui.esc(exc), icon=":material/error:")
-                for finding in exc.findings:
-                    st.markdown(_finding_line(finding))
-            except KinderboekError as exc:
-                st.error(ui.esc(exc), icon=":material/error:")
+            if actor:
+                _remember_name(b, actor)
+                _make_export(b, project, note=note, actor=actor)
             else:
-                ui.reset_form(f"book_export_note_{project.id}")
-                ui.flash(f"Export #{export.id} is gemaakt en vastgelegd.")
-                st.rerun()
+                # Geen lege naam naar de backend sturen (die zou weigeren): eerst om de naam vragen.
+                st.error(
+                    "Vul eerst je naam in bij “Wie exporteert?”: bij een export wordt vastgelegd wie die maakte. "
+                    "Er is niets vastgelegd.",
+                    icon=":material/person:",
+                )
 
     _exports(b, project, plan, title)
+    _attempts(b, project)
+
+
+def _make_export(b: Backend, project: Project, *, note: str, actor: str) -> None:
+    """Maak de definitieve export. Elke afloop geeft een gewone melding, nooit een kale foutmelding.
+
+    Gaat het mis, dan is er geen export vastgelegd; de poging staat dan met de reden in het logboek
+    en bij “Eerdere pogingen”.
+    """
+    try:
+        with st.spinner("De drukklare PDF's worden gemaakt en nagemeten …"):
+            export = engine.export_final(b, project.id, note=note, actor=actor)
+    except engine.ExportBlocked as exc:
+        # Tegengehouden door de controle, bij het narekenen van de bronbestanden, bij het nameten van
+        # de PDF's of door de kern zelf.
+        st.error(ui.esc(exc), icon=":material/error:")
+        for finding in exc.findings:
+            st.markdown(_finding_line(finding))
+    except KinderboekError as exc:
+        st.error(ui.esc(exc), icon=":material/error:")
+    except OSError as exc:  # bevinding O15: bijvoorbeeld een volle schijf
+        st.error(
+            f"Het maken of opslaan van de bestanden is mislukt: {ui.esc(_os_problem(exc))}. Er is geen export "
+            "vastgelegd; de mislukte poging staat in het logboek. Los het probleem op (maak bijvoorbeeld ruimte vrij "
+            "op de schijf) en probeer het daarna opnieuw.",
+            icon=":material/error:",
+        )
+    else:
+        ui.reset_form(f"book_export_note_{project.id}")
+        ui.flash(f"Export #{export.id} is gemaakt en vastgelegd.")
+        st.rerun()
+
+
+def _os_problem(exc: OSError) -> str:
+    """Wat het besturingssysteem meldde, zo veel mogelijk in gewone taal."""
+    if exc.errno in _OS_PROBLEMS:
+        return _OS_PROBLEMS[exc.errno]
+    detail = exc.strerror or str(exc) or type(exc).__name__
+    return f"het besturingssysteem meldde “{detail}”"
 
 
 def _exports(b: Backend, project: Project, plan: BookPlan, title: str) -> None:
@@ -628,6 +738,36 @@ def _exports(b: Backend, project: Project, plan: BookPlan, title: str) -> None:
             # De bestanden kunnen groot zijn: pas inlezen als erom gevraagd wordt.
             if st.toggle("Bestanden klaarzetten om te downloaden", key=f"book_export_files_{export.id}"):
                 _export_downloads(b, export, export.manifest.get("title") or title)
+
+
+def _attempts(b: Backend, project: Project) -> None:
+    """Alle exportpogingen, ook de tegengehouden en mislukte (bevinding O12): er verdwijnt er geen."""
+    attempts = b.books.list_export_attempts(project.id)
+    if not attempts:
+        return
+    with st.expander(f"Eerdere pogingen ({len(attempts)})", icon=":material/history:"):
+        st.caption(
+            "Elke definitieve export begint als poging. Ook een poging die werd tegengehouden of mislukte, blijft "
+            "bewaard, met de reden. Je vindt ze ook in het logboek."
+        )
+        for attempt in attempts:
+            _attempt_line(attempt)
+
+
+def _attempt_line(attempt: ExportAttempt) -> None:
+    label = taxonomy.EXPORT_ATTEMPT_STATUSES.get(attempt.status, attempt.status)
+    line = f"{ui.badge(label, _ATTEMPT_COLORS.get(attempt.status, 'gray'))} **Poging #{attempt.id}**"
+    line += f" · {ui.fmt_dt(attempt.created_at)} · {ui.esc(attempt.created_by)}"
+    if attempt.export_id is not None:
+        line += f" · werd export #{attempt.export_id}"
+    st.markdown(line)
+    if attempt.status == "open":
+        st.caption(
+            "Nog bezig, of niet afgerond (bijvoorbeeld omdat het programma tijdens het maken stopte). Er is van deze "
+            "poging geen export vastgelegd."
+        )
+    for reason in attempt.reasons:
+        st.caption(f"- {ui.esc(reason.get('where', ''))}: {ui.esc(reason.get('message', ''))}")
 
 
 def _export_downloads(b: Backend, export: BookExport, title: str) -> None:

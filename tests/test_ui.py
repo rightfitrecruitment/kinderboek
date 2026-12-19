@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
+from engine_helpers import TEST_ACTOR, confirm_spec
 from helpers import png_bytes
 from streamlit.testing.v1 import AppTest
 
@@ -163,10 +164,20 @@ def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
     layout = Backend(data_dir).books.get_layout(project.id)
     assert (layout.version_no, layout.data["font_size"]) == (2, 18)
 
-    # 3. Bevestigen zonder bron wordt geweigerd; met bron ligt het vast.
+    # 3. Bevestigen zonder naam of zonder bron wordt geweigerd; met beide ligt het vast.
+    #    Aangescherpt (bevinding O2): bevestigen vraagt ook een naam. Staat er geen naam in de zijbalk,
+    #    dan vraagt het formulier erom en stuurt het geen lege naam naar de backend.
     at = open_book(project.id, "spec")
     confirm = "Ik heb deze maten overgenomen uit de officiële aanleverspecificatie van de drukker"
     widget(at.checkbox, confirm).check()
+    widget(at.text_input, "Waar komen deze maten vandaan?").set_value("test: maten uit de portal")
+    widget(at.button, "Maten vastleggen").click()
+    at.run()
+    assert "Vul eerst je naam in" in " ".join(error.value for error in at.error)
+    assert Backend(data_dir).books.get_print_spec(DEFAULT_SPEC.product_id) is None
+
+    widget(at.text_input, "Waar komen deze maten vandaan?").set_value("")
+    widget(at.text_input, "Wie bevestigt deze maten?").set_value("Tester")
     widget(at.button, "Maten vastleggen").click()
     at.run()
     assert [error.value for error in at.error] != []
@@ -176,7 +187,10 @@ def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
     widget(at.button, "Maten vastleggen").click()
     at.run()
     assert problems(at) == []
-    assert Backend(data_dir).books.get_print_spec(DEFAULT_SPEC.product_id).is_confirmed
+    spec = Backend(data_dir).books.get_print_spec(DEFAULT_SPEC.product_id)
+    assert (spec.is_confirmed, spec.created_by) == (True, "Tester")
+    # De naam wordt onthouden, zoals bij het veld in de zijbalk.
+    assert Backend(data_dir).settings.get("actor_name") == "Tester"
 
     # 4. Nu maakt de knop de twee PDF-bestanden en legt ze vast.
     at = open_book(project.id, "export")
@@ -188,6 +202,7 @@ def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
     (export,) = backend.books.list_exports(project.id)
     assert export.page_count == 24
     assert export.layout_version_id == layout.id
+    assert export.created_by == "Tester"
     for part in ("interior", "cover"):
         assert backend.books.export_path(export, part).read_bytes().startswith(b"%PDF-")
     assert backend.check_integrity() == []
@@ -217,8 +232,11 @@ def test_book_screen_reports_damaged_files_instead_of_breaking(data_dir: Path, m
     backend = Backend(data_dir)
     project = create_demo_book(backend, dpi=150)
     data = {key: getattr(DEFAULT_SPEC, key) for key in ("page_width_mm", "page_height_mm", "cover_base_width_mm", "cover_height_mm", "cover_wrap_mm")}
-    backend.books.save_print_spec(DEFAULT_SPEC.product_id, data, confirmed=True, source_note="test: maten uit de portal")
-    export = engine.export_final(backend, project.id)
+    # Aangescherpt (bevinding O2): bevestigen en exporteren kan alleen met een naam.
+    backend.books.save_print_spec(
+        DEFAULT_SPEC.product_id, data, confirmed=True, source_note="test: maten uit de portal", actor="Tester"
+    )
+    export = engine.export_final(backend, project.id, actor="Tester")
     files_ready = {f"book_export_files_{export.id}": True}
 
     # 1. Een gave export: beide bestanden staan klaar om te downloaden.
@@ -245,6 +263,114 @@ def test_book_screen_reports_damaged_files_instead_of_breaking(data_dir: Path, m
         assert problems(at) == [], section
         assert "niet meer het bestand dat is geïmporteerd" in " ".join(element.value for element in at.markdown)
     assert widget(open_book(project.id, "export").button, "Drukklare PDF's maken").disabled
+
+
+def test_book_export_asks_for_a_name_instead_of_sending_none(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bevinding O2: zonder naam in de zijbalk vraagt het scherm erom; er gaat geen lege naam naar de backend."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    confirm_spec(backend)
+    label = "Drukklare PDF's maken"
+
+    at = open_book(project.id, "export")
+    assert problems(at) == []
+    widget(at.button, label).click()
+    at.run()
+    assert "Vul eerst je naam in" in " ".join(error.value for error in at.error)
+    assert backend.books.list_export_attempts(project.id) == []  # er is niet eens een poging begonnen
+
+    widget(at.text_input, "Wie exporteert?").set_value("Tester")
+    widget(at.button, label).click()
+    at.run()
+    assert problems(at) == []
+    (export,) = backend.books.list_exports(project.id)
+    assert export.created_by == "Tester"
+    assert backend.settings.get("actor_name") == "Tester"  # onthouden, zoals het veld in de zijbalk
+
+
+def test_book_screen_shows_blocked_export_attempts_and_the_logbook_too(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bevinding O12: een tegengehouden poging verdwijnt niet; het scherm en het logboek tonen hem met de reden."""
+    from kinderboek import engine
+
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    confirm_spec(backend)
+    image = engine.build_plan(backend, project.id).book.scenes[0].image
+    issue = backend.reviews.add_issue(image.id, "character", "high", "Testfout: de hoofdpersoon heeft drie armen")
+    with pytest.raises(engine.ExportBlocked):
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    assert problems(at) == []
+    assert widget(at.button, "Drukklare PDF's maken").disabled  # de open fout blokkeert ook de knop
+    assert [expander.label for expander in at.expander if expander.label.startswith("Eerdere pogingen")] == [
+        "Eerdere pogingen (1)"
+    ]
+    shown = unescape(" ".join(element.value for element in (*at.markdown, *at.caption)))
+    assert "Tegengehouden" in shown and "Poging #1" in shown
+    assert f"fout #{issue.id}" in shown and "drie armen" in shown
+
+    at = open_page("history", project.id)
+    at.session_state[f"history_section_{project.id}"] = "log"
+    at.run()
+    assert problems(at) == []
+    log = " ".join(at.dataframe[0].value["Wat"])
+    assert "Export gestart: poging #1" in log
+    assert "Export tegengehouden: poging #1" in log and "drie armen" in log
+
+
+def test_book_export_reports_a_full_disk_in_plain_dutch(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bevinding O15: een fout van het besturingssysteem (hier: schijf vol) is een gewone melding, geen kapot scherm."""
+    import errno
+
+    from kinderboek.core.filestore import FileStore
+
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    confirm_spec(backend)
+
+    def disk_full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(FileStore, "store_pdf", disk_full)
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    widget(at.button, "Drukklare PDF's maken").click()
+    at.run()
+    assert [element.value for element in at.exception] == []
+    shown = unescape(" ".join(error.value for error in at.error))
+    assert "de schijf is vol" in shown and "Er is geen export vastgelegd" in shown
+    assert backend.books.list_exports(project.id) == []
+    (attempt,) = backend.books.list_export_attempts(project.id)
+    assert attempt.status == "failed"
+    assert "No space left on device" in attempt.reasons[0]["message"]
+
+
+def test_book_screen_of_a_completed_project_locks_the_layout_but_still_exports(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Een afgerond project: de opmaak ligt vast (de backend weigert opslaan), exporteren kan nog wel."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    confirm_spec(backend)
+    for status in ("in_production", "in_review", "completed"):
+        backend.projects.update(project.id, status=status)
+
+    at = open_book(project.id, "layout", actor_name=TEST_ACTOR)
+    assert problems(at) == []
+    assert widget(at.button, "Opmaak opslaan").disabled
+    assert "afgerond" in " ".join(warning.value for warning in at.warning)
+
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    widget(at.button, "Drukklare PDF's maken").click()
+    at.run()
+    assert problems(at) == []
+    assert len(backend.books.list_exports(project.id)) == 1
 
 
 def test_book_layout_form_says_when_the_chosen_cover_image_was_rejected(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:

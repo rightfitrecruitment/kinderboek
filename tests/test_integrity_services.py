@@ -1199,8 +1199,9 @@ def test_a_completed_project_refuses_content_writes_until_it_is_reopened(backend
         with pytest.raises(ValidationError, match="Dit project is afgerond; de inhoud kan niet meer worden gewijzigd"):
             write()
         assert database_state(backend) == before, name  # niets veranderd, ook geen logregel
-    # De opmaak: de database weigert het (books.py meldt het nog niet zelf in gewone taal).
-    with pytest.raises((ValidationError, sqlite3.IntegrityError), match="afgerond"):
+    # De opmaak. Aangescherpt (exportpoort): books.py meldt het nu zelf in gewone taal (require_editable),
+    # in plaats van dat pas de database het weigert.
+    with pytest.raises(ValidationError, match="Dit project is afgerond; de inhoud kan niet meer worden gewijzigd"):
         backend.books.save_layout(project.id, {"title": "Een andere titel"})
     assert database_state(backend) == before
     assert backend.projects.edit_lock(project.id).startswith("Dit project is afgerond")
@@ -1210,12 +1211,26 @@ def test_a_completed_project_refuses_content_writes_until_it_is_reopened(backend
     issue = backend.reviews.add_issue(image.id, "clothing", "low", "De sjaal is iets te blauw.")
     backend.reviews.set_issue_status(issue.id, "wont_fix", resolution_note="Geaccepteerd voor deze druk.")
     assert backend.snapshots.create(project.id, "Eindversie").version_no == 1
+    # Exporteren blijft mogelijk: de exportpoort zit niet op slot (de inhoud ligt dan juist vast).
+    # Aangepast (exportpoort, audit 18-12-2026, bevinding O1): zelfgemaakte bestanden vastleggen met
+    # record_export kan niet meer. Dit boek is niet compleet, dus de kern houdt de poging tegen en legt
+    # haar vast. Een geslaagde export van een afgerond project, en het teruglezen ervan, staan in
+    # tests/test_integrity_export.py.
     interior = b"%PDF-1.4\n% binnenwerk (fictief)\n%%EOF\n"
     cover = b"%PDF-1.4\n% omslag (fictief)\n%%EOF\n"
-    export = backend.books.record_export(
-        project.id, interior_pdf=interior, cover_pdf=cover, page_count=24, manifest={}
-    )
-    assert backend.books.read_export(export, "interior") == interior
+    attempt = backend.books.begin_export(project.id, actor="Tester")
+    with pytest.raises(ValidationError, match="tegengehouden"):
+        backend.books.complete_export(
+            attempt,
+            interior_pdf=interior,
+            cover_pdf=cover,
+            manifest={},
+            check_report=[],
+            layout_version_id=None,
+            print_spec_version_id=None,
+        )
+    assert backend.books.get_export_attempt(attempt.id).status == "blocked"
+    assert backend.books.list_exports(project.id) == []
     assert backend.projects.update(project.id, title="Tweede titel (fictief)").title == "Tweede titel (fictief)"
     assert backend.create_backup().ok
     assert backend.projects.stats(project.id).scenes == 2
@@ -1384,10 +1399,12 @@ def test_migration_0004_applies_to_a_database_with_data_without_touching_it(
         )
     before = database_state(old)
 
-    monkeypatch.setattr(db_module, "load_migrations", lambda: migrations)
+    # Tot en met 0004: deze test gaat over 0004. Aangepast toen migratie 0005 (de exportpoort) erbij
+    # kwam; die heeft een eigen test van dezelfde soort in tests/test_integrity_export.py.
+    monkeypatch.setattr(db_module, "load_migrations", lambda: migrations[:4])
     new = Backend(data_dir)
 
-    assert new.db.schema_version() == len(migrations) == 4
+    assert new.db.schema_version() == 4
     assert (data_dir / "kinderboek.voor-migratie-0004.db").is_file()
     after = database_state(new)
     assert [row[1] for row in after.pop("schema_migrations")] == [1, 2, 3, 4]

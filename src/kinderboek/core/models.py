@@ -267,6 +267,45 @@ class BookExport:
     is_archived: bool
     created_by: str
     created_at: str
+    kind: str = "final"  # de soort export, zie taxonomy.EXPORT_KINDS
+    attempt_id: int | None = None  # de exportpoging waaruit deze export kwam; None bij exports van vóór migratie 0005
+
+
+@dataclass(frozen=True)
+class ExportAttempt:
+    """Eén poging om een export te maken: van wie, wanneer, en hoe hij afliep.
+
+    Een poging begint ``open`` en wordt één keer afgesloten: ``completed`` (met ``export_id``),
+    ``blocked`` (tegengehouden) of ``failed`` (technische fout). Bij die laatste twee staat in
+    ``reasons`` waarom, als lijst van ``{"code", "where", "message"}``.
+    """
+
+    id: int
+    project_id: int
+    kind: str  # zie taxonomy.EXPORT_KINDS
+    status: str  # zie taxonomy.EXPORT_ATTEMPT_STATUSES
+    reasons: list[dict]
+    export_id: int | None
+    created_by: str
+    created_at: str
+    closed_at: str | None
+
+
+@dataclass(frozen=True)
+class ImageReviewState:
+    """Wat beoordelaars over één beeld hebben vastgelegd, voor de controle vóór het drukken.
+
+    Eén bron voor de engine (de controle in het Production Lab) en de kern (de exportpoort):
+    zo tellen beoordelingen en open fouten op beide plekken op dezelfde manier mee.
+    """
+
+    image_id: int
+    status: str | None  # de status van het beeld (kandidaat, gekozen, afgekeurd)
+    is_archived: bool
+    latest_verdict: str | None  # het oordeel van de laatste beoordeling; None = nog niet beoordeeld
+    latest_review_id: int | None
+    open_issues: tuple[Issue, ...]  # fouten bij dit beeld die nog open staan, oudste eerst
+    rejected_file: str  # "" of waarom dit bestand vastzit aan een afgekeurd beeld (images.rejected_file_problem)
 
 
 @dataclass(frozen=True)
@@ -524,4 +563,21 @@ def book_export_from_row(row: sqlite3.Row) -> BookExport:
         is_archived=bool(row["is_archived"]),
         created_by=row["created_by"],
         created_at=row["created_at"],
+        # Een database van vóór migratie 0005 kent deze twee kolommen nog niet.
+        kind=row["kind"] if "kind" in row.keys() else "final",
+        attempt_id=row["attempt_id"] if "attempt_id" in row.keys() else None,
+    )
+
+
+def export_attempt_from_row(row: sqlite3.Row) -> ExportAttempt:
+    return ExportAttempt(
+        id=row["id"],
+        project_id=row["project_id"],
+        kind=row["kind"],
+        status=row["status"],
+        reasons=list(from_json(row["reasons"]) or []),
+        export_id=row["export_id"],
+        created_by=row["created_by"],
+        created_at=row["created_at"],
+        closed_at=row["closed_at"],
     )

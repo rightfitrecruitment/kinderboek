@@ -30,10 +30,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from engine_helpers import TEST_ACTOR, confirm_spec, core_export
 from helpers import png_bytes
 
 from kinderboek.config import ENV_DATA_DIR
-from kinderboek.core import Backend, KinderboekError
+from kinderboek.core import Backend, BookExport, KinderboekError
 from kinderboek.core import backend as backend_module
 from kinderboek.core import db as db_module
 
@@ -58,6 +59,7 @@ HISTORY_TABLES = {
     "book_layout_versions",
     "print_spec_versions",
     "book_exports",
+    "export_attempts",  # migratie 0005: ook een tegengehouden of mislukte exportpoging is geschiedenis
 }
 
 #: Alle tabellen die bij precies één project horen.
@@ -70,6 +72,7 @@ PROJECT_TABLES = {
     "events",
     "book_layout_versions",
     "book_exports",
+    "export_attempts",
 }
 
 ROWID_NAMES = ("rowid", "oid", "_rowid_")
@@ -88,8 +91,13 @@ def pdf_bytes(label: str) -> bytes:
     return f"%PDF-1.4\n% {label} (testbestand)\n%%EOF\n".encode()
 
 
-def fill(backend: Backend, title: str, child: str, color: str) -> SimpleNamespace:
-    """Eén fictief project waarin elke tabel met geschiedenis minstens één rij heeft."""
+def fill(backend: Backend, title: str, child: str, color: str, *, legacy: bool = False) -> SimpleNamespace:
+    """Eén fictief project waarin elke tabel met geschiedenis minstens één rij heeft.
+
+    De export gaat door de exportpoort van de kern (migratie 0005), zonder engine (``core_export``); daarna
+    blijft er per project één exportpoging open staan, zoals na een computer die uitviel. Met ``legacy``
+    (een database van vóór migratie 0005) komt de export er zoals toen: zonder poging.
+    """
     project = backend.projects.create(title, "Fictief testproject")
     backend.bible.save_singleton(project.id, "story", {"book_title": title, "theme": "moed"})
     hero = backend.bible.create_entity(project.id, "character", child, {"hair": "bruine krullen"})
@@ -100,7 +108,6 @@ def fill(backend: Backend, title: str, child: str, color: str) -> SimpleNamespac
     scene = backend.scenes.update(
         scene.id, "De tuin", f"{child} zoekt de ster in de tuin.", "Tuin bij nacht", [hero.id]
     )
-    second_scene = backend.scenes.create(project.id, "Het bos", f"{child} loopt het bos in.", "Donker bos", [hero.id])
 
     prompt = backend.prompts.create(project.id, "Tuin", "een tuin bij nacht, aquarel", scene_id=scene.id)
     approved = backend.prompts.set_status(backend.prompts.versions(prompt.id)[0].id, "approved")
@@ -133,15 +140,17 @@ def fill(backend: Backend, title: str, child: str, color: str) -> SimpleNamespac
     layout = backend.books.save_layout(
         project.id, {"scenes": {scene.id: {"template": "page"}}, "cover": {"image_id": chosen.id}}
     )
-    export = backend.books.record_export(
-        project.id,
-        interior_pdf=pdf_bytes(f"binnenwerk {title}"),
-        cover_pdf=pdf_bytes(f"omslag {title}"),
-        page_count=24,
-        manifest={"title": title},
-        layout_version_id=layout.id,
-        print_spec_version_id=backend.books.get_print_spec(PRODUCT).id,
-    )
+    spec = backend.books.get_print_spec(PRODUCT)
+    # Aangescherpt (audit 18-12-2026, bevinding O1): de kern legt een export alleen nog vast als afronding
+    # van een exportpoging, en alleen als alles klopt. Elke scène heeft dan een gekozen illustratie; de
+    # tweede scène komt er daarom pas ná de export bij (en mist zo nog steeds een illustratie).
+    if legacy:
+        export, attempt, stopped = legacy_export(backend, project.id, layout.id, spec.id, title), None, None
+    else:
+        export = core_export(backend, project.id)
+        attempt = backend.books.get_export_attempt(export.attempt_id)
+        stopped = backend.books.begin_export(project.id, actor=TEST_ACTOR)  # een poging die nooit afliep
+    second_scene = backend.scenes.create(project.id, "Het bos", f"{child} loopt het bos in.", "Donker bos", [hero.id])
     return SimpleNamespace(
         project=project,
         hero=hero,
@@ -158,8 +167,35 @@ def fill(backend: Backend, title: str, child: str, color: str) -> SimpleNamespac
         issue=issue,
         snapshot=snapshot,
         layout=layout,
+        spec=spec,
         export=export,
+        attempt=attempt,
+        stopped=stopped,
     )
+
+
+def legacy_export(backend: Backend, project_id: int, layout_id: int, spec_id: int, title: str) -> BookExport:
+    """Een export zoals de kern die vóór migratie 0005 vastlegde: elk aangeleverd bestand, zonder poging."""
+    interior = backend.files.store_pdf(pdf_bytes(f"binnenwerk {title}"))
+    cover = backend.files.store_pdf(pdf_bytes(f"omslag {title}"))
+    with closing(raw(backend)) as conn:
+        export_id = conn.execute(
+            "INSERT INTO book_exports (project_id, layout_version_id, print_spec_version_id, page_count,"
+            " interior_sha256, interior_bytes, cover_sha256, cover_bytes, manifest, created_at)"
+            " VALUES (?, ?, ?, 24, ?, ?, ?, ?, ?, ?)",
+            (
+                project_id,
+                layout_id,
+                spec_id,
+                interior.sha256,
+                interior.byte_size,
+                cover.sha256,
+                cover.byte_size,
+                json.dumps({"title": title}),
+                NOW,
+            ),
+        ).lastrowid
+    return backend.books.get_export(export_id)
 
 
 @pytest.fixture
@@ -167,6 +203,8 @@ def world(backend: Backend) -> SimpleNamespace:
     """Twee fictieve projecten naast elkaar (Mila en Noor) in dezelfde database."""
     backend.books.save_print_spec(PRODUCT, {"page_width_mm": 216, "page_height_mm": 216}, confirmed=False)
     backend.books.save_print_spec(PRODUCT, {"page_width_mm": 218.5, "page_height_mm": 216}, confirmed=False)
+    # Een definitieve export vraagt bevestigde maten, met de naam van wie ze bevestigde (migratie 0005).
+    confirm_spec(backend)
     mila = fill(backend, "Mila en de verdwenen ster", "Mila", "#336699")
     noor = fill(backend, "Noor en de draak", "Noor", "#993366")
     return SimpleNamespace(backend=backend, mila=mila, noor=noor)
@@ -742,6 +780,15 @@ class Flip:
 def valid_new_row(conn: sqlite3.Connection, shape: Shape, world: SimpleNamespace) -> tuple:
     """De waarden (zonder id) van een rij die gewoon toegevoegd mag worden: nergens een botsing."""
     changed, where, complete = sidestep(shape, None)
+    # Sinds migratie 0005 hoort een nieuwe export bij een open exportpoging, en een "gelukte" poging bij de
+    # export die hij opleverde. Een kopie van een bestaande rij botst daarop; een kopie van de open poging,
+    # en een export bij die open poging, niet.
+    if shape.name == "export_attempts":
+        _rowid, values = rows_of(conn, shape, f"id = {world.mila.stopped.id}")[0]
+        return tuple(values[column] for column in shape.data_columns)
+    if shape.name == "book_exports":
+        _rowid, values = rows_of(conn, shape, f"id = {world.mila.export.id}")[0]
+        return tuple(world.mila.stopped.id if column == "attempt_id" else values[column] for column in shape.data_columns)
     if complete:
         _rowid, values = rows_of(conn, shape, " AND ".join(where) or "1")[0]
         return tuple(changed.get(column, values[column]) for column in shape.data_columns)
@@ -886,7 +933,7 @@ def test_sqlite_evaluates_the_id_of_a_new_row_twice_and_everything_else_once(wor
 
         # UPDATE: alleen te meten waar niet elke wijziging al wordt geweigerd.
         guarded = [row[0] for row in conn.execute("SELECT tbl_name FROM sqlite_master WHERE name LIKE '%id_immutable'")]
-        assert len(guarded) == 8
+        assert len(guarded) == 9  # 8 tot migratie 0005; daar kwam export_attempts bij
         for table in guarded:
             counts.clear()
             conn.execute(f"UPDATE {table} SET rowid = tick('id', rowid) WHERE rowid = ?", (before[table][0][0],))
@@ -1142,9 +1189,12 @@ ISSUE_SQL = (
     " VALUES (?, ?, ?, ?, ?, 'character', 'low', 'x', ?, ?)"
 )
 LAYOUT_SQL = "INSERT INTO book_layout_versions (project_id, version_no, data, created_at) VALUES (?, 99, ?, ?)"
+#: Sinds migratie 0005 hoort een export bij een open exportpoging van hetzelfde project en dezelfde maker,
+#: met de nieuwste bevestigde maten: daarom staan poging, maten en maker erbij.
 EXPORT_SQL = (
-    "INSERT INTO book_exports (project_id, layout_version_id, page_count, interior_sha256, interior_bytes,"
-    " cover_sha256, cover_bytes, manifest, created_at) VALUES (?, ?, 24, ?, 10, ?, 10, '{}', ?)"
+    "INSERT INTO book_exports (project_id, layout_version_id, print_spec_version_id, attempt_id, page_count,"
+    " interior_sha256, interior_bytes, cover_sha256, cover_bytes, manifest, created_by, created_at)"
+    f" VALUES (?, ?, ?, ?, 24, ?, 10, ?, 10, '{{}}', '{TEST_ACTOR}', ?)"
 )
 SHA = "a" * 64
 
@@ -1272,8 +1322,8 @@ def links_across_projects(
         (
             "export verwijst naar de opmaak van een ander project",
             EXPORT_SQL,
-            (project, other.layout.id, SHA, SHA, NOW),
-            (project, own.layout.id, SHA, SHA, NOW),
+            (project, other.layout.id, own.spec.id, own.stopped.id, SHA, SHA, NOW),
+            (project, own.layout.id, own.spec.id, own.stopped.id, SHA, SHA, NOW),
         ),
         (
             "opmaak gebruikt het omslagbeeld van een ander project",
@@ -1538,8 +1588,8 @@ def test_migration_0003_applies_to_a_database_with_data_without_touching_it(
     old = Backend(data_dir)
     assert old.db.schema_version() == 2
     old.books.save_print_spec(PRODUCT, {"page_width_mm": 216, "page_height_mm": 216}, confirmed=False)
-    mila = fill(old, "Mila en de verdwenen ster", "Mila", "#336699")
-    noor = fill(old, "Noor en de draak", "Noor", "#993366")
+    mila = fill(old, "Mila en de verdwenen ster", "Mila", "#336699", legacy=True)
+    noor = fill(old, "Noor en de draak", "Noor", "#993366", legacy=True)
     assert old.check_integrity() == []  # ook het schema: vergeleken met de migraties tot en met 0002
 
     with closing(raw(old)) as conn:
@@ -1572,6 +1622,12 @@ def test_migration_0003_applies_to_a_database_with_data_without_touching_it(
         assert len(before.pop("schema_migrations")) == 2
         # Nieuw is alleen de hulptabel van de bewaking: per tabel met geschiedenis één regel.
         assert {row[1]: row[2] for row in after.pop(GUARD_TABLE)} == dict.fromkeys(HISTORY_TABLES, 0)
+        # Bijgewerkt bij migratie 0005 (de exportpoort): een nieuwe, lege tabel met exportpogingen, en bij elke
+        # bestaande export twee kolommen achteraan: de soort ('final') en geen poging. De export blijft geldig.
+        assert after.pop("export_attempts") == []
+        exports = after.pop("book_exports")
+        assert [row[-2:] for row in exports] == [("final", None)] * 2  # Mila en Noor: elk één export
+        assert [row[:-2] for row in exports] == before.pop("book_exports")
         assert after == before  # geen rij is gewijzigd of verdwenen, ook de scheve niet
 
         # Vanaf nu weigert de database wat hierboven nog lukte.
@@ -1907,7 +1963,7 @@ def test_backup_brings_everything_back_after_the_live_data_is_destroyed(world: S
     # Ook zoals het Lab en de export ze lezen (read_export rekent de hash na).
     assert new.images.path(new.images.get(mila.chosen.id)).read_bytes() == png_bytes("#336699", (64, 64))
     interior = new.books.read_export(new.books.get_export(noor.export.id), "interior")
-    assert interior == pdf_bytes("binnenwerk Noor en de draak")
+    assert interior == originals[f"files/{noor.export.interior_sha256[:2]}/{noor.export.interior_sha256}.pdf"]
     assert {project.title for project in new.projects.list()} == {"Mila en de verdwenen ster", "Noor en de draak"}
 
     # De teruggezette map is een gewone datamap waarin je verder werkt; de back-up zelf is niet veranderd.
@@ -2365,7 +2421,9 @@ def test_malformed_file_reference_is_reported_and_does_not_stop_check_backup_or_
         image_id = conn.execute(
             IMAGE_SQL, (mila.project.id, not_a_hash, mila.scene.id, mila.scene.version_id, None, NOW)
         ).lastrowid
-        export_id = conn.execute(EXPORT_SQL, (mila.project.id, mila.layout.id, not_a_hash, "0" * 64, NOW)).lastrowid
+        export_id = conn.execute(
+            EXPORT_SQL, (mila.project.id, mila.layout.id, mila.spec.id, mila.stopped.id, not_a_hash, "0" * 64, NOW)
+        ).lastrowid
     invalid_image = f"Bestand van afbeelding #{image_id}: de database bevat een ongeldige bestandsverwijzing."
     in_the_data = [
         invalid_image,
