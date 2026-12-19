@@ -34,6 +34,7 @@ from . import fonts, imaging
 from .checks import ERROR, WARNING, Finding
 from .layout import BLACK, PLACEHOLDER_COLOR, PLACEHOLDER_TEXT, Page
 from .printspec import MM
+from .typeset import PlacedText
 
 #: Hoeveel een gemeten paginamaat mag afwijken van de specificatie (afrondingen in het PDF-formaat).
 SIZE_TOLERANCE_MM = 0.05
@@ -122,7 +123,7 @@ def render_pdf(
             invariant=1,  # geen datum of willekeurig nummer in het bestand: zelfde invoer, zelfde bestand
             enforceColorSpace="RGB",
             # Zonder dit verwijst elke pagina naar Helvetica, een lettertype dat niet wordt ingesloten.
-            initialFontName=fonts.pdf_name("regular"),
+            initialFontName=fonts.pdf_name(_book_face(pages)),
         )
         pdf.setTitle(title)
         pdf.setSubject(subject)
@@ -194,9 +195,42 @@ def _draw_page(
 
     for text in page.texts:
         pdf.setFillColorRGB(*text.style.color)
+        if fonts.family_of(text.style.font).kerning:
+            _draw_kerned(pdf, text, height)
+            continue
         pdf.setFont(fonts.pdf_name(text.style.font), text.style.size_pt)
         for line in text.lines:
             pdf.drawString(line.x_mm * MM, (height - line.baseline_mm) * MM, line.text)
+
+
+def _draw_kerned(pdf: canvas.Canvas, text: PlacedText, page_height: float) -> None:
+    """Teken tekst met de letterparen uit het lettertype (kerning), zoals ``fonts.text_width_mm`` hem heeft gemeten.
+
+    Elk stuk van een regel krijgt zijn eigen extra afstand tussen de tekens ("Tc" in de PDF). Het
+    blijft gewone, doorzoekbare tekst: er staat precies dezelfde tekst in het bestand, in dezelfde volgorde.
+    """
+    size = text.style.size_pt
+    out = pdf.beginText()
+    out.setFont(fonts.pdf_name(text.style.font), size)
+    spacing = 0.0
+    for line in text.lines:
+        out.setTextOrigin(line.x_mm * MM, (page_height - line.baseline_mm) * MM)
+        for chunk, value in fonts.kerned_runs(line.text, text.style.font):
+            if value != spacing:
+                out.setCharSpace(value * size / 1000)
+                spacing = value
+            out.textOut(chunk)
+    if spacing:
+        out.setCharSpace(0)  # de afstand blijft anders gelden voor alles wat hierna op de pagina komt
+    pdf.drawText(out)
+
+
+def _book_face(pages: Sequence[Page]) -> str:
+    """De gewone letter van het boek: het lettertype waar elke pagina standaard naar verwijst."""
+    for page in pages:
+        for text in page.texts:
+            return fonts.face_key(fonts.FACES[text.style.font].family)
+    return fonts.face_key(fonts.DEFAULT_FAMILY)
 
 
 def _centered(pdf: canvas.Canvas, text: str, cx: float, cy: float, page_height: float, color, size: float) -> None:

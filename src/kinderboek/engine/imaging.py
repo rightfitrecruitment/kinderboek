@@ -16,14 +16,18 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageCms, ImageOps
 
 from ..core.errors import KinderboekError
 from ..core.models import ImageRecord
+from ..core.taxonomy import MASTER_TEMPLATE
+from .layout import Page, artwork_region
 from .printspec import pixels_for
-from .typeset import Box
+from .typeset import Box, Color
 
 JPEG_QUALITY_PRINT = 95
 JPEG_QUALITY_PREVIEW = 82
@@ -152,3 +156,129 @@ def _profile_name(icc: bytes | None) -> str:
         return (ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(icc))) or "").strip()
     except (ImageCms.PyCMSError, OSError, ValueError, TypeError):
         return "onbekend"
+
+
+# ----------------------------------------------------------------------------
+# De geschilderde zone onder de tekst meten (zonder oordeel)
+# ----------------------------------------------------------------------------
+
+#: Op hoeveel beeldpunten (in de lengte) een zone hooguit wordt gemeten: een verkleinde kopie is snel en
+#: ruim nauwkeurig genoeg voor een gemiddelde en een spreiding.
+TONE_SAMPLE_PX = 200
+
+
+@dataclass(frozen=True)
+class Tone:
+    """Hoe licht en hoe rustig een stuk van een illustratie is. Een meting, geen oordeel."""
+
+    lightness: float  # gemiddelde lichtheid (CIE L*): 0 = zwart, 100 = wit
+    variation: float  # spreiding van de lichtheid (standaardafwijking van L*): hoe kleiner, hoe rustiger
+    luminance: float  # gemiddelde relatieve luminantie (0..1), waarmee de contrastverhouding wordt berekend
+
+
+@dataclass(frozen=True)
+class ZoneTone:
+    """De meting van de geschilderde zone onder de verhaaltekst van één dubbele pagina volgens de Master."""
+
+    scene_id: int
+    page: int  # de pagina waarop de tekst staat
+    text: Tone  # onder het tekstblok zelf
+    frame: Tone  # onder het hele tekstvak (daar moet ook een langere tekst nog op passen)
+    contrast: float  # contrastverhouding van de tekstkleur met de ondergrond onder het tekstblok (1 tot 21)
+
+
+def measure_text_zones(pages: Sequence[Page], path_of: Callable[[ImageRecord], Path]) -> tuple[ZoneTone, ...]:
+    """Meet per dubbele pagina volgens de Master hoe licht en rustig de illustratie onder de tekst is.
+
+    Alleen getallen, geen oordeel en geen bevinding: welke waarde "licht en rustig genoeg" is, wordt
+    afgesteld op de layoutmaster zodra die er is, en een beeld afkeuren hoort bij de visuele controle
+    (VS05); zie ``docs/specs/03-beeld-qa-en-opmaak.md``, deel 11 punt 6. Gemeten wordt in het bronbeeld,
+    precies onder de plek waar de tekst komt (``layout.artwork_region``, de uitsnede verrekend).
+
+    Dit leest de beeldbestanden (elk één keer) en hoort daarom niet bij het opbouwen van het boek; roep
+    het aan waar de meting getoond wordt, met ``path_of=backend.images.path``. Een beeld dat niet te
+    lezen is, wordt overgeslagen: dat meldt de controle van het boek al.
+    """
+    loaded: dict[str, Image.Image | None] = {}
+    measured: list[ZoneTone] = []
+    for page in pages:
+        if page.template != MASTER_TEMPLATE or not page.images:
+            continue
+        placed = page.images[0]
+        for text in page.texts:
+            if text.role != "story":
+                continue
+            block = text.box.intersect(text.frame) or text.box
+            under_text, under_frame = artwork_region(placed, block), artwork_region(placed, text.frame)
+            if under_text is None or under_frame is None:
+                continue
+            key = placed.image.sha256
+            if key not in loaded:
+                try:
+                    loaded[key] = load_rgb(path_of(placed.image))
+                except (UnsupportedImage, *READ_ERRORS):
+                    loaded[key] = None
+            image = loaded[key]
+            if image is None:
+                continue
+            tone = region_tone(image, under_text)
+            measured.append(
+                ZoneTone(
+                    scene_id=page.scene_id,
+                    page=page.number,
+                    text=tone,
+                    frame=region_tone(image, under_frame),
+                    contrast=contrast_ratio(relative_luminance(text.style.color), tone.luminance),
+                )
+            )
+    return tuple(measured)
+
+
+def region_tone(image: Image.Image, region: tuple[float, float, float, float]) -> Tone:
+    """Hoe licht en rustig dit stuk van een sRGB-beeld is; ``region`` in fracties (links, boven, rechts, onder)."""
+    width, height = image.size
+    left, top, right, bottom = region
+    box = (
+        max(0, math.floor(left * width)),
+        max(0, math.floor(top * height)),
+        min(width, max(math.ceil(right * width), math.floor(left * width) + 1)),
+        min(height, max(math.ceil(bottom * height), math.floor(top * height) + 1)),
+    )
+    part = image.crop(box)
+    part.thumbnail((TONE_SAMPLE_PX, TONE_SAMPLE_PX), Image.Resampling.BOX)
+    data = part.tobytes()
+    luminances = [
+        0.2126 * _LINEAR[data[index]] + 0.7152 * _LINEAR[data[index + 1]] + 0.0722 * _LINEAR[data[index + 2]]
+        for index in range(0, len(data), 3)
+    ]
+    stars = [_lightness(value) for value in luminances]
+    mean = sum(stars) / len(stars)
+    spread = math.sqrt(sum((value - mean) ** 2 for value in stars) / len(stars))
+    return Tone(lightness=round(mean, 1), variation=round(spread, 1), luminance=sum(luminances) / len(luminances))
+
+
+def relative_luminance(color: Color) -> float:
+    """De relatieve luminantie van een sRGB-kleur (kanalen 0..1), zoals de WCAG-formule die gebruikt."""
+    red, green, blue = (_linear(channel) for channel in color)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast_ratio(first: float, second: float) -> float:
+    """De contrastverhouding tussen twee luminanties (WCAG): 1 = geen verschil, 21 = zwart op wit."""
+    high, low = max(first, second), min(first, second)
+    return round((high + 0.05) / (low + 0.05), 2)
+
+
+def _linear(channel: float) -> float:
+    return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+
+#: Per waarde van een kanaal (0-255): de lineaire lichtsterkte.
+_LINEAR = tuple(_linear(value / 255) for value in range(256))
+
+
+def _lightness(luminance: float) -> float:
+    """CIE L* bij een relatieve luminantie (0..1)."""
+    edge = (6 / 29) ** 3
+    scaled = luminance ** (1 / 3) if luminance > edge else luminance / (3 * (6 / 29) ** 2) + 4 / 29
+    return 116 * scaled - 16

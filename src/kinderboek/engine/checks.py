@@ -20,8 +20,17 @@ from dataclasses import dataclass
 
 from ..core.books import review_findings
 from ..core.models import ImageRecord, ImageReviewState, Scene
+from ..core.taxonomy import (
+    LAYOUT_FONT_FAMILIES,
+    LAYOUT_TEMPLATES,
+    MASTER_FONT_SIZES,
+    MASTER_LINE_SPACING,
+    MASTER_QUIET_ZONE_RIGHT,
+    MASTER_TEMPLATE,
+)
 from . import fonts
 from .layout import TEMPLATE_PAGES, BookInput, InteriorLayout, Page, PlacedImage
+from .layout import book_typography, propose_font_size, scene_text_zone, story_fits  # de Master-indeling
 from .printspec import PORTAL_READ_ON, SOURCE_PORTAL, pixels_for
 
 ERROR = "error"
@@ -170,7 +179,7 @@ def check_book(
         for note in item.image_notes:
             found.append(Finding(WARNING, "image_converted", note, where, first_page, item.scene.id))
         if not item.story_text:
-            extra = " De tekstpagina blijft dan leeg." if TEMPLATE_PAGES[placement.template] == 2 and placement.template != "spread" else ""
+            extra = " De tekstpagina blijft dan leeg." if TEMPLATE_PAGES[placement.template] == 2 and placement.template not in ("spread", MASTER_TEMPLATE) else ""
             found.append(
                 Finding(WARNING, "scene_without_text", f"Deze scène heeft geen verhaaltekst.{extra}", where, first_page, item.scene.id)
             )
@@ -192,6 +201,9 @@ def check_book(
     seen: set[tuple] = set()
     for page in interior.pages:
         found.extend(_check_page(page, book, seen))
+
+    # --- de Master-indeling: past de tekst in het tekstvak, en staat hij veilig?
+    found.extend(_check_master(book, interior))
 
     # --- omslag
     if not book.title:
@@ -300,6 +312,8 @@ def _check_page(page: Page, book: BookInput, seen: set[tuple]) -> list[Finding]:
                     page.scene_id,
                 )
             )
+        elif text.overflow and page.template == MASTER_TEMPLATE and text.role == "story":
+            pass  # zie _check_master: die zegt hoeveel de tekst te lang is en wat eraan te doen is
         elif text.overflow:
             found.append(
                 Finding(
@@ -329,6 +343,209 @@ def _check_page(page: Page, book: BookInput, seen: set[tuple]) -> list[Finding]:
                 )
             )
     return found
+
+
+def _check_master(book: BookInput, interior: InteriorLayout) -> list[Finding]:
+    """De controles van de Master-indeling (``master_spread``).
+
+    Blokkerend: tekst die niet in het tekstvak past, en tekst in de onveilige rand bij de vouw of
+    de snijlijn. Waar de Master een aanbeveling geeft en geen regel (lettertype, lettergrootte,
+    regelafstand, hoe ver het tekstvak naar rechts loopt), blijft het bij een waarschuwing.
+    """
+    unused = _unused_text_zones(book, interior)
+    placements = {placement.scene_id: placement for placement in interior.placements if placement.template == MASTER_TEMPLATE}
+    if not placements:
+        return unused
+    spec = book.spec
+    found: list[Finding] = list(unused)
+    pages = {page.number: page for page in interior.pages}
+    typo = book_typography(book.settings)
+    fits = [fit for fit in story_fits(interior) if fit.scene_id in placements]
+
+    # --- één lettergrootte voor het hele boek: wat niet past, wordt gemeld en nooit stilletjes verkleind
+    too_long = [fit for fit in fits if not fit.fits and not fit.too_wide]
+    advice = ""
+    if too_long:
+        proposal = propose_font_size(book)
+        first, last = proposal.sizes[-1], proposal.sizes[0]
+        if proposal.proposed is not None and proposal.proposed < typo.size_pt:
+            advice = (
+                f"Een kleinere letter kan alleen voor het hele boek: bij {_num(proposal.proposed)} pt past de tekst "
+                "van alle scènes. Dat is een voorstel; er wordt niets vanzelf verkleind."
+            )
+        else:
+            advice = (
+                f"Bij geen enkele lettergrootte van de Master ({_num(first)} t/m {_num(last)} pt) past alle tekst: "
+                "een kleinere letter lost dit niet op."
+            )
+            if any(fit.too_wide for fit in proposal.overflowing):
+                advice += (
+                    " Let op: in het boek staat ook een woord dat breder is dan zijn tekstvak (zie die melding); "
+                    "los dat eerst op."
+                )
+    for fit in too_long:
+        page = pages[fit.page]
+        found.append(
+            Finding(
+                ERROR,
+                "text_overflow",
+                f"De verhaaltekst van {_spread(fit.pages)} past niet in het tekstvak: bij {_num(typo.size_pt)} pt is "
+                f"hij {_decimal(fit.excess_mm)} mm te hoog ({_line_count(fit.excess_lines)} te veel). De tekst heeft "
+                f"{_decimal(fit.height_mm)} mm nodig en het tekstvak is {_decimal(fit.frame_height_mm)} mm hoog. Maak "
+                "het tekstvak van deze scène groter (de ivoren zone in de illustratie moet dan ook groter zijn) of "
+                f"laat de tekst herzien en goedkeuren. {advice}",
+                page.label,
+                page.number,
+                fit.scene_id,
+            )
+        )
+
+    # --- tekst in de onveilige rand, en een tekstvak dat verder loopt dan de rustige zone
+    outer, gutter = _num(spec.safe_margin_mm), _num(spec.safe_margin_mm + spec.gutter_extra_mm)
+    for item in book.scenes:
+        placement = placements.get(item.scene.id)
+        if placement is None or not item.story_text:
+            continue
+        zone = scene_text_zone(book.settings, item.layout)
+        for number in placement.pages:
+            page = pages[number]
+            safe = page.guides.safe[0]
+            for text in page.texts:
+                if text.role != "story":
+                    continue
+                # Een te lange tekst steekt boven en onder uit zijn tekstvak; dat meldt de fout hierboven al.
+                # Hier gaat het om de plek van het vak zelf: wat van de tekst binnen zijn vak staat, telt.
+                inside = text.box.intersect(text.frame) or text.box
+                if not safe.contains(inside):
+                    found.append(
+                        Finding(
+                            ERROR,
+                            "text_in_unsafe_zone",
+                            f"De verhaaltekst van {_spread(placement.pages)} staat in de onveilige rand: binnen "
+                            f"{outer} mm van de snijlijn of binnen {gutter} mm van de vouw. Daar kan tekst worden "
+                            "afgesneden of in de vouw verdwijnen. Schuif het tekstvak van deze scène naar binnen.",
+                            page.label,
+                            page.number,
+                            item.scene.id,
+                        )
+                    )
+                elif not safe.contains(text.frame):
+                    found.append(
+                        Finding(
+                            WARNING,
+                            "text_zone_unsafe",
+                            f"Het tekstvak van {_spread(placement.pages)} loopt door tot in de onveilige rand (binnen "
+                            f"{outer} mm van de snijlijn of {gutter} mm van de vouw). De tekst zelf staat nu veilig, "
+                            "maar een langere tekst niet meer. Maak het tekstvak kleiner.",
+                            page.label,
+                            page.number,
+                            item.scene.id,
+                        )
+                    )
+                # Gemeten in de illustratie zelf: die wordt links en rechts een stukje bijgesneden, en bij een
+                # beeld dat breder is dan 2:1 schuift de geschilderde zone daardoor op ten opzichte van de pagina.
+                reach = _share_of_image(page.images[0], text.frame.right) if page.images else zone["right"]
+                if reach > MASTER_QUIET_ZONE_RIGHT + 0.05:
+                    found.append(
+                        Finding(
+                            WARNING,
+                            "text_zone_beyond_quiet_zone",
+                            f"Het tekstvak van {_spread(placement.pages)} loopt tot {_decimal(reach)}% van de breedte "
+                            f"van de illustratie. De rustige ivoren zone van de Master loopt tot "
+                            f"{_num(MASTER_QUIET_ZONE_RIGHT)}%; daarna begint de illustratie. Controleer in de preview "
+                            "dat er geen tekst over de illustratie staat.",
+                            page.label,
+                            page.number,
+                            item.scene.id,
+                        )
+                    )
+
+    # --- scènes met een andere indeling: het boek is dan geen geheel volgens de Master
+    others = [placement for placement in interior.placements if placement.template != MASTER_TEMPLATE]
+    if others:
+        where = ", ".join(_spread(placement.pages) for placement in others[:6]) + (" ..." if len(others) > 6 else "")
+        count = "1 scène heeft" if len(others) == 1 else f"{len(others)} scènes hebben"
+        found.append(
+            Finding(
+                WARNING,
+                "master_mixed_templates",
+                f"Dit boek gebruikt de Master-indeling, maar {count} een andere indeling ({where}). Dat mag, maar "
+                "het boek is dan niet overal volgens de Master opgemaakt. Kies bij de opmaak voor elke scène de "
+                "Master-indeling, of kijk in de preview of het zo bedoeld is.",
+                page=others[0].pages[0],
+            )
+        )
+
+    # --- de typografie van het boek naast de aanbevelingen van de Master
+    notes: list[str] = []
+    family = fonts.FAMILIES[typo.family]
+    if not family.serif:
+        notes.append(f"het lettertype is {LAYOUT_FONT_FAMILIES[typo.family].split(' (')[0]} en geen klassieke schreefletter")
+    if typo.align != "left":
+        notes.append("de tekst is niet links uitgelijnd")
+    if not MASTER_FONT_SIZES[0] <= typo.size_pt <= MASTER_FONT_SIZES[-1]:
+        notes.append(
+            f"de lettergrootte is {_num(typo.size_pt)} pt (de Master werkt met {MASTER_FONT_SIZES[0]} t/m "
+            f"{MASTER_FONT_SIZES[-1]} pt)"
+        )
+    low, high = MASTER_LINE_SPACING
+    if not low - 1e-9 <= typo.leading <= high + 1e-9:
+        notes.append(f"de regelafstand is {_num(typo.leading)} (aanbevolen: {_num(low)} tot {_num(high)})")
+    if _luminance(typo.color) > 0.45:
+        notes.append("de tekstkleur is licht en op een ivoren ondergrond slecht leesbaar")
+    if notes:
+        first_page = min(number for placement in placements.values() for number in placement.pages)
+        found.append(
+            Finding(
+                WARNING,
+                "master_typography",
+                "Dit boek gebruikt de Master-indeling, maar wijkt af van de typografie van de Master (EB Garamond, "
+                f"links uitgelijnd, donkerbruin): {'; '.join(notes)}. Dat mag, maar kijk in de preview of het klopt.",
+                page=first_page,
+            )
+        )
+    return found
+
+
+def _unused_text_zones(book: BookInput, interior: InteriorLayout) -> list[Finding]:
+    """Een eigen tekstvak bij een scène zonder de Master-indeling: het wordt niet gebruikt, dus zeg dat.
+
+    Het tekstvak blijft wel bewaard (er wordt niets stilletjes weggegooid): kiest iemand later weer de
+    Master-indeling, dan geldt het weer.
+    """
+    found: list[Finding] = []
+    for item, placement in zip(book.scenes, interior.placements, strict=True):
+        if item.layout.get("text_zone") is None or placement.template == MASTER_TEMPLATE:
+            continue
+        found.append(
+            Finding(
+                WARNING,
+                "text_zone_unused",
+                "Deze scène heeft een eigen tekstvak, maar dat geldt alleen bij de Master-indeling. Bij de indeling "
+                f"“{LAYOUT_TEMPLATES[placement.template]}” staat de tekst op de vaste plek van die indeling; het "
+                "tekstvak wordt niet gebruikt. Kies de Master-indeling, of laat het eigen tekstvak weg.",
+                scene_label(item.scene),
+                placement.pages[0],
+                item.scene.id,
+            )
+        )
+    return found
+
+
+def _spread(pages: tuple[int, ...]) -> str:
+    """Hoe een dubbele pagina in een melding heet: "pagina 4–5"."""
+    return f"pagina {pages[0]}" if len(pages) == 1 else f"pagina {pages[0]}–{pages[-1]}"
+
+
+def _share_of_image(placed: PlacedImage, x_mm: float) -> float:
+    """Welke plek in de illustratie ligt op deze x-positie van de pagina? In procenten van haar breedte, vanaf links."""
+    start, _top, end, _bottom = placed.crop
+    return (start + (x_mm - placed.visible.x) / placed.visible.w * (end - start)) * 100
+
+
+def _luminance(color: tuple[float, float, float]) -> float:
+    red, green, blue = color
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
 _ROLE_NAMES = {
@@ -366,3 +583,8 @@ def _needed_pixels(placed: PlacedImage, dpi: int) -> str:
 
 def _num(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _decimal(value: float) -> str:
+    """Een getal met hooguit één decimaal, zoals in "8,3 mm"."""
+    return f"{value:.1f}".rstrip("0").rstrip(".").replace(".", ",")

@@ -15,13 +15,30 @@ pagina naast elkaar: 2-3, 4-5 ... Een illustratie over twee pagina's moet dus op
 pagina beginnen.
 
 Tekst is altijd een aparte laag bovenop het beeld: echte letters, nooit pixels in de illustratie.
+
+De typografie (lettertype, grootte, kleur, uitlijning, regelafstand) hoort bij het boek en staat in
+de opmaak: één keuze voor het hele boek, nooit per pagina. Bij de indeling van de Master
+(``master_spread``) loopt één illustratie over de twee pagina's en staat de tekst in het
+**tekstvak**: een rechthoek in procenten van de afgewerkte dubbele pagina, op de plek waar in de
+illustratie de ivoren zone is geschilderd. Er wordt daar geen vlak onder de tekst getekend.
 """
 
 from __future__ import annotations
 
+import copy
+import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
 from ..core.models import ImageRecord, Project, Scene
+from ..core.taxonomy import (
+    DEFAULT_BOOK_LAYOUT,
+    MASTER_BOOK_LAYOUT,
+    MASTER_FONT_SIZES,
+    MASTER_SCENE_LAYOUT,
+    MASTER_TEMPLATE,
+)
+from . import fonts
 from .printspec import PrintSpec
 from .typeset import Box, Color, PlacedText, SetText, TextStyle, fit_title, place_text, print_text, set_text
 
@@ -50,7 +67,7 @@ CLOSING_SIZE = 13.0
 BACK_TEXT_SIZE = 13.0
 
 #: Hoeveel pagina's elke indeling van een scène inneemt.
-TEMPLATE_PAGES: dict[str, int] = {"spread": 2, "image_left": 2, "image_right": 2, "page": 1}
+TEMPLATE_PAGES: dict[str, int] = {"spread": 2, "image_left": 2, "image_right": 2, "page": 1, MASTER_TEMPLATE: 2}
 
 
 # ----------------------------------------------------------------------------
@@ -96,6 +113,56 @@ class BookInput:
             object.__setattr__(self, name, print_text(getattr(self, name)))
 
 
+@dataclass(frozen=True)
+class Typography:
+    """De typografie van een boek: één keuze voor alle tekst, zodat het boek één geheel blijft."""
+
+    family: str  # sleutel uit fonts.FAMILIES
+    size_pt: float  # de lettergrootte van de verhaaltekst
+    color: Color  # de inktkleur van alle donkere tekst
+    align: str  # "center" | "left"
+    leading: float  # regelafstand als veelvoud van de lettergrootte
+
+    def face(self, style: str = "regular") -> str:
+        """Het lettertype van deze familie in een stijl (``"regular"``, ``"italic"``, ``"bold"``)."""
+        return fonts.face_key(self.family, style)
+
+    @property
+    def body(self) -> TextStyle:
+        """De stijl van de verhaaltekst."""
+        return TextStyle(self.face(), self.size_pt, self.color, leading=self.leading, align=self.align)
+
+
+def book_typography(settings: dict) -> Typography:
+    """De typografie uit de opmaak van het boek.
+
+    Een opmaak van vóór deze instellingen heeft ze niet; die krijgt de waarden waarmee de boeken
+    toen werden gezet (Andika, zwart, gecentreerd, regelafstand 1,5) en ziet er dus uit zoals altijd.
+    """
+
+    def value(key: str):
+        return settings.get(key, DEFAULT_BOOK_LAYOUT[key])
+
+    return Typography(
+        family=value("font_family"),
+        size_pt=float(value("font_size")),
+        color=hex_to_rgb(value("text_color")),
+        align=value("text_align"),
+        leading=float(value("line_spacing")),
+    )
+
+
+def master_layout(scene_ids: Iterable[int] = ()) -> dict:
+    """Een opmaak volgens de Master voor deze scènes: klaar om op te slaan met ``backend.books.save_layout``.
+
+    EB Garamond 20 pt, donkerbruin, links uitgelijnd, en elke scène als één beeld over twee
+    pagina's met de tekst in de ivoren zone. Je krijgt een eigen kopie die je verder mag aanpassen.
+    """
+    layout = copy.deepcopy(MASTER_BOOK_LAYOUT)
+    layout["scenes"] = {str(scene_id): dict(MASTER_SCENE_LAYOUT) for scene_id in scene_ids}
+    return layout
+
+
 # ----------------------------------------------------------------------------
 # Uitvoer
 # ----------------------------------------------------------------------------
@@ -127,6 +194,7 @@ class Guides:
     trim: Box | None = None  # de snijlijn (binnenwerk) of het zichtbare deel van het omslag
     safe: tuple[Box, ...] = ()  # veilige zones voor tekst
     folds: tuple[float, ...] = ()  # x-posities van vouwen op het omslag (rug en kneep)
+    text_zones: tuple[Box, ...] = ()  # het tekstvak van de Master-indeling (de ivoren zone)
 
 
 @dataclass(frozen=True)
@@ -181,6 +249,35 @@ class InteriorLayout:
 
 
 @dataclass(frozen=True)
+class TextFit:
+    """Past de verhaaltekst van één scène in zijn ruimte, bij de lettergrootte van het boek?"""
+
+    scene_id: int
+    scene_title: str
+    template: str
+    pages: tuple[int, ...]  # de pagina's van de scène
+    page: int  # de pagina waarop de tekst staat
+    fits: bool
+    line_count: int
+    height_mm: float  # hoe hoog het gezette tekstblok is
+    frame_height_mm: float  # hoe hoog het mag zijn
+    excess_mm: float  # hoeveel het blok te hoog is (0 als het past)
+    excess_lines: int  # hoeveel regels dat zijn, naar boven afgerond
+    too_wide: tuple[str, ...]  # woorden die breder zijn dan de kolom
+
+
+@dataclass(frozen=True)
+class FontSizeAdvice:
+    """Welke lettergrootte past voor het héle boek? Een voorstel: de opmaak zelf verandert niet."""
+
+    current: float  # de lettergrootte van het boek nu
+    fits: bool  # past alle verhaaltekst bij de huidige grootte?
+    proposed: float | None  # de grootste onderzochte grootte waarbij alles past; None: geen enkele
+    sizes: tuple[float, ...]  # de onderzochte groottes, van groot naar klein
+    overflowing: tuple[TextFit, ...]  # wat er bij de huidige grootte niet past
+
+
+@dataclass(frozen=True)
 class CoverGeometry:
     page: Box
     spine: Box
@@ -220,6 +317,49 @@ def spread_frames(spec: PrintSpec) -> tuple[Box, Box]:
     first = Box(0.0, 0.0, width, spec.page_height_mm)
     second = Box(spec.page_width_mm - width, 0.0, width, spec.page_height_mm)
     return first, second
+
+
+def text_zone_frame(spec: PrintSpec, zone: dict) -> tuple[int, Box]:
+    """Het tekstvak op de pagina: (0 voor de linker- of 1 voor de rechterpagina, het vak in millimeters).
+
+    ``zone`` staat in procenten van de afgewerkte dubbele pagina (twee bladzijden naast elkaar,
+    zonder afloop): ``left`` en ``right`` gemeten vanaf de linker snijrand, ``top`` en ``bottom``
+    vanaf de bovenste. De vouw ligt op 50%; een vak ligt altijd helemaal aan één kant daarvan.
+    """
+    spread_width = 2 * spec.trim_width_mm
+    left, right = zone["left"] / 100 * spread_width, zone["right"] / 100 * spread_width
+    top, bottom = zone["top"] / 100 * spec.trim_height_mm, zone["bottom"] / 100 * spec.trim_height_mm
+    index = 0 if zone["right"] <= 50 else 1
+    # Op elke pagina begint het boek zelf na de afloop; de rechterpagina begint bij de vouw.
+    x = spec.bleed_x_mm + left - index * spec.trim_width_mm
+    return index, Box(x, spec.bleed_y_mm + top, right - left, bottom - top)
+
+
+def scene_text_zone(settings: dict, scene_layout: dict) -> dict:
+    """Het tekstvak dat voor een scène geldt: haar eigen vak, anders dat van het boek, anders dat van de Master."""
+    return scene_layout.get("text_zone") or settings.get("text_zone") or DEFAULT_BOOK_LAYOUT["text_zone"]
+
+
+def artwork_region(placed: PlacedImage, box: Box) -> tuple[float, float, float, float] | None:
+    """Welk deel van het bronbeeld wordt onder dit vlak van de pagina gedrukt?
+
+    In fracties van het bronbeeld (links, boven, rechts, onder; 0..1), met de uitsnede erbij verrekend:
+    zo meet wie de geschilderde zone onder de tekst bekijkt precies de beeldpunten waar de tekst
+    op komt. ``None`` als het vlak buiten het beeld op deze pagina ligt.
+    """
+    inside = box.intersect(placed.visible)
+    if inside is None:
+        return None
+    left, top, right, bottom = placed.crop
+    visible = placed.visible
+
+    def across(x: float) -> float:
+        return left + (x - visible.x) / visible.w * (right - left)
+
+    def down(y: float) -> float:
+        return top + (y - visible.y) / visible.h * (bottom - top)
+
+    return across(inside.x), down(inside.y), across(inside.right), down(inside.bottom)
 
 
 def cover_geometry(spec: PrintSpec, page_count: int) -> CoverGeometry:
@@ -271,7 +411,7 @@ def place_image(image: ImageRecord, frame: Box, page: Box) -> PlacedImage | None
 
 def build_interior(book: BookInput) -> InteriorLayout:
     spec = book.spec
-    body = TextStyle("regular", float(book.settings["font_size"]), BLACK)
+    body = book_typography(book.settings).body
 
     pages: list[Page] = [_title_page(book)]
     placements: list[ScenePlacement] = []
@@ -279,7 +419,7 @@ def build_interior(book: BookInput) -> InteriorLayout:
     for item in book.scenes:
         template = item.layout["template"]
         count = TEMPLATE_PAGES[template]
-        scene_pages = _scene_pages(item, number, spec, body)
+        scene_pages = _scene_pages(item, number, spec, body, scene_text_zone(book.settings, item.layout))
         pages.extend(scene_pages)
         placements.append(
             ScenePlacement(
@@ -314,7 +454,7 @@ def build_interior(book: BookInput) -> InteriorLayout:
     )
 
 
-def _plain_page(number: int, kind: str, spec: PrintSpec, **extra) -> Page:
+def _plain_page(number: int, kind: str, spec: PrintSpec, *, text_zones: tuple[Box, ...] = (), **extra) -> Page:
     side = page_side(number)
     page, trim, safe = page_boxes(spec, side)
     return Page(
@@ -323,7 +463,7 @@ def _plain_page(number: int, kind: str, spec: PrintSpec, **extra) -> Page:
         side=side,
         width_mm=page.w,
         height_mm=page.h,
-        guides=Guides(trim=trim, safe=(safe,)),
+        guides=Guides(trim=trim, safe=(safe,), text_zones=text_zones),
         **extra,
     )
 
@@ -331,14 +471,16 @@ def _plain_page(number: int, kind: str, spec: PrintSpec, **extra) -> Page:
 def _title_page(book: BookInput) -> Page:
     _page, _trim, safe = page_boxes(book.spec, "right")
     width = min(safe.w, MAX_TEXT_WIDTH_MM)
+    typo = book_typography(book.settings)  # titelpagina en slotpagina blijven gecentreerd, in de letter en inkt van het boek
     blocks: list[tuple[str, SetText, float]] = []  # (rol, gezette tekst, wit erboven)
     if book.title:
-        blocks.append(("title", fit_title(book.title, "bold", BLACK, width, TITLE_SIZES, TITLE_MAX_LINES), 0.0))
+        title = fit_title(book.title, typo.face("bold"), typo.color, width, TITLE_SIZES, TITLE_MAX_LINES)
+        blocks.append(("title", title, 0.0))
     if book.subtitle:
-        style = TextStyle("regular", SUBTITLE_SIZE, BLACK, leading=1.35)
+        style = TextStyle(typo.face(), SUBTITLE_SIZE, typo.color, leading=1.35)
         blocks.append(("subtitle", set_text(book.subtitle, style, width), 5.0))
     if book.dedication:
-        style = TextStyle("italic", DEDICATION_SIZE, BLACK, leading=1.5)
+        style = TextStyle(typo.face("italic"), DEDICATION_SIZE, typo.color, leading=1.5)
         blocks.append(("dedication", set_text(book.dedication, style, min(width, 120.0)), 22.0))
     texts = _stack(blocks, safe, valign="center")
     return _plain_page(1, "title", book.spec, texts=texts)
@@ -348,14 +490,19 @@ def _closing_page(book: BookInput, number: int) -> Page:
     _page, _trim, safe = page_boxes(book.spec, page_side(number))
     texts: tuple[PlacedText, ...] = ()
     if book.closing_text:
-        style = TextStyle("italic", CLOSING_SIZE, BLACK, leading=1.5)
+        typo = book_typography(book.settings)
+        style = TextStyle(typo.face("italic"), CLOSING_SIZE, typo.color, leading=1.5)
         set_ = set_text(book.closing_text, style, min(safe.w, 120.0))
         texts = (place_text(set_, safe, role="closing", valign="center"),)
     return _plain_page(number, "closing", book.spec, texts=texts)
 
 
-def _scene_pages(item: SceneInput, first_number: int, spec: PrintSpec, body: TextStyle) -> list[Page]:
+def _scene_pages(
+    item: SceneInput, first_number: int, spec: PrintSpec, body: TextStyle, zone: dict | None = None
+) -> list[Page]:
     template = item.layout["template"]
+    if template == MASTER_TEMPLATE:
+        return _master_pages(item, first_number, spec, body, zone or DEFAULT_BOOK_LAYOUT["text_zone"])
     if template == "page":
         return [_image_page(item, first_number, spec, body, frame=None, with_text=True)]
     if template == "spread":
@@ -373,6 +520,47 @@ def _scene_pages(item: SceneInput, first_number: int, spec: PrintSpec, body: Tex
         _text_page(item, text_number, spec, body),
     ]
     return sorted(pages, key=lambda page: page.number)
+
+
+def _master_pages(item: SceneInput, first_number: int, spec: PrintSpec, body: TextStyle, zone: dict) -> list[Page]:
+    """De indeling van de Master: één illustratie over twee pagina's, de tekst in het tekstvak.
+
+    De illustratie loopt aan de buitenkanten door tot in de afloop en wordt alleen bijgesneden,
+    nooit vervormd of vergroot. De tekst staat links uitgelijnd (volgens de stijl van het boek) en
+    verticaal in het midden van het tekstvak. Er komt géén vlak onder: het ivoor waar de tekst op
+    staat, hoort bij de illustratie zelf.
+
+    Is er ruimte, dan mag een alinea een regel extra krijgen voor een natuurlijkere regelval
+    (``set_text(..., roomy=True)``). Past de tekst dan niet meer, dan wordt hij zo compact mogelijk
+    gezet; past hij ook zo niet, dan meldt de controle hoeveel hij te lang is.
+    """
+    zone_index, frame = text_zone_frame(spec, zone)
+    pages: list[Page] = []
+    for index, image_frame in enumerate(spread_frames(spec)):
+        number = first_number + index
+        page, _trim, _safe = page_boxes(spec, page_side(number))
+        placed = place_image(item.image, image_frame, page) if item.image is not None else None
+        texts: tuple[PlacedText, ...] = ()
+        if index == zone_index and item.story_text:
+            set_ = set_text(item.story_text, body, frame.w, roomy=True)
+            if set_.height_mm > frame.h:
+                set_ = set_text(item.story_text, body, frame.w)
+            texts = (place_text(set_, frame, role="story", valign="center"),)
+        pages.append(
+            _plain_page(
+                number,
+                "scene",
+                spec,
+                text_zones=(frame,) if index == zone_index else (),
+                images=(placed,) if placed is not None else (),
+                texts=texts,
+                scene_id=item.scene.id,
+                scene_title=item.scene.title,
+                template=item.layout["template"],
+                image_missing=placed is None,
+            )
+        )
+    return pages
 
 
 def _image_page(
@@ -415,7 +603,7 @@ def _text_page(item: SceneInput, number: int, spec: PrintSpec, body: TextStyle) 
     texts: tuple[PlacedText, ...] = ()
     if item.story_text:
         set_ = set_text(item.story_text, body, min(safe.w, MAX_TEXT_WIDTH_MM))
-        texts = (place_text(set_, safe, role="story", valign="center"),)
+        texts = (place_text(set_, _block_frame(safe, set_), role="story", valign="center"),)
     return _plain_page(
         number,
         "scene",
@@ -429,16 +617,82 @@ def _text_page(item: SceneInput, number: int, spec: PrintSpec, body: TextStyle) 
 
 def _overlay(text: str, body: TextStyle, safe: Box, *, place: str, style_key: str) -> tuple[PlacedText, Panel | None]:
     """Tekst bovenop een illustratie: boven of onder in de veilige zone, eventueel op een licht vlak."""
-    style = replace(body, color=WHITE if style_key == "light" else BLACK)
+    style = replace(body, color=WHITE) if style_key == "light" else body  # donkere tekst: de inkt van het boek
     zone_height = safe.h * OVERLAY_SHARE
     zone = Box(safe.x, safe.y if place == "top" else safe.bottom - zone_height, safe.w, zone_height)
     inner = zone.inset(PANEL_PADDING_MM)
     set_ = set_text(text, style, min(inner.w, MAX_TEXT_WIDTH_MM))
-    placed = place_text(set_, inner, role="story", valign=place)
+    placed = place_text(set_, _block_frame(inner, set_), role="story", valign=place)
     panel = None
     if style_key == "panel":
         panel = Panel(placed.box.inset(-PANEL_PADDING_MM), PANEL_COLOR, PANEL_RADIUS_MM)
     return placed, panel
+
+
+# ----------------------------------------------------------------------------
+# Eén lettergrootte voor het hele boek
+# ----------------------------------------------------------------------------
+
+
+def story_fits(interior: InteriorLayout) -> tuple[TextFit, ...]:
+    """Per scène met verhaaltekst: past de tekst in zijn ruimte, en zo niet, hoeveel is hij te lang?"""
+    by_scene: dict[int, list[Page]] = {}
+    for page in interior.pages:
+        if page.scene_id is not None:
+            by_scene.setdefault(page.scene_id, []).append(page)
+    fits: list[TextFit] = []
+    for placement in interior.placements:
+        for page in by_scene.get(placement.scene_id, ()):
+            for text in page.texts:
+                if text.role != "story":
+                    continue
+                excess = max(0.0, text.box.h - text.frame.h)
+                fits.append(
+                    TextFit(
+                        scene_id=placement.scene_id,
+                        scene_title=placement.title,
+                        template=placement.template,
+                        pages=placement.pages,
+                        page=page.number,
+                        fits=not text.overflow,
+                        line_count=len(text.lines),
+                        height_mm=text.box.h,
+                        frame_height_mm=text.frame.h,
+                        excess_mm=excess,
+                        excess_lines=math.ceil(excess / text.style.line_height_mm - 1e-6) if excess > 0.01 else 0,
+                        too_wide=text.too_wide,
+                    )
+                )
+    return tuple(fits)
+
+
+def propose_font_size(book: BookInput, sizes: Sequence[float] | None = None) -> FontSizeAdvice:
+    """Zoek de grootste lettergrootte waarbij de verhaaltekst van álle scènes past.
+
+    Het boek houdt één lettergrootte: er wordt nooit per pagina verkleind en hier verandert niets
+    aan de opmaak. Wie dit aanroept (een mens in het Production Lab, of later de orchestrator)
+    beslist of het voorstel wordt overgenomen. ``sizes`` is het bereik waarbinnen gezocht wordt;
+    standaard dat van de Master (18 t/m 22 pt). Hele groottes komen terug als geheel getal, zodat
+    een voorstel zo in de opmaak kan (``font_size``).
+    """
+
+    def plain(size: float) -> float:
+        return int(size) if float(size).is_integer() else float(size)
+
+    current = plain(book_typography(book.settings).size_pt)
+    overflowing = tuple(fit for fit in story_fits(build_interior(book)) if not fit.fits)
+    candidates = tuple(sorted({plain(size) for size in (MASTER_FONT_SIZES if sizes is None else sizes)}, reverse=True))
+    proposed: float | None = None
+    for size in candidates:
+        if size == current:
+            fits_all = not overflowing
+        else:
+            trial = replace(book, settings={**book.settings, "font_size": size})
+            fits_all = all(fit.fits for fit in story_fits(build_interior(trial)))
+        if fits_all:
+            proposed = size
+            break
+    return FontSizeAdvice(current, not overflowing, proposed, candidates, overflowing)
 
 
 # ----------------------------------------------------------------------------
@@ -462,16 +716,17 @@ def build_cover(book: BookInput, page_count: int) -> Page:
     texts: list[PlacedText] = []
     panels: list[Panel] = []
 
-    # --- voorkant: titel en ondertitel
+    # --- voorkant: titel en ondertitel, in de letter van het boek; donkere tekst in de inkt van het boek
+    typo = book_typography(book.settings)
     title_style = settings["title_style"]
-    title_color = WHITE if title_style == "light" else BLACK
+    title_color = WHITE if title_style == "light" else typo.color
     inner = geometry.front_safe.inset(PANEL_PADDING_MM)
     blocks: list[tuple[str, SetText, float]] = []
     if book.title:
-        title = fit_title(book.title, "bold", title_color, inner.w, COVER_TITLE_SIZES, COVER_TITLE_MAX_LINES)
+        title = fit_title(book.title, typo.face("bold"), title_color, inner.w, COVER_TITLE_SIZES, COVER_TITLE_MAX_LINES)
         blocks.append(("title", title, 0.0))
     if book.subtitle:
-        style = TextStyle("regular", SUBTITLE_SIZE, title_color, leading=1.35)
+        style = TextStyle(typo.face(), SUBTITLE_SIZE, title_color, leading=1.35)
         blocks.append(("subtitle", set_text(book.subtitle, style, inner.w), 4.0))
     front_texts = _stack(blocks, inner, valign=settings["title_place"])
     if front_texts and title_style == "panel":
@@ -481,9 +736,9 @@ def build_cover(book: BookInput, page_count: int) -> Page:
     # --- achterkant: korte tekst in het midden
     if book.back_text:
         on_image = wrap_around and placed is not None
-        back_color = BLACK if on_image or _is_light(color) else WHITE
+        back_color = typo.color if on_image or _is_light(color) else WHITE
         back_inner = geometry.back_safe.inset(PANEL_PADDING_MM)
-        style = TextStyle("regular", BACK_TEXT_SIZE, back_color, leading=1.5)
+        style = TextStyle(typo.face(), BACK_TEXT_SIZE, back_color, leading=1.5)
         set_ = set_text(book.back_text, style, min(back_inner.w, 130.0))
         back = place_text(set_, back_inner, role="back", valign="center")
         if on_image:
@@ -533,6 +788,18 @@ def _stack(blocks: list[tuple[str, SetText, float]], frame: Box, *, valign: str)
         placed.append(place_text(set_, frame, role=role, top=cursor))
         cursor += set_.height_mm
     return tuple(placed)
+
+
+def _block_frame(frame: Box, set_: SetText) -> Box:
+    """Waar een tekstblok komt in een indeling die om het midden is gebouwd (tekstpagina, tekst in het beeld).
+
+    Gecentreerde tekst gebruikt gewoon ``frame``. Links uitgelijnde tekst zou anders tegen de linkerkant
+    van de pagina plakken; daarom staat het blok als geheel in het midden en beginnen de regels links in
+    het blok. (De Master-indeling gebruikt dit niet: daar begint de tekst links in het tekstvak.)
+    """
+    if set_.style.align != "left" or set_.width_mm >= frame.w:
+        return frame
+    return Box(frame.cx - set_.width_mm / 2, frame.y, set_.width_mm, frame.h)
 
 
 def _union(boxes) -> Box:

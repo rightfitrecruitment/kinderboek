@@ -628,6 +628,7 @@ LAYOUT_TEMPLATES: dict[str, str] = {
     "image_left": "Illustratie links, tekst rechts",
     "image_right": "Tekst links, illustratie rechts",
     "page": "Eén pagina, tekst in het beeld",
+    "master_spread": "Master: één beeld over twee pagina's, tekst in de ivoren zone",
 }
 
 #: Op welke pagina van een dubbele pagina de tekst staat (alleen bij "spread").
@@ -655,14 +656,75 @@ COVER_LAYOUTS: dict[str, str] = {
 }
 
 #: Lettergrootte van de verhaaltekst in punten. Eén grootte voor het hele boek.
-LAYOUT_FONT_SIZES: tuple[int, ...] = (14, 16, 18, 20)
+LAYOUT_FONT_SIZES: tuple[int, ...] = (14, 16, 18, 19, 20, 21, 22)
+
+#: De lettertypefamilies waarin een boek gezet kan worden. De bestanden en hun licenties staan bij
+#: ``kinderboek.engine.fonts``.
+LAYOUT_FONT_FAMILIES: dict[str, str] = {
+    "andika": "Andika (schreefloos, zoals de eerste boeken)",
+    "eb_garamond": "EB Garamond (klassieke schreefletter, de Master)",
+}
+
+#: Hoe de tekst wordt uitgelijnd.
+LAYOUT_TEXT_ALIGNS: dict[str, str] = {
+    "center": "Gecentreerd",
+    "left": "Links uitgelijnd, rechts vrij",
+}
+
+#: De regelafstand als veelvoud van de lettergrootte: wat de opmaak aanneemt.
+LINE_SPACING_MIN = 1.0
+LINE_SPACING_MAX = 2.0
+
+#: De vier kanten van een tekstvak, in procenten van de afgewerkte dubbele pagina (twee bladzijden
+#: naast elkaar, zonder afloop): links en rechts gemeten vanaf de linkerrand, boven en onder vanaf
+#: de bovenrand. De vouw ligt op 50%.
+TEXT_ZONE_SIDES: dict[str, str] = {
+    "left": "Links",
+    "right": "Rechts",
+    "top": "Boven",
+    "bottom": "Onder",
+}
+#: Een tekstvak is minstens zo breed en zo hoog (in procenten).
+TEXT_ZONE_MIN_SIZE = 10.0
+
+# --- De Master (Master Production Standard) -----------------------------------------------------
+# Voorlopige werkstandaard van de eigenaar; alles hieronder is omkeerbaar. Waar de Master een
+# aanbeveling geeft in plaats van een regel, waarschuwt de controle (``engine.checks``) alleen.
+
+#: De indeling van de Master: één illustratie (2:1) over twee pagina's, met de tekst in de ivoren
+#: zone die in de illustratie is geschilderd.
+MASTER_TEMPLATE = "master_spread"
+
+#: Het tekstvak van de Master. Links en rechts komen uit de standaard (tekstkader 6-32% van de
+#: breedte). Boven en onder zijn een eigen keuze: dezelfde marge als links (25,2 mm bij 21 × 21 cm),
+#: zodat het tekstblok midden op de pagina staat.
+MASTER_TEXT_ZONE: dict[str, float] = {"left": 6.0, "right": 32.0, "top": 12.0, "bottom": 88.0}
+
+#: Tot hier loopt de rustige ivoren zone van de Master (0-38% van de breedte); daarna begint de
+#: geschilderde overgang naar de illustratie.
+MASTER_QUIET_ZONE_RIGHT = 38.0
+
+#: De lettergroottes die de Master toelaat (18-22 pt, proefbasis 20 pt) en de aanbevolen regelafstand.
+MASTER_FONT_SIZES: tuple[int, ...] = (18, 19, 20, 21, 22)
+MASTER_LINE_SPACING: tuple[float, float] = (1.3, 1.5)
+
+#: De typografie van de Master: EB Garamond, 20 pt, donker chocoladebruin, links uitgelijnd.
+MASTER_TYPOGRAPHY: dict = {
+    "font_family": "eb_garamond",
+    "font_size": 20,
+    "text_color": "#503C2C",
+    "text_align": "left",
+    "line_spacing": 1.4,
+}
 
 #: De opmaak van een scène waarvoor nog niets is gekozen.
-DEFAULT_SCENE_LAYOUT: dict[str, str] = {
+DEFAULT_SCENE_LAYOUT: dict = {
     "template": "spread",
     "text_page": "right",
     "text_place": "bottom",
     "text_style": "panel",
+    # Een eigen tekstvak voor deze scène (alleen bij de Master-indeling); None = het tekstvak van het boek.
+    "text_zone": None,
 }
 
 #: De opmaak van een boek waarvoor nog niets is opgeslagen. Lege teksten betekenen:
@@ -670,6 +732,14 @@ DEFAULT_SCENE_LAYOUT: dict[str, str] = {
 DEFAULT_BOOK_LAYOUT: dict = {
     "page_count": 24,
     "font_size": 16,
+    # De typografie waarmee de bestaande boeken zijn gezet. Een opmaak zonder deze instellingen
+    # (van vóór ze bestonden) krijgt precies deze waarden en ziet er dus uit zoals altijd.
+    "font_family": "andika",
+    "text_color": "#000000",
+    "text_align": "center",
+    "line_spacing": 1.5,
+    # Het tekstvak voor de Master-indeling (zie MASTER_TEXT_ZONE); andere indelingen gebruiken het niet.
+    "text_zone": dict(MASTER_TEXT_ZONE),
     "title": "",
     "subtitle": "",
     "dedication": "",
@@ -682,6 +752,19 @@ DEFAULT_BOOK_LAYOUT: dict = {
         "title_place": "top",
         "title_style": "light",
     },
+    "scenes": {},
+}
+
+#: De opmaak van een scène in een Master-boek.
+MASTER_SCENE_LAYOUT: dict = {**DEFAULT_SCENE_LAYOUT, "template": MASTER_TEMPLATE}
+
+#: De opmaak van een boek volgens de Master, nog zonder scènes. Boeken uit de productie-engine
+#: beginnen hiermee; ``kinderboek.engine.master_layout`` vult de scènes in en geeft een eigen kopie.
+MASTER_BOOK_LAYOUT: dict = {
+    **DEFAULT_BOOK_LAYOUT,
+    **MASTER_TYPOGRAPHY,
+    "text_zone": dict(MASTER_TEXT_ZONE),
+    "cover": dict(DEFAULT_BOOK_LAYOUT["cover"]),
     "scenes": {},
 }
 
