@@ -9,8 +9,8 @@ Werk het bij na elke afgeronde ronde. Schrijf alleen op wat echt gebeurd en geme
 Vanuit één bevestigde vragenlijst automatisch een compleet gepersonaliseerd kinderboek maken
 (tekst, beeld, kaft, opmaak) en dat ter beoordeling voorleggen. Alleen de eindcontrole door een mens blijft.
 De volledige opdrachttekst staat letterlijk in `docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md`, met onderaan de
-aanvullende randvoorwaarden die de eigenaar tijdens de uitvoering gaf. Het ontwerp komt in
-`docs/ONTWERP-PRODUCTIE-ENGINE.md` (ronde 2).
+aanvullende randvoorwaarden die de eigenaar tijdens de uitvoering gaf. Het ontwerp staat in
+`docs/ONTWERP-PRODUCTIE-ENGINE.md` (vastgelegd in `3889bc7`).
 
 Vaste grenzen:
 
@@ -51,15 +51,19 @@ Drie bewijsniveaus, overal apart benoemd:
 
 ## Rondes
 
+De indeling volgt het ontwerp (§9: pakketten, rondes, volgorde van samenvoegen en eigenaars). De eerste planning van 18-12 had zeven rondes met een
+andere verdeling; die is vervangen toen het ontwerp klaar was.
+
 | Ronde | Inhoud | Status |
 |---|---|---|
-| 1 | Kern beveiligen (§4) + specificaties vastleggen (`docs/specs/`) + officiële documentatie van de modellen nalopen | loopt |
-| 2 | Ontwerp van de productie-engine + opmaak volgens de Master (deel 1 en 2) + analyse van de 80 geparkeerde stresstests | loopt (ontwerp en opmaak deel 1 vervroegd gestart) |
-| 3 | Orchestrator, datalaag en adapters voor taal-, beeld- en beoordelingsmodellen (mock + echt) | nog niet |
-| 4 | Intake (vragenlijst V1.1), personalisatie (PL-01 t/m PL-14), Story Brief, Story Bible en verhaalengine | nog niet |
-| 5 | Storyboard, referenties, promptcompiler, beeld- en kaftgeneratie, visuele controle, opmaak volgens de Master | nog niet |
-| 6 | Beoordelen in het Lab, feedback en automatische revisie, verbeterkandidaten, koppelpunt, demo | nog niet |
-| 7 | Eindtests met zes profielen, documentatie, bijgewerkte matrix, eindrapport | nog niet |
+| 1 | Kern beveiligen (§4): database (`3794989`), statusregels en strenge velden (`514ce39`), exportpoort (`2c74e4e`), herstel na de eindcontrole van de hele laag (`c07b12e`); specificaties `docs/specs/01..04`; documentatie van de modellen | klaar: elke eenheid en daarna de hele laag onafhankelijk goedgekeurd en vastgelegd |
+| 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | ontwerp vastgelegd; opmaak deel 1 samengevoegd in de hoofdtak (`70b3d05`); stresstestanalyse loopt (tak `wt/stresstests`) |
+| 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | loopt (tak `wt/r3-s0`) |
+| 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | nog niet |
+| 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | nog niet |
+| 6 | E-BRIEF Story Brief en Story Bible; E-STORY2 schrijven, beoordelen, herzien; E-REF referenties; E-ART illustraties, kaft, gerichte correctie; E-BOOK opmaak, integrale controle, reviewpakket; E-FB feedback en verbeterkandidaten. Eerste volledige mock-productie tot "wacht op beoordeling" | nog niet |
+| 7 | SV2 echte adapters; LAB productieoverzicht en beoordelen; T14 scenario's, CLI en demo | nog niet |
+| 8 | DOC documentatie en dekkingsmatrix; eindrapport | nog niet |
 
 ## Voorlopige keuzes (omkeerbaar, uit de opdracht)
 
@@ -75,6 +79,12 @@ Drie bewijsniveaus, overal apart benoemd:
 - Sleutels voor de modellen en een goedgekeurd budget voor de eerste echte proefboeken.
 - De originele masterbestanden VIS-S01 en VIS-L01.
 - Bevestiging van de maten van de drukker (voor het drukklare bestand).
+- Besluiten over drie bewuste keuzes die nu met tests vastliggen:
+  - een back-up schrijft geen regel in het logboek (`events`), zodat hij ook werkt terwijl een ander schrijft;
+    het bestand `manifest.json` in de back-up is de verantwoording;
+  - een gearchiveerd project mag nog worden geëxporteerd (wel via de hele controle);
+  - een kopie die al gekozen was vóórdat het origineel werd afgekeurd, blijft gekozen (de export houdt zo'n
+    bestand wel tegen).
 
 ## Modelwissels tijdens het bouwen
 
@@ -114,7 +124,8 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
 - Stand ronde 1 om 20:45 UTC: specificaties 01 (intake) en 03 (beeld, QA, opmaak) in concept af, 01 wordt nagekeken;
   04 (externe diensten) in eindcontrole; 02 (verhaal) wordt geschreven. De database-eenheid van de kernbeveiliging
   (migratie 0003, volledige back-up met terugzetproef) is gebouwd en wordt onafhankelijk gecontroleerd; de eenheden
-  services en exportpoort volgen. Nog niets van ronde 1 is vastgelegd.
+  services en exportpoort volgen. Nog niets van ronde 1 is vastgelegd. (Momentopname; inmiddels achterhaald,
+  zie 19-12-2026 (middag) en (avond).)
 - Om geen tijd te verliezen zijn twee onderdelen van ronde 2 alvast gestart:
   1. **Opmaak deel 1** (lettertype EB Garamond, typografie als opmaakgegevens, de Master-spread met tekstzone, een
      vaste lettergrootte per boek) in een **eigen werkkopie** (git-worktree, tak `wt/opmaak-typografie`), zodat het
@@ -155,3 +166,87 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
   het geheel; (3) opmaak deel 1 afmaken; (4) het ontwerp afmaken met twee tegenlezers en een eindcontrole. Elke
   vervolgagent begint met vaststellen wat zijn afgebroken voorganger al had gedaan; dat geldt als ongecontroleerd.
 - De vaste afsluitregel van commits noemt vanaf nu het nieuwe bouwmodel.
+
+### 19-12-2026 (middag) — ronde 1 vastgelegd, ontwerp vastgelegd, opmaak deel 1 goedgekeurd
+
+- **Specificaties** 02 (verhaal en redactie), 03 (beeld, kwaliteitscontrole en opmaak) en 04 (externe diensten)
+  zijn nagekeken en vastgelegd (`235e998`, `a048ff8`, `3944299`). Samen met 01 zijn dat ruim 10.000 regels.
+- **Kernbeveiliging, drie eenheden**, elk door een onafhankelijke controleur nagelopen voordat er iets werd vastgelegd:
+  - database (`3794989`): eerst afgekeurd (twee blokkerende en één ernstige bevinding), na één herstelronde goedgekeurd;
+  - statusregels, slot op afgeronde projecten, strenge velden, bestandsherstel (`514ce39`): eerst afgekeurd (het
+    leeftijdsveld in het Lab maakte van 3,5 stilletjes 3 en van "1,0" 10), na één herstelronde goedgekeurd;
+  - exportpoort (`2c74e4e`): in één keer goedgekeurd. Een export bestaat alleen nog als gecontroleerde, afgeronde
+    poging; tegengehouden en mislukte pogingen blijven bewaard met hun redenen. De controleur bouwde 65 kleine
+    fouten in; de tests vingen er 58 (2 van de 7 andere veranderen niets aan het gedrag).
+  - Tests: 335 → 634 geslaagd. De database kreeg 95 nieuwe bewakingsregels (triggers).
+- **Geparkeerde stresstests** (`tests/adversarial`, niet nagekeken): 27 mislukt, 252 geslaagd, 69 verwacht-falend.
+  Volgens de controleurs is dat geen nieuwe fout: 11 zoeken naar fouten die nu zijn opgelost (strikte XPASS),
+  15 verwachten de oude, lossere regels, 1 rekent met een oude telling. Geen ervan gaat over de export.
+  De stresstestanalyse loopt ze een voor een na.
+- **Ontwerp** (`3889bc7`): 5.076 regels, 23 pakketten in rondes 3 t/m 8 (zie de tabel). Twee tegenlezers vonden
+  samen 39 punten; een eindcontrole keurde het goed. Het schema van ronde 3 is vooraf op een proefdatabase getest.
+- **Opmaak deel 1** (tak `wt/opmaak-typografie`, `98e44e2`): eerst afgekeurd (opslaan in het Lab zette de typografie
+  van een Master-boek stilletjes terug), na één herstelronde goedgekeurd. Een proefmerge met de database-eenheid gaf
+  geen conflicten en geen nieuwe stresstestfouten. Het samenvoegen met de hele ronde 1 gebeurt in een eigen
+  integratiewerkkopie (tak `wt/integratie-l1`) met daarna een onafhankelijke samenhangcontrole.
+- **Bewust afgeweken van het ontwerp (omkeerbaar, om tijd te winnen):**
+  - opmaak deel 1 vóór de stresstestanalyse, zodat die analyse de echte eindstand van ronde 1 ziet;
+  - het samenvoegen van opmaak deel 1 loopt in een eigen werkkopie, tegelijk met de eindcontrole van de hele laag;
+  - S0 (ronde 3) wacht niet op de stresstestanalyse (aanname A1, risico R3). Daarom voegt de stresstestanalyse geen
+    migratie en geen trigger toe; gaten op databaseniveau die ze vindt, worden gemeld en later in een nieuwe migratie
+    opgelost. De kleine bevinding N1 (een enorm getal met breuk gaf een kale foutmelding) gaat naar S0, omdat S0
+    eigenaar is van `taxonomy.py`.
+- **Open kleine punten** van ronde 1: zie het stuk van de avond hieronder. Bewijsniveau van alles hierboven:
+  aantoonbaar werkend (gedraaid en gemeten); de illustraties in het voorbeeldboek zijn proefbeelden (gesimuleerd);
+  de kwaliteit van echte boeken is nog onbewezen.
+
+### 19-12-2026 (avond) — ronde 1 af, opmaak deel 1 in de hoofdtak, ronde 3 gestart
+
+- **Eindcontrole van de hele integriteitslaag** (database, services en exportpoort samen aangevallen): eerst
+  afgekeurd. De ernstigste bevinding: de regel dat een afgekeurd plaatje niet terugkomt via een kopie met precies
+  hetzelfde bestand, werkte wel, maar geen test bewaakte hem; hij kon dus ongemerkt verdwijnen. Na één herstelronde
+  goedgekeurd (`c07b12e`): die regel staat nu in tests (ook voor een kopie als omslag), de kern controleert een eigen
+  omslagbeeld zelf, de exportpoort weigert invoer die de database niet kan bewaren met een gewone reden in plaats van
+  een technische fout, en een export komt eerst in de database en pas daarna als PDF op schijf.
+- **Opmaak deel 1 samengevoegd**, eerst in een eigen integratiewerkkopie (tak `wt/integratie-l1`): samenvoegen
+  (`3fcd34b`), daarna een onafhankelijke samenhangcontrole. Eén test faalde na het samenvoegen: een export zonder naam
+  van wie exporteert, wat de nieuwe exportpoort terecht weigert. Hersteld door de naam mee te geven; de test is daarmee
+  strenger geworden, niet zwakker (`0f080d3`, 753 tests geslaagd, bestaande boeken byte voor byte gelijk). Daarna in
+  de hoofdtak samengevoegd (`70b3d05`), zonder conflicten.
+- **Gemeten op `70b3d05`:** 777 tests geslaagd; geparkeerde stresstests ongewijzigd (27 mislukt, 252 geslaagd,
+  69 verwacht-falend); het voorbeeldboek wordt gemaakt en de integriteitscontrole van de backend vindt niets.
+- **Tegelijk gestart**, elk op een eigen tak en elk met een onafhankelijke controle voordat er iets wordt vastgelegd:
+  - S0, het hele nieuwe databaseschema (ronde 3), tak `wt/r3-s0` vanaf `0f080d3` (dus nog zonder `c07b12e`; de
+    twee raken tot nu toe verschillende bestanden en komen bij de integratie van ronde 3 samen);
+  - de stresstestanalyse, tak `wt/stresstests` vanaf `70b3d05`. Ze mag geen migratie, geen trigger en geen
+    `taxonomy.py` aanraken (dat doet S0 nu) en herstelt drie kleine punten van ronde 1 (N2, N3, M2);
+  - README ("Voortgang") en CLAUDE.md bijwerken naar wat er nu echt is, met een tweede agent die elke bewering
+    tegen de code nakijkt.
+- **Open kleine punten** van ronde 1 en de integratie: 34 op de lijst, elk met een eigenaar, plus twee die de
+  hersteller van de eindcontrole meldde. De lijst komt in `docs/ADVERSARIAL-ANALYSE.md` onder "Nog open" zodra de
+  stresstestanalyse is samengevoegd. In het kort:
+  - pakket L2 (ronde 4): de exportpoort vergelijkt de typografie in de verantwoording niet met de opmaakversie;
+    de leesbaarheid van tekst op de illustratie wordt gemeten maar niet beoordeeld; de Master-typografie is in het
+    Lab niet in te stellen; `master_layout` zet altijd 24 pagina's; het pixeladvies voor een Master-spread wijkt af
+    van het 2:1-beeld; een heel diep geneste zelfgemaakte verantwoording geeft nog een technische fout; de regel voor
+    afgekeurde bestanden kijkt alleen naar de status en niet naar een laatste beoordeling "Afgekeurd"; de definitieve
+    export vraagt nog geen goedgekeurde beoordeling (de opdracht eist die, voor precies de beoordeelde versie; in het
+    ontwerp bouwt L2 dat); overige kleine punten van de exportpoort;
+  - pakketten C1 en L2 (ronde 4), de twee extra punten: een id groter dan 64 bit geeft bij een paar opzoekingen nog
+    een technische fout in plaats van "bestaat niet", en een half teken in de reden van een tegengehouden of mislukte
+    exportpoging ook (die reden komt in de praktijk uit de engine, dus dat gebeurt alleen bij een directe aanroep);
+  - pakket LAB (ronde 7): een misleidende waarschuwing bij een oude leeftijd als tekst, en de Engelse hint
+    "Press Enter to submit form";
+  - S0 (nu): een enorm getal met breuk in een getalveld geeft een kale foutmelding (N1);
+  - stresstestanalyse (nu): N2, N3 en M2 (zie hierboven) en het onderhoud van de geparkeerde stresstests;
+  - documentatie (nu): README en CLAUDE.md; de lead: de kop van migratie 0003 noemt twee grenzen van de
+    databasebewaking niet (eigen SQL-functies en tijdelijke triggers op een verbinding, M1);
+  - besluit van de eigenaar (zie "Nog nodig van de eigenaar").
+- **Hulpmiddelen** (sessiemap, niet in git), naast die van 18-12: `rondes/mk_worktree.sh` (werkkopie met een eigen
+  Python-omgeving), `rondes/prep_ronde.py` (zet de pakketten van een ronde klaar uit het ontwerp), `wf/pakket.js`
+  (bouwen -> controle -> herstel, vastleggen op de pakkettak), `wf/integratie.js` en `wf/integratie-wt.js`
+  (samenvoegen + samenhangcontrole, in de hoofdmap of in een werkkopie), `wf/ronde-2-stress-b.js` en
+  `wf/docs-ronde1.js`.
+- Bewijsniveau: de beveiliging, de exportpoort en de Master-opmaak zijn aantoonbaar werkend (gedraaid en gemeten);
+  de illustraties van het voorbeeldboek zijn getekende proefbeelden (gesimuleerd); hoe goed echte boeken worden,
+  is nog onbewezen.
