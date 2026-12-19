@@ -86,7 +86,7 @@ src/kinderboek/
     nav.py                     wisselen van scherm; actief project in de URL
     ui.py                      gedeelde bouwstenen voor de schermen
     views/*.py                 een bestand per scherm, elk met render()
-tests/                         pytest; elke test een eigen lege datamap; adversarial/ = geparkeerd, niet nagekeken
+tests/                         pytest; elke test een eigen lege datamap; adversarial/ = geparkeerd, nagelopen
   engine_helpers.py            make_book, make_master_book (met PROEFBEELD), NOT_SQUARE, TEST_ACTOR, confirm_spec
 docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3-8, gepland), IMPLEMENTATIELOGBOEK.md,
                                specs/ (01-03 uit Notion, dat de bron blijft; 04 externe diensten), audit-2026-12-18/
@@ -199,7 +199,7 @@ streamlit run app.py                                  # het Production Lab
 python -m pytest                                      # alle tests
 python -m kinderboek.demo                             # fictief voorbeeldproject aanmaken (onaf)
 python -m kinderboek.demo_book                        # fictief voorbeeldboek aanmaken (compleet, 24 pagina's)
-python -m pytest tests/adversarial                    # geparkeerde, niet nagekeken stresstests (bewaren)
+python -m pytest tests/adversarial                    # geparkeerde stresstests, nagelopen (bewaren)
 ```
 
 ## Actuele voortgang

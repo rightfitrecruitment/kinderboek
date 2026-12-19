@@ -31,7 +31,7 @@ packages = ["src/kinderboek"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-# tests/adversarial bevat geparkeerde, niet nagekeken stresstests (zie de README in die map).
+# tests/adversarial bevat geparkeerde stresstests, elk nagelopen in docs/ADVERSARIAL-ANALYSE.md.
 # Draai ze bewust met: python -m pytest tests/adversarial
 addopts = "-ra --strict-markers --ignore=tests/adversarial"
 markers = [

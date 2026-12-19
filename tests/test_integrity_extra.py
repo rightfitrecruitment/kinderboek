@@ -287,7 +287,8 @@ def test_moving_an_image_to_another_scene_logs_the_old_and_new_scene_version(
 
 #: Geen ja of nee, al noemt Python ze "waar" of "onwaar". Vroeger gaven "0" en 0.5 bij beelden, prompts,
 #: onderdelen en projecten de logregel "gearchiveerd" terwijl de rij actief bleef (en een gekozen beeld
-#: werd stil weer kandidaat); 2, "nee", "" en None gaven daar een rauwe fout. Een scène deed wat Python
+#: werd stil weer kandidaat); 2, "nee", "" en None gaven daar in de ene richting een rauwe fout en deden
+#: in de andere richting stilletjes niets. Een scène deed wat Python
 #: "waar" of "onwaar" noemt ("0", 0.5, 2 en "nee" archiveerden; "" en None haalden terug). 0 en 1 werkten.
 NOT_A_YES_OR_NO = [
     pytest.param("0", id="tekst-0"),

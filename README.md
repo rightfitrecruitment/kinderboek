@@ -31,7 +31,7 @@ python -m kinderboek.demo_book     # optioneel: fictief voorbeeldboek dat comple
 streamlit run app.py               # opent het Production Lab op http://localhost:8501
 ```
 
-Tests draaien: `python -m pytest`. De geparkeerde, niet nagekeken stresstests draai je apart met
+Tests draaien: `python -m pytest`. De geparkeerde stresstests (elk nagelopen in `docs/ADVERSARIAL-ANALYSE.md`) draai je apart met
 `python -m pytest tests/adversarial` (zie [Bekende beperkingen](#bekende-beperkingen)).
 
 ## Wat kun je er nu mee
@@ -320,10 +320,10 @@ productkwaliteit* (of het als echt boek goed genoeg is, weten we nog niet; er is
 - **Voorbeelden**: `python -m kinderboek.demo` (onaf project) en `python -m kinderboek.demo_book`
   (compleet boek). Fictief, met getekende placeholders die duidelijk als "geen AI" zijn gemarkeerd
   (*gesimuleerd*).
-- **Automatische tests** (`python -m pytest`): 777 tests, alle geslaagd (zelf gemeten op 19 december
-  2026). 312 voor de beveiliging uit ronde 1, 157 voor opslag, versiebeheer en de regels van het
-  datamodel, 258 voor opmaak (ook de Master), controle en PDF, en 50 voor de schermen (waaronder één
-  die via het scherm een compleet boek exporteert).
+- **Automatische tests** (`python -m pytest`): 811 tests, alle geslaagd (zelf gemeten op 19 december
+  2026). 346 voor de beveiliging uit ronde 1 en de reparaties uit de stresstestanalyse, 157 voor opslag,
+  versiebeheer en de regels van het datamodel, 258 voor opmaak (ook de Master), controle en PDF, en 50 voor
+  de schermen (waaronder één die via het scherm een compleet boek exporteert).
 - **Maten uit de portal** (17 december 2026): de standaardmaten zijn nu de waarden van de productpagina
   in de portal van Print API (binnenwerk 216 × 216 mm, omslag 478 × 254 mm, omvouw 19 mm). Ze moeten
   nog door een mens worden bevestigd. Omdat een bestaand boek er daardoor anders uitkomt, is de versie
@@ -432,14 +432,13 @@ Dit zijn documenten, geen code: niets hiervan is *aantoonbaar werkend*.
   scherm *Opmaak en export* opnieuw in een echte browser doorlopen (vastgelegd in de commitberichten,
   zonder verslag per knop). Voor heropenen (*Overzicht*) en back-up maken (*Systeem*) is geen controle in
   een echte browser vastgelegd; daar zijn er alleen de automatische rooktests.
-- In `tests/adversarial/` staan automatisch geschreven stresstests die niet zijn nagekeken.
-  `python -m pytest` slaat deze map over; ze blijven bewaard. Stand op 19 december 2026, zelf gemeten:
-  27 mislukt, 252 geslaagd, 69 verwacht mislukt (elk een vermoeden van een fout, niet bevestigd). Van de
-  27 zijn er 11 "onverwacht geslaagd": ze zochten een fout die ronde 1 heeft opgelost. Volgens de
-  controleurs verwachten de meeste andere nog de oude, lossere regels.
-  `test_timestamps_written_by_the_services_use_that_same_format` gaat uit van twee migraties (nu zijn het
-  er vijf) en faalt daardoor nu altijd; dat zit in de test zelf. Geen ervan is bevestigd als fout in het
-  systeem; ze worden een voor een nagelopen in een aparte analyse, die nog niet in de hoofdtak zit.
+- In `tests/adversarial/` staan automatisch geschreven stresstests. `python -m pytest` slaat deze map over;
+  ze blijven bewaard. Ze zijn elk nagelopen en onafhankelijk nagekeken in `docs/ADVERSARIAL-ANALYSE.md`
+  (19 december 2026). Stand, zelf gemeten: 284 geslaagd, 80 verwacht mislukt, 0 mislukt. Van de 80 zijn er
+  65 bekende kleine fouten (melding "BUG: ..."), bijvoorbeeld een technische foutmelding bij vreemde invoer
+  of een nieuwe koppeling aan een gearchiveerd onderdeel; ze staan met een eigenaar onder "Nog open" in dat
+  document. De andere 15 verwachten een oude, lossere regel ("VERWACHTING ACHTERHAALD"); naast elk staat
+  een test die hetzelfde toetst langs een weg die de regels toestaan.
 
 ### Kortste weg naar het eerste gedrukte boek
 

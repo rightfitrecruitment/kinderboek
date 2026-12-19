@@ -57,8 +57,8 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 | Ronde | Inhoud | Status |
 |---|---|---|
 | 1 | Kern beveiligen (§4): database (`3794989`), statusregels en strenge velden (`514ce39`), exportpoort (`2c74e4e`), herstel na de eindcontrole van de hele laag (`c07b12e`); specificaties `docs/specs/01..04`; documentatie van de modellen | klaar: elke eenheid en daarna de hele laag onafhankelijk goedgekeurd en vastgelegd |
-| 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | ontwerp vastgelegd; opmaak deel 1 samengevoegd in de hoofdtak (`70b3d05`); stresstestanalyse loopt (tak `wt/stresstests`) |
-| 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | loopt (tak `wt/r3-s0`) |
+| 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | klaar: ontwerp vastgelegd; opmaak deel 1 samengevoegd (`70b3d05`); stresstestanalyse samengevoegd (`e7091fd`) |
+| 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | gebouwd en goedgekeurd (`53a8b2b`, tak `wt/r3-s0`); herstel van de controlepunten loopt; daarna samenvoegen |
 | 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | nog niet |
 | 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | nog niet |
 | 6 | E-BRIEF Story Brief en Story Bible; E-STORY2 schrijven, beoordelen, herzien; E-REF referenties; E-ART illustraties, kaft, gerichte correctie; E-BOOK opmaak, integrale controle, reviewpakket; E-FB feedback en verbeterkandidaten. Eerste volledige mock-productie tot "wacht op beoordeling" | nog niet |
@@ -251,3 +251,27 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
 - Bewijsniveau: de beveiliging, de exportpoort en de Master-opmaak zijn aantoonbaar werkend (gedraaid en gemeten);
   de illustraties van het voorbeeldboek zijn getekende proefbeelden (gesimuleerd); hoe goed echte boeken worden,
   is nog onbewezen.
+
+### 19-12-2026 (late avond) — stresstestanalyse samengevoegd, S0 goedgekeurd
+
+- **Stresstestanalyse** (tak `wt/stresstests`, `3c8fd28`): de 80 geparkeerde stresstests zijn een voor een
+  beoordeeld in `docs/ADVERSARIAL-ANALYSE.md`. De eerste controle keurde af. De ernstigste bevinding:
+  archiveren met een waarde die geen ja of nee is (`"0"`, `0.5`) liet een gekozen beeld stilletjes weer kandidaat
+  worden, met een onware logregel. Bij de maten van de drukker gold `"0"` of `"nee"` zelfs als bevestigd, en dat
+  gaf de definitieve export vrij. Na één herstelronde goedgekeurd: archiveren, terugzetten en het bevestigen van
+  maten aanvaarden nu alleen ja of nee; een import controleert zijn tekst vóórdat het bestand wordt opgeslagen;
+  `file.repaired` komt alleen in projecten die het bestand gebruikten (N3); er zijn tests voor N2 en M2.
+  Samengevoegd in de hoofdtak (`e7091fd`), zonder conflicten.
+- **Gemeten na het samenvoegen:** 811 tests geslaagd (777 + 34 nieuwe); geparkeerde stresstests 284 geslaagd,
+  80 verwacht-falend, 0 mislukt (65 bekende kleine fouten met een eigenaar, 15 achterhaalde verwachtingen met
+  telkens een vervangende test); voorbeeldboek en voorbeeldproject werken; de integriteitscontrole vindt niets.
+- **S0** (ronde 3, `53a8b2b` op `wt/r3-s0`): in één keer goedgekeurd. Migratie 0006 met 14 tabellen en 105
+  triggers; elke trigger is door een test met zijn eigen melding geraakt. De controleur vond zeven kleine punten.
+  Twee daarvan gaan naar ronde 4 (L2: een review- of vrijgave-export geeft nu een kale databasefout; C1: de
+  integriteitscontrole en de back-up zien de nieuwe tabellen nog niet). De andere vijf worden vóór het
+  samenvoegen hersteld, met een nieuwe controle. De belangrijkste: de database liet een productie meteen als
+  "afgerond" aanmaken, of een stap als "bezig", zonder de gewone route. 0006 wordt daarvoor aangepast; dat mag,
+  want hij is nog nergens buiten de tests toegepast. Dat wordt een bewuste afwijking van bijlage A van het ontwerp.
+- **Later in een eigen migratie (na S0):** gaten die alleen op databaseniveau te dichten zijn: geen bewaking tegen
+  twee actieve beelden met hetzelfde bestand in een scène, geen verplichte logregel bij een statuswijziging van
+  een beeld, en een naam van alleen tabs bij bevestigde maten (EXP-F4).
