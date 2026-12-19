@@ -27,6 +27,7 @@ from engine_helpers import (
     NOT_SQUARE,
     PAGE_150,
     STORY,
+    TEST_ACTOR,
     add_scene,
     codes,
     confirm_spec,
@@ -1210,8 +1211,12 @@ def test_text_that_is_too_long_blocks_the_export_and_names_the_spread(backend: B
     ):
         assert words in finding.message
     assert not plan.can_export
-    with pytest.raises(engine.ExportBlocked):
-        engine.export_final(backend, project.id)
+    # Aangescherpt bij de integratie met de exportpoort (bevinding O2): exporteren gaat alleen nog met de
+    # naam van wie exporteert. De te lange tekst houdt de poging tegen, en de poging staat met die reden vast.
+    with pytest.raises(engine.ExportBlocked) as blocked:
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert blocked.value.attempt.status == "blocked"
+    assert "text_overflow" in [reason["code"] for reason in blocked.value.attempt.reasons]
 
     # Er is niets stilletjes aangepast: elke tekst staat op 20 pt, ook de te lange, en die staat er helemaal.
     assert {text.style.size_pt for _page, text in story_texts(plan)} == {20.0}
