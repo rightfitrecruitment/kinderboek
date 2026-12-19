@@ -357,6 +357,10 @@ def _clean_integer(field: Field, value: Any) -> int:
 #: Een getal dat langer is dan dit, noemen we niet in een melding.
 _SHOWN_CHARACTERS = 40
 
+#: Een teller of noemer van meer bits heeft minstens 49 cijfers (2**160 heeft er 49): zo'n breuk is
+#: altijd langer dan een melding toont (``_SHOWN_CHARACTERS``).
+_SHOWN_BITS = 4 * _SHOWN_CHARACTERS
+
 
 def _not_whole(field: Field, value: float | Decimal | numbers.Rational) -> str:
     message = f"'{field.label}' moet een heel getal zijn, zonder cijfers achter de komma"
@@ -377,6 +381,11 @@ def _dutch_number(value: float | Decimal | numbers.Rational) -> str:
         text = repr(value)  # de kortste schrijfwijze die precies dit getal is
     elif Fraction(float(value)) == value:
         text = repr(float(value))  # een breuk die precies een kommagetal is, zoals 7/2 = 3,5
+    elif max(abs(value.numerator).bit_length(), value.denominator.bit_length()) > _SHOWN_BITS:
+        # Regressie (bevinding N1): Python weigert een int van meer dan 4300 cijfers als tekst te schrijven
+        # (ValueError) en zo'n getal noemt de melding toch niet (``_SHOWN_CHARACTERS``). De lengte in bits
+        # zegt dat zonder het getal uit te schrijven.
+        return ""
     else:
         return f"{value.numerator}/{value.denominator}"  # zoals 1/3: als kommagetal gaan er cijfers verloren
     return text.replace(".", ",")
@@ -798,11 +807,22 @@ MAX_PRINT_SPEC_MM = 2000.0
 # Exports
 # ----------------------------------------------------------------------------
 
-#: De soorten export. Nu alleen de definitieve drukbestanden. Een nieuwe soort (bijvoorbeeld een
-#: digitale proef-PDF voor de klant, zonder bevestigde maten) komt er samen met een nieuwe migratie:
-#: de database kent de soorten ook (trigger export_attempts_known_kind, migratie 0005).
+#: De soorten export. De database kent de soorten ook (trigger export_attempts_known_kind: migratie
+#: 0005 met alleen 'final', migratie 0006 met alle drie). Een nieuwe soort komt er dus samen met een
+#: nieuwe migratie.
+#:
+#: - ``final``: het drukklare boek (twee bestanden), met bevestigde maten van de drukker;
+#: - ``review``: de digitale review-PDF om het boek te beoordelen; zonder bevestigde maten en zonder
+#:   goedkeuring, maar altijd met de versie van het boek (fingerprint);
+#: - ``released``: het vrijgegeven boek; alleen als de laatste beoordeling van het project precies
+#:   deze versie goedkeurt.
+#:
+#: Na de eerste beoordeling van een project eist de database ook bij ``final`` de goedgekeurde versie
+#: (migratie 0006, deel 8). Welke controles de engine per soort doet, hoort bij pakket L2.
 EXPORT_KINDS: dict[str, str] = {
     "final": "Definitieve drukbestanden",
+    "review": "Review-PDF",
+    "released": "Vrijgegeven boek",
 }
 
 #: Hoe een exportpoging is afgelopen. "open" betekent: nooit afgesloten, bijvoorbeeld omdat de
@@ -824,6 +844,506 @@ BLOCKING_REVIEW_VERDICTS: frozenset[str] = frozenset({"rejected"})
 
 #: Luidt de laatste beoordeling zo, dan geeft de controle vóór het drukken een waarschuwing.
 WARNING_REVIEW_VERDICTS: frozenset[str] = frozenset({"needs_changes"})
+
+# ----------------------------------------------------------------------------
+# Productie-engine (migratie 0006)
+# ----------------------------------------------------------------------------
+#
+# De sleutels hieronder staan ook in de database, als CHECK-lijst of in een trigger (migratie 0006,
+# ontwerp bijlage A). tests/test_schema_production.py legt beide naast elkaar: een sleutel die hier
+# bijkomt of verdwijnt, vraagt een nieuwe migratie. Een lege waarde ('') in de database betekent
+# "nog niet" of "niet van toepassing" en is geen sleutel.
+
+#: Een naam die hiermee begint, is de engine zelf. Waar een mens moet beslissen (budget, betaalde
+#: aanroepen, het boek beoordelen, een master importeren of vrijgeven, een referentie goedkeuren, een
+#: verbetering vrijgeven), weigeren de services en de database zo'n naam.
+ENGINE_ACTOR_PREFIX = "engine:"
+
+#: De generator van een beeld van een nepschilder begint hiermee, bijvoorbeeld "mock:mock-painter-1".
+#: Zo'n beeld is nooit drukklaar.
+MOCK_GENERATOR_PREFIX = "mock:"
+
+# --- Productie (production_jobs) ------------------------------------------------------------------
+
+#: Een productie gebruikt alleen nepdiensten of alleen echte diensten; dat ligt vast bij het begin.
+JOB_MODES: dict[str, str] = {
+    "mock": "Proefproductie (nepdiensten)",
+    "live": "Echte productie",
+}
+
+JOB_STATUSES: dict[str, str] = {
+    "queued": "In de wachtrij",
+    "running": "Bezig",
+    "needs_input": "Wacht op invoer",
+    "blocked": "Tegengehouden",
+    "awaiting_human_review": "Wacht op beoordeling",
+    "revision_requested": "Herziening gevraagd",
+    "approved": "Goedgekeurd",
+    "completed": "Afgerond",
+    "cancelled": "Geannuleerd",
+}
+
+#: De redenen per status (elke status staat erin). Alleen "wacht op invoer", "tegengehouden" en
+#: "geannuleerd" hebben een reden; bij de andere is de reden leeg ('').
+JOB_STATUS_REASONS: dict[str, dict[str, str]] = {
+    "queued": {},
+    "running": {},
+    "needs_input": {
+        "clarification_needed": "Er is een vraag aan de klant",
+        "brief_open_decision": "De Story Brief heeft een open beslissing",
+    },
+    "blocked": {
+        "paid_calls_disabled": "Betaalde aanroepen staan uit",
+        "credentials_missing": "Een sleutel voor een dienst ontbreekt",
+        "budget_exceeded": "Het budget is op",
+        "provider_unavailable": "Een dienst is niet bereikbaar",
+        "provider_rejected": "Een dienst weigerde de vraag",
+        "provider_needs_human": "Een dienst vraagt om een mens",
+        "editorial_not_passed": "Het manuscript haalde de redactie niet",
+        "visual_qa_not_passed": "De beelden haalden de controle niet",
+        "master_missing": "Een merkmaster ontbreekt",
+        "book_check_failed": "De controle van het boek vond een blokkerende fout",
+        "sensitive_content": "Gevoelige inhoud",
+        "needs_human_decision": "Een mens moet beslissen",
+        "internal_error": "Interne fout",
+    },
+    "awaiting_human_review": {},
+    "revision_requested": {},
+    "approved": {},
+    "completed": {},
+    "cancelled": {
+        "superseded": "Vervangen door een nieuwere intakeversie",
+        "cancelled_by_human": "Geannuleerd door een mens",
+    },
+}
+
+#: Waarom een mens moet beslissen (reden "needs_human_decision"; staat in ``status_detail.cause``).
+NEEDS_HUMAN_CAUSES: dict[str, str] = {
+    "stop_human": "De intake vraagt om een mens (STOP-MENS)",
+    "price_unknown": "De prijs van een aanroep is onbekend",
+    "provisional_standards": "De standaarden zijn nog voorlopig",
+    "theme_doubt": "Twijfel over het thema",
+}
+
+#: Een productie. Afgerond en geannuleerd zijn eindtoestanden; daarna kan alleen archiveren nog.
+JOB_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "queued": ("running", "cancelled"),
+    "running": ("queued", "needs_input", "blocked", "awaiting_human_review", "completed", "cancelled"),
+    "needs_input": ("queued", "cancelled"),
+    "blocked": ("queued", "cancelled"),
+    "awaiting_human_review": ("approved", "revision_requested", "queued", "cancelled"),
+    "revision_requested": ("running", "cancelled"),
+    "approved": ("running", "cancelled"),
+    "completed": (),
+    "cancelled": (),
+}
+
+#: Wat een mens kan besluiten over een productie (vastgelegd als document "human_decision"). Alleen
+#: in Python; de database kent deze lijst niet.
+DECISION_KINDS: dict[str, str] = {
+    "raise_budget": "Budget van de productie verhogen",
+    "set_project_budget": "Budget van het project vastleggen",
+    "approve_paid_calls": "Betaalde aanroepen goedkeuren",
+    "set_price_cap": "Prijsgrens vastleggen",
+    "accept_provisional_standards": "Voorlopige standaarden aanvaarden",
+    "retry": "Opnieuw proberen",
+    "accept_findings": "Bevindingen aanvaarden",
+    "resolve_open_decision": "Open beslissing nemen",
+    "choose_cover": "Kaft kiezen",
+}
+
+# --- Stappen en uitvoeringen (production_steps, step_runs) ---------------------------------------
+
+#: De stappen van de keten, in de volgorde van de pijplijn.
+STEP_KEYS: dict[str, str] = {
+    "intake_validate": "Intake controleren",
+    "personalization": "Personalisatie",
+    "story_brief": "Story Brief",
+    "story_bible": "Story Bible",
+    "story_concept": "Verhaalidee",
+    "manuscript": "Manuscript",
+    "manuscript_lock": "Manuscript vergrendelen",
+    "storyboard": "Storyboard",
+    "references": "Referenties",
+    "prompt_compile": "Prompts samenstellen",
+    "scene_art": "Illustraties",
+    "comparative_qa": "Vergelijkende controle",
+    "layout": "Opmaak",
+    "book_assemble": "Boek samenstellen",
+    "await_review": "Wacht op beoordeling",
+    "release": "Vrijgeven",
+    "feedback": "Feedback verwerken",
+}
+
+STEP_STATUSES: dict[str, str] = {
+    "pending": "Nog niet begonnen",
+    "running": "Bezig",
+    "succeeded": "Gelukt",
+    "failed": "Mislukt",
+    "blocked": "Tegengehouden",
+    "waiting_input": "Wacht op invoer",
+    "stale": "Verouderd",
+    "skipped": "Overgeslagen",
+}
+
+#: Een stap. Een overgeslagen stap wordt nooit vanzelf weer uitvoerbaar: van "overgeslagen" kan alleen
+#: terug naar "nog niet begonnen", niet naar "verouderd".
+STEP_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "pending": ("running", "skipped"),
+    "running": ("succeeded", "failed", "blocked", "waiting_input", "pending"),
+    "succeeded": ("stale",),
+    "stale": ("running", "pending", "skipped"),
+    "failed": ("pending", "stale", "skipped"),
+    "blocked": ("pending", "stale", "skipped"),
+    "waiting_input": ("pending", "stale", "skipped"),
+    "skipped": ("pending",),
+}
+
+#: Een uitvoering van een stap begint als "bezig" en wordt één keer afgerond; daarna ligt hij vast.
+STEP_RUN_STATUSES: dict[str, str] = {
+    "running": "Bezig",
+    "succeeded": "Gelukt",
+    "failed": "Mislukt",
+    "blocked": "Tegengehouden",
+    "waiting_input": "Wacht op invoer",
+    "interrupted": "Onderbroken",
+}
+
+# --- Aanroepen van externe diensten (provider_calls) ---------------------------------------------
+
+CALL_KINDS: dict[str, str] = {
+    "text": "Tekst",
+    "image": "Beeld maken",
+    "vision": "Beeld beoordelen",
+}
+
+#: Een aanroep wordt vastgelegd vóór het versturen ("verstuurd") en daarna één keer afgerond.
+CALL_STATUSES: dict[str, str] = {
+    "started": "Verstuurd",
+    "succeeded": "Gelukt",
+    "failed": "Mislukt",
+    "rejected": "Geweigerd",
+    "unknown_outcome": "Afloop onbekend",
+}
+
+#: De uitkomst van een afgeronde aanroep. Welke uitkomst bij welke status hoort, bewaakt de database
+#: (gelukt: ok of image; geweigerd: refusal of blocked; afloop onbekend: error of interrupted).
+CALL_OUTCOMES: dict[str, str] = {
+    "ok": "Antwoord ontvangen",
+    "image": "Beeld ontvangen",
+    "refusal": "Geweigerd door het model",
+    "blocked": "Geblokkeerd door de dienst",
+    "no_image": "Geen beeld ontvangen",
+    "truncated": "Antwoord afgebroken",
+    "malformed": "Antwoord onbruikbaar",
+    "unexpected": "Onverwacht antwoord",
+    "error": "Fout",
+    "interrupted": "Onderbroken",
+}
+
+#: Wat voor fout het was. Alleen na een tijdelijke storing mag een reservemodel dezelfde vraag krijgen
+#: (``FALLBACK_REASON_KINDS``); een weigering of blokkade wordt nooit opnieuw verstuurd.
+CALL_FAILURE_KINDS: dict[str, str] = {
+    "temporary": "Tijdelijke storing",
+    "temporary_not_sent": "Tijdelijke storing, niet verstuurd",
+    "temporary_outcome_unknown": "Tijdelijke storing, afloop onbekend",
+    "stop_and_ask_human": "Stoppen en een mens vragen",
+    "permanent": "Blijvende fout",
+    "interrupted": "Onderbroken",
+}
+
+#: De soorten fout waarna een reservemodel mag (``fallback_reason.reason_kind``): alleen technische,
+#: tijdelijke storingen.
+FALLBACK_REASON_KINDS: tuple[str, ...] = ("temporary", "temporary_not_sent", "temporary_outcome_unknown")
+
+# --- Documenten van de keten (artifacts) en bewijs ------------------------------------------------
+
+#: De soorten documenten die de stappen vastleggen (ontwerp §2.3).
+ARTIFACT_KINDS: dict[str, str] = {
+    "intake_normalized": "Genormaliseerde intake",
+    "clarification_request": "Vraag aan de klant",
+    "personalization_analysis": "Personalisatieanalyse",
+    "story_brief": "Story Brief",
+    "story_concept": "Verhaalidee",
+    "manuscript": "Manuscript",
+    "editorial_review": "Redactieoordeel",
+    "manuscript_lock": "Vergrendeld manuscript",
+    "storyboard": "Storyboard",
+    "scene_brief": "Scènebrief",
+    "cover_brief": "Kaftbrief",
+    "reference_plan": "Referentieplan",
+    "prompt_manifest": "Promptmanifest",
+    "image_qa_report": "Controlerapport van een beeld",
+    "comparative_qa_report": "Rapport van de vergelijkende controle",
+    "page_plan": "Paginaplan",
+    "book_qa_report": "Controlerapport van het boek",
+    "review_package": "Reviewpakket",
+    "feedback_analysis": "Indeling van de feedback",
+    "revision_plan": "Herzieningsplan",
+    "human_decision": "Besluit van een mens",
+}
+
+#: Waarop een document, een uitkomst van een controle of een verbeterkandidaat berust.
+EVIDENCE_BASES: dict[str, str] = {
+    "deterministic": "Vaste regel in de code",
+    "model_judgement": "Oordeel van een model",
+    "simulated": "Gesimuleerd (nepdienst)",
+    "human": "Besluit van een mens",
+}
+
+#: De drie bewijslabels (ontwerp §0.3). Overal dezelfde sleutels en teksten.
+EVIDENCE_LABELS: dict[str, str] = {
+    "proven": "Aantoonbaar werkend",
+    "simulated": "Gesimuleerd",
+    "unproven_quality": "Productkwaliteit onbewezen",
+}
+
+_LABEL_OF_BASIS: dict[str, str] = {
+    "deterministic": "proven",
+    "human": "proven",
+    "simulated": "simulated",
+    "model_judgement": "unproven_quality",
+}
+
+#: Wat er bij het label "Aantoonbaar werkend" van een besluit van een mens altijd naast staat.
+_HUMAN_NOTE = "Menselijk besluit (zegt niets over kwaliteit)"
+
+
+def evidence_label(is_mock: bool, basis: str) -> str:
+    """De sleutel van het bewijslabel (``EVIDENCE_LABELS``) bij een basis.
+
+    Het label volgt alleen uit de basis: ``simulated`` -> ``simulated``; ``model_judgement`` ->
+    ``unproven_quality``; ``deterministic`` en ``human`` -> ``proven``. ``is_mock`` verandert het label
+    niet: een vaste controle op een nepbeeld is aantoonbaar werkend, het beeld zelf blijft nep. Schermen
+    en rapporten tonen ``is_mock`` daarom ernaast (ontwerp §0.3). Dat gesimuleerd altijd nep is en een
+    oordeel van een model nooit, bewaakt de database (CHECK op ``artifacts`` en ``qa_results``); een
+    verbeterkandidaat heeft geen ``is_mock``, dus deze functie weigert geen combinatie. Alleen een
+    onbekende basis geeft een ``ValidationError``.
+    """
+    if basis not in _LABEL_OF_BASIS:
+        raise ValidationError(f"Onbekende basis van een uitkomst: {basis!r}.")
+    return _LABEL_OF_BASIS[basis]
+
+
+def evidence_note(basis: str) -> str:
+    """De toelichting die naast het bewijslabel staat: bij een besluit van een mens dat het niets over de
+    kwaliteit zegt, anders niets (een lege tekst)."""
+    return _HUMAN_NOTE if basis == "human" else ""
+
+
+# --- Uitkomsten van controles (qa_results, qa_labels) --------------------------------------------
+
+QA_LEVELS: dict[str, str] = {
+    "individual": "Per onderdeel",
+    "comparative": "Vergelijkend",
+    "integral": "Het hele boek",
+}
+
+QA_TARGET_TYPES: dict[str, str] = {
+    "manuscript": "Manuscript",
+    "storyboard": "Storyboard",
+    "scene": "Scène",
+    "prompt": "Prompt",
+    "image": "Beeld",
+    "cover": "Kaft",
+    "reference": "Referentie",
+    "layout": "Opmaak",
+    "book": "Boek",
+}
+
+QA_OUTCOMES: dict[str, str] = {
+    "pass": "In orde",
+    "finding": "Bevinding",
+    "not_executable": "Niet uit te voeren",
+}
+
+#: De ernst van een bevinding van een controle (alleen bij uitkomst "finding").
+QA_SEVERITIES: dict[str, str] = {
+    "critical": "Kritiek",
+    "reject": "Afkeuren",
+    "signal": "Signaal",
+}
+
+#: Een bevinding bij een beeld staat ook als fout in ``issues``, met deze ernst (``ISSUE_SEVERITIES``).
+QA_SEVERITY_TO_ISSUE: dict[str, str] = {
+    "critical": "high",
+    "reject": "medium",
+    "signal": "low",
+}
+
+QA_CERTAINTIES: dict[str, str] = {
+    "low": "Laag",
+    "medium": "Middel",
+    "high": "Hoog",
+}
+
+#: Het oordeel van een mens over een uitkomst van een controle. "Gemist" = de controle had iets moeten
+#: melden en deed dat niet; "bewust zo gelaten" altijd met de reden erbij.
+QA_LABELS: dict[str, str] = {
+    "confirmed": "Terecht",
+    "false_positive": "Onterecht",
+    "missed": "Gemist",
+    "accepted": "Bewust zo gelaten",
+}
+
+# --- Beoordeling van het boek (book_reviews) en feedback ------------------------------------------
+
+BOOK_REVIEW_DECISIONS: dict[str, str] = {
+    "approved": "Goedgekeurd",
+    "changes_requested": "Wijzigingen gevraagd",
+}
+
+#: Waar een opmerking bij een beoordeling van het boek over gaat.
+FEEDBACK_TARGET_TYPES: dict[str, str] = {
+    "text": "Tekst",
+    "scene": "Scène",
+    "image": "Beeld",
+    "cover": "Kaft",
+    "layout": "Opmaak",
+    "general": "Algemeen",
+}
+
+#: Hoe een opmerking wordt verwerkt (ontwerp §5.9), van zwaar naar licht: bij twijfel geldt de
+#: zwaarste route, dus de eerste in deze volgorde.
+FEEDBACK_ROUTES: dict[str, str] = {
+    "text": "Tekst herschrijven",
+    "brief_change": "Scènebrief aanpassen",
+    "cover_image": "Kaftbeeld opnieuw maken",
+    "image_only": "Alleen het beeld aanpassen",
+    "layout": "Opmaak aanpassen",
+    "cover_choice": "Andere kaft kiezen",
+    "system": "Over de werkwijze (verbeterkandidaat)",
+}
+
+# --- De redactie van het manuscript (spec 02, VR-01) ----------------------------------------------
+
+EDITORIAL_SEVERITIES: dict[str, str] = {
+    "blocker": "Blokkerend",
+    "major": "Groot",
+    "polish": "Bijschaven",
+}
+
+#: Een bevinding van de redactie als uitkomst van een controle (``QA_SEVERITIES``).
+EDITORIAL_SEVERITY_TO_QA: dict[str, str] = {
+    "blocker": "critical",
+    "major": "reject",
+    "polish": "signal",
+}
+
+FINDING_KINDS: dict[str, str] = {
+    "error": "Fout",
+    "preference": "Voorkeur",
+}
+
+EDITORIAL_OUTCOMES: dict[str, str] = {
+    "passed": "Goedgekeurd",
+    "revise": "Herzien",
+    "needs_human": "Een mens moet beslissen",
+}
+
+CRITERION_VERDICTS: dict[str, str] = {
+    "good": "Goed",
+    "sufficient": "Voldoende",
+    "insufficient": "Onvoldoende",
+}
+
+#: De uitkomst van de themavervangingstest: draagt het thema het verhaal, of is het versiering?
+THEME_OUTCOMES: dict[str, str] = {
+    "functional": "Functioneel",
+    "doubt": "Twijfel",
+    "decorative": "Decoratief",
+}
+
+#: Wat er aan een spread veranderde; dat bepaalt wat het storyboard opnieuw moet vragen (§5.9).
+CHANGE_KINDS: dict[str, str] = {
+    "wording": "Alleen de formulering",
+    "action": "Handeling, plek of personen",
+    "recurring": "Een terugkerend element",
+}
+
+# --- Merkmasters en projectreferenties (brand_masters, project_references) ------------------------
+
+#: De merkmasters gelden voor alle boeken. Alleen een mens importeert er een en geeft hem vrij.
+MASTER_ROLES: dict[str, str] = {
+    "style_master": "Stijlmaster",
+    "layout_master": "Layoutmaster",
+}
+
+MASTER_STATUSES: dict[str, str] = {
+    "imported": "Geïmporteerd",
+    "released": "Vrijgegeven",
+    "retired": "Ingetrokken",
+}
+
+#: Een master. Per master is hooguit één versie vrijgegeven.
+MASTER_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "imported": ("released", "retired"),
+    "released": ("retired",),
+    "retired": (),
+}
+
+#: De rollen van een referentiebeeld van één project. Een stijl- of layoutreferentie is daar altijd
+#: een herkenbare proefstand-in (sleutel "MOCK-..."), nooit de merkmaster zelf.
+REFERENCE_ROLES: dict[str, str] = {
+    "character": "Personage",
+    "location": "Locatie",
+    "object": "Object",
+    "style_master": "Stijl (proefstand-in)",
+    "layout_master": "Layout (proefstand-in)",
+}
+
+#: De rollen van een referentie in een promptmanifest, in deze volgorde.
+PROMPT_REFERENCE_ROLES: dict[str, str] = {
+    "STYLE_MASTER": "Stijlmaster",
+    "LAYOUT_MASTER": "Layoutmaster",
+    "CHARACTER": "Personage",
+    "LOCATION": "Locatie",
+    "OBJECT": "Object",
+    "PREVIOUS_SPREAD": "Eerdere spread",
+}
+
+#: "Voorlopig" = door de engine aangenomen; "goedgekeurd" kan alleen een mens.
+REFERENCE_STATUSES: dict[str, str] = {
+    "candidate": "Kandidaat",
+    "provisional": "Voorlopig",
+    "approved": "Goedgekeurd",
+    "rejected": "Afgekeurd",
+}
+
+REFERENCE_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "candidate": ("provisional", "approved", "rejected"),
+    "provisional": ("approved", "rejected"),
+    "approved": ("rejected",),
+    "rejected": (),
+}
+
+# --- Verbeterkandidaten (improvement_candidates) -------------------------------------------------
+
+#: Waar een verbeterkandidaat over gaat. Een kandidaat verandert zelf niets.
+IMPROVEMENT_TARGETS: dict[str, str] = {
+    "standard": "Standaard",
+    "prompt_template": "Prompttemplate",
+    "check": "Controle",
+    "master": "Merkmaster",
+    "layout": "Opmaak",
+    "pipeline": "Werkwijze van de keten",
+    "other": "Overig",
+}
+
+IMPROVEMENT_STATUSES: dict[str, str] = {
+    "proposed": "Voorgesteld",
+    "testing": "In proef",
+    "released": "Vrijgegeven",
+    "rejected": "Afgewezen",
+}
+
+#: Vrijgeven kan alleen een mens, met bewijs van een gecontroleerde proef erbij.
+IMPROVEMENT_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "proposed": ("testing", "rejected"),
+    "testing": ("released", "rejected", "proposed"),
+    "released": (),
+    "rejected": (),
+}
 
 # ----------------------------------------------------------------------------
 # Logboek
@@ -869,6 +1389,41 @@ EVENT_LABELS: dict[str, str] = {
     "book.export_blocked": "Export tegengehouden",
     "book.export_failed": "Export mislukt (technische fout)",
     "print_spec.saved": "Drukspecificatie vastgelegd",
+    # De productie-engine (migratie 0006).
+    "job.created": "Productie aangemaakt",
+    "job.status_changed": "Status van de productie gewijzigd",
+    "job.lease_taken": "Productie gereserveerd door een runner",
+    "job.lease_renewed": "Reservering van de productie verlengd",
+    "job.config_added": "Instellingen van de productie gewijzigd",
+    "job.archived": "Productie gearchiveerd",
+    "job.recovered": "Productie na een onderbreking hersteld",
+    "project.budget_set": "Budget van het project vastgelegd",
+    "decision.recorded": "Besluit vastgelegd",
+    "qa.issues_resolved": "Fouten van vervangen beelden afgesloten",
+    "step.created": "Stap aangemaakt",
+    "step.status_changed": "Status van een stap gewijzigd",
+    "run.started": "Uitvoering van een stap begonnen",
+    "run.finished": "Uitvoering van een stap afgerond",
+    "ledger.call_started": "Aanroep van een dienst vastgelegd",
+    "ledger.call_finished": "Aanroep van een dienst afgerond",
+    "ledger.call_unknown_outcome": "Afloop van een aanroep onbekend",
+    "ledger.model_switched": "Ander model gebruikt",  # reservemodel, ander gediend model of nieuwe instellingen
+    "artifact.saved": "Document van de keten opgeslagen",
+    "intake.received": "Inzending ontvangen",
+    "intake.refused": "Inzending geweigerd",
+    "master.imported": "Merkmaster geïmporteerd",
+    "master.released": "Merkmaster vrijgegeven",
+    "master.retired": "Merkmaster ingetrokken",
+    "reference.added": "Referentie toegevoegd",
+    "reference.status_changed": "Status van een referentie gewijzigd",
+    "reference.archived": "Referentie gearchiveerd",
+    "qa.results_recorded": "Uitkomsten van controles vastgelegd",
+    "qa.labelled": "Oordeel over een controle vastgelegd",
+    "improvement.proposed": "Verbeterkandidaat voorgesteld",
+    "improvement.status_changed": "Status van een verbeterkandidaat gewijzigd",
+    "improvement.archived": "Verbeterkandidaat gearchiveerd",
+    "book.reviewed": "Boek beoordeeld",
+    "book.output_exported": "Uitvoer van het boek gemaakt",
 }
 
 

@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import schema_rows as rows
 from engine_helpers import TEST_ACTOR, confirm_spec, core_export
 from helpers import png_bytes
 
@@ -37,9 +38,28 @@ from kinderboek.config import ENV_DATA_DIR
 from kinderboek.core import Backend, BookExport, KinderboekError
 from kinderboek.core import backend as backend_module
 from kinderboek.core import db as db_module
+from kinderboek.core.canonical import sha256_text
 
 NOW = "2026-12-18T10:00:00.000Z"
 PRODUCT = "boek_hc_21x21"
+
+#: De tabellen van de productie-engine (migratie 0006). Allemaal geschiedenis.
+PRODUCTION_TABLES = {
+    "intake_submissions",
+    "production_jobs",
+    "production_job_configs",
+    "project_budgets",
+    "production_steps",
+    "step_runs",
+    "provider_calls",
+    "artifacts",
+    "qa_results",
+    "qa_labels",
+    "book_reviews",
+    "brand_masters",
+    "project_references",
+    "improvement_candidates",
+}
 
 #: Alle tabellen met geschiedenis: hier mag nooit een rij verdwijnen of worden overschreven.
 HISTORY_TABLES = {
@@ -60,6 +80,7 @@ HISTORY_TABLES = {
     "print_spec_versions",
     "book_exports",
     "export_attempts",  # migratie 0005: ook een tegengehouden of mislukte exportpoging is geschiedenis
+    *PRODUCTION_TABLES,  # migratie 0006
 }
 
 #: Alle tabellen die bij precies één project horen.
@@ -73,6 +94,9 @@ PROJECT_TABLES = {
     "book_layout_versions",
     "book_exports",
     "export_attempts",
+    # Migratie 0006. Niet hier: de instellingen van een productie (bij het project via de productie) en
+    # de merkmasters (die gelden voor alle boeken).
+    *(PRODUCTION_TABLES - {"production_job_configs", "brand_masters"}),
 }
 
 ROWID_NAMES = ("rowid", "oid", "_rowid_")
@@ -80,6 +104,11 @@ ROWID_NAMES = ("rowid", "oid", "_rowid_")
 #: De hulptabel van de bewaking (migratie 0003). Geen productiegegevens en geen geschiedenis: per tabel
 #: met geschiedenis één regel, waarvan alleen de waarde verandert.
 GUARD_TABLE = "id_watermarks"
+
+#: Zoveel bestanden heeft de bestandsopslag van de testgegevens: per project drie beelden, de twee
+#: PDF-bestanden van de drukklare export en (sinds migratie 0006) de review-PDF waarbij het boek is
+#: beoordeeld (``fill_production``: één bestand voor binnenwerk en kaft samen). Was 10.
+STORED_FILES = 12
 
 
 # ----------------------------------------------------------------------------
@@ -97,6 +126,10 @@ def fill(backend: Backend, title: str, child: str, color: str, *, legacy: bool =
     De export gaat door de exportpoort van de kern (migratie 0005), zonder engine (``core_export``); daarna
     blijft er per project één exportpoging open staan, zoals na een computer die uitviel. Met ``legacy``
     (een database van vóór migratie 0005) komt de export er zoals toen: zonder poging.
+
+    Sinds migratie 0006 krijgt ook elke tabel van de productie-engine rijen (``fill_production``), behalve
+    met ``legacy``: die tabellen bestaan dan nog niet. Het boek is dan al beoordeeld en goedgekeurd; de
+    definitieve export is van precies de goedgekeurde versie (``fingerprint``, migratie 0006, deel 8).
     """
     project = backend.projects.create(title, "Fictief testproject")
     backend.bible.save_singleton(project.id, "story", {"book_title": title, "theme": "moed"})
@@ -146,8 +179,21 @@ def fill(backend: Backend, title: str, child: str, color: str, *, legacy: bool =
     # tweede scène komt er daarom pas ná de export bij (en mist zo nog steeds een illustratie).
     if legacy:
         export, attempt, stopped = legacy_export(backend, project.id, layout.id, spec.id, title), None, None
+        production = None
     else:
-        export = core_export(backend, project.id)
+        production = fill_production(
+            backend,
+            project.id,
+            child,
+            hero=hero.id,
+            scene=scene.id,
+            reference=reference.id,
+            chosen=chosen.id,
+            candidate=candidate.id,
+            issue=issue.id,
+            layout=layout.id,
+        )
+        export = core_export(backend, project.id, fingerprint=production.fingerprint)
         attempt = backend.books.get_export_attempt(export.attempt_id)
         stopped = backend.books.begin_export(project.id, actor=TEST_ACTOR)  # een poging die nooit afliep
     second_scene = backend.scenes.create(project.id, "Het bos", f"{child} loopt het bos in.", "Donker bos", [hero.id])
@@ -171,7 +217,125 @@ def fill(backend: Backend, title: str, child: str, color: str, *, legacy: bool =
         export=export,
         attempt=attempt,
         stopped=stopped,
+        production=production,
     )
+
+
+def fill_production(
+    backend: Backend,
+    project_id: int,
+    child: str,
+    *,
+    hero: int,
+    scene: int,
+    reference: int,
+    chosen: int,
+    candidate: int,
+    issue: int,
+    layout: int,
+) -> SimpleNamespace:
+    """De tabellen van de productie-engine (migratie 0006) voor één project, met ``schema_rows``.
+
+    Zo heeft elke nieuwe tabel met geschiedenis rijen voor de generieke tests van dit bestand. Waar de
+    database "hooguit één" bewaakt (een lopende productie per project, een lopende uitvoering per stap, één
+    reservemodel per uitgevallen aanroep, één vrijgegeven versie per master), is er een rij waarvoor die
+    regel geldt en een rij waarvoor niet: de tests vallen beide soorten aan. Er zijn nog geen services
+    voor deze tabellen (ronde 4); de rijen gaan daarom met gewone SQL, binnen één transactie.
+
+    Het verhaal van de rijen: een eerste proefproductie is door een mens gestopt; de tweede loopt. Haar
+    intakestap is gelukt; de personalisatie loopt voor de tweede keer (de eerste uitvoering werd
+    onderbroken). Een aanroep viel tijdelijk uit en een reservemodel nam het over; een tweede aanroep is
+    net verstuurd. Het boek is als review-PDF beoordeeld: eerst "wijzigingen gevraagd", daarna goedgekeurd,
+    allebei bij dezelfde versie (``fingerprint``). Het bestand van de review-PDF is één PDF (binnenwerk en
+    kaft samen); per project komt er dus één bestand bij in de opslag.
+    """
+    fingerprint = sha256_text(f"fictief boek van {child}, versie 1")
+    review_pdf = backend.files.store_pdf(pdf_bytes(f"review-PDF {child}"))
+    with backend.db.write() as conn:
+        submission = rows.submission(conn, project_id, external_id=f"bestelling-{child.lower()}")
+        stopped_job = rows.job(conn, project_id, submission, status="cancelled")
+        rows.job_config(conn, stopped_job)
+        rows.step(conn, stopped_job, "intake_validate")  # nooit begonnen: de productie werd gestopt
+        job = rows.job(conn, project_id, submission, status="running", supersedes_job_id=stopped_job)
+        rows.job_config(conn, job)
+        rows.project_budget(conn, project_id, budget_micros=2_000_000)
+        rows.step(conn, job, "intake_validate", status="succeeded")
+        step = rows.step(conn, job, "personalization", status="running")
+        rows.run(conn, step, status="interrupted")
+        run = rows.run(conn, step)
+        failed = rows.call(conn, run, status="failed", outcome="error", failure_kind="temporary")
+        fallback = rows.call(
+            conn, run, fallback_of_call_id=failed, requested_model="mock-tekst-2", status="succeeded"
+        )
+        rows.call(conn, run, role="checker", kind="vision", requested_model="mock-kijker-1")  # nog bezig
+        analysis = rows.artifact(conn, project_id, "personalization_analysis", step_run_id=run, is_mock=True)
+        rows.artifact(conn, project_id, "clarification_request", step_run_id=run, basis="simulated")
+        rows.artifact(
+            conn,
+            project_id,
+            "human_decision",
+            job_id=job,
+            content={"decision_kind": "retry", "note": f"Fictief besluit over het boek van {child}."},
+        )
+        finding = rows.qa_result(
+            conn,
+            run,
+            rule_id="VS03",
+            target_type="image",
+            image_id=chosen,
+            provider_call_id=fallback,
+            outcome="finding",
+            severity="reject",
+            basis="simulated",
+            issue_id=issue,
+        )
+        rows.qa_result(conn, run, rule_id="PA-01", target_type="scene", scene_id=scene, artifact_id=analysis)
+        rows.qa_label(conn, project_id, "confirmed", qa_result_id=finding, image_id=chosen, issue_id=issue)
+        rows.qa_label(conn, project_id, "missed", rule_id="VS03", image_id=candidate, scene_id=scene)
+        rows.book_export(
+            conn,
+            project_id,
+            kind="review",
+            sha256=review_pdf.sha256,
+            byte_size=review_pdf.byte_size,
+            fingerprint=fingerprint,
+            layout_version_id=layout,
+        )
+        feedback = [{"target_type": "scene", "target_id": scene, "comment": f"Het haar van {child} is te lang."}]
+        changes = rows.book_review(conn, project_id, "changes_requested", fingerprint, job_id=job, feedback=feedback)
+        rows.book_review(conn, project_id, "approved", fingerprint, job_id=job, note="Toch goed zo.")
+        rows.project_reference(
+            conn, project_id, "CHILD-MAIN", "character", reference, entity_id=hero, status="provisional"
+        )
+        rows.project_reference(conn, project_id, "MOCK-VIS-S01", "style_master", candidate)
+        rows.improvement(
+            conn, project_id, book_review_id=changes, target_kind="prompt_template", title="Haar vaker controleren"
+        )
+        rows.improvement(conn, project_id, target_kind="check", status="testing", title="Nieuwe controle op het haar")
+    return SimpleNamespace(fingerprint=fingerprint, job=job, run=run)
+
+
+def add_brand_masters(backend: Backend, picture_id: int) -> None:
+    """De merkmasters gelden voor alle boeken (migratie 0006): een stijlmaster met een vrijgegeven en een
+    nieuwere, nog niet vrijgegeven versie, en een ingetrokken layoutmaster. Fictieve sleutels.
+
+    Hun bestand staat in dezelfde, inhoud-geadresseerde opslag. Hier is dat het bestand van een beeld dat
+    geen test beschadigt (``picture_id``): zo komt er geen bestand bij en blijven de tellingen van de
+    back-uptests gelijk, ook als de controle later ook de bestanden van de masters narekent (ronde 4).
+    """
+    picture = backend.images.get(picture_id)
+    file = {
+        "sha256": picture.sha256,
+        "file_ext": picture.file_ext,
+        "mime_type": picture.mime_type,
+        "byte_size": picture.byte_size,
+        "width": picture.width,
+        "height": picture.height,
+    }
+    with backend.db.write() as conn:
+        rows.brand_master(conn, "TEST-STIJL", "style_master", status="released", **file)
+        rows.brand_master(conn, "TEST-STIJL", "style_master", **file)
+        rows.brand_master(conn, "TEST-LAYOUT", "layout_master", status="retired", **file)
 
 
 def legacy_export(backend: Backend, project_id: int, layout_id: int, spec_id: int, title: str) -> BookExport:
@@ -207,6 +371,7 @@ def world(backend: Backend) -> SimpleNamespace:
     confirm_spec(backend)
     mila = fill(backend, "Mila en de verdwenen ster", "Mila", "#336699")
     noor = fill(backend, "Noor en de draak", "Noor", "#993366")
+    add_brand_masters(backend, noor.candidate.id)
     return SimpleNamespace(backend=backend, mila=mila, noor=noor)
 
 
@@ -332,7 +497,39 @@ def history_tables(conn: sqlite3.Connection) -> list[str]:
 
 #: De bewaking tegen vervangen bij het toevoegen bestaat uit twee triggers per tabel: een controle vooraf
 #: en een controle achteraf. De tweede leunt op wat de eerste klaarzet; ze gaan dus samen weg.
-REPLACE_GUARDS = ("_no_replace", "_id_ascending")
+#: Sinds migratie 0006 hoort daar bij de documenten (``artifacts``) ook ``artifacts_version_sequence`` bij:
+#: een nieuwe versie krijgt het volgende nummer, dus ook die trigger weigert een kopie van een bestaande
+#: versie (en gaat zelfs eerder af). Zonder hem weg te halen zou de aanval op de tweeling nooit slagen.
+REPLACE_GUARDS = ("_no_replace", "_id_ascending", "_version_sequence")
+
+#: Wie een rij van migratie 0006 vervangt via een van deze unieke sleutels, krijgt een eigen melding (zonder
+#: "kan niet worden vervangen"): de regels "hooguit één" (een partiële unieke index) zeggen wat er al is, en
+#: bij een document gaat de regel voor het volgende versienummer eerder af dan de bewaking tegen vervangen.
+#: Ook dan verandert er niets (de tests vergelijken de hele database); alleen de reden luidt anders.
+OWN_REFUSALS: dict[tuple[str, str], str] = {
+    ("production_jobs", "ux_production_jobs_one_active"): "production_jobs: dit project heeft al een lopende productie",
+    ("step_runs", "ux_step_runs_one_running"): "step_runs: deze stap wordt al uitgevoerd",
+    ("provider_calls", "ux_provider_calls_one_fallback"): (
+        "provider_calls: voor deze aanroep is al een reservemodel gebruikt"
+    ),
+    ("brand_masters", "ux_brand_masters_one_released"): "brand_masters: deze master heeft al een vrijgegeven versie",
+    ("artifacts", "sqlite_autoindex_artifacts_1"): "artifacts: een nieuwe versie krijgt het volgende nummer",
+}
+
+#: Bij deze tabellen van migratie 0006 ontwijkt een kopie van een rij een unieke sleutel via een andere
+#: kolom dan de eerste vrije kolom van die sleutel, met deze waarde (``None``: het gewone verzonnen getal).
+#: Een verzonnen waarde in die eerste kolom zou om een heel andere reden worden geweigerd: door een
+#: CHECK-lijst (de soort document, de sleutel van een stap), door de regel dat een project bij één
+#: inzending hoort, door de regel dat een reservemodel dezelfde vraag krijgt, of door de regel dat een
+#: stijlreferentie een proefstand-in is (sleutel ``MOCK-...``). 'release' en 'cover' komen in de
+#: testgegevens niet voor.
+SIDESTEP_COLUMNS: dict[str, tuple[str, object]] = {
+    "intake_submissions": ("intake_version", None),
+    "production_steps": ("step_key", "release"),
+    "provider_calls": ("attempt_no", None),
+    "artifacts": ("scope", "cover"),
+    "project_references": ("version_no", None),
+}
 
 
 def unguarded_twin(
@@ -381,7 +578,12 @@ def sidestep(shape: Shape, keep: UniqueKey | None) -> tuple[dict[str, object], l
         if other.predicate:
             where.append(f"NOT ({other.predicate})")  # kies rijen waarvoor die andere regel niet geldt
         elif free:
-            changed[free[0]] = f"uniek-{number}" if free[0] in shape.text_columns else 990_000 + number
+            column, value = SIDESTEP_COLUMNS.get(shape.name, (free[0], None))
+            if column not in free:
+                column, value = free[0], None
+            if value is None:
+                value = f"uniek-{number}" if column in shape.text_columns else 990_000 + number
+            changed[column] = value
         else:
             complete = False
     return changed, where, complete
@@ -484,6 +686,7 @@ def test_no_history_table_accepts_an_insert_that_replaces_a_row(world: SimpleNam
         assert set(tables) >= HISTORY_TABLES
         before = dump(conn)
         attempts = 0
+        own_seen: set[tuple[str, str]] = set()
         for table in tables:
             shape = shape_of(conn, table)
             attacks = replacing_inserts(conn, shape)
@@ -497,16 +700,22 @@ def test_no_history_table_accepts_an_insert_that_replaces_a_row(world: SimpleNam
                     assert left == (1 if attack.key is None else 0), f"{table}: {attack.what} verving niets"
                 # Met de bewaking weigert de database, en wel omdat er iets vervangen zou worden.
                 message = refused(conn, attack.sql, attack.params)
-                assert message.startswith(f"{table}: ") and message.endswith("kan niet worden vervangen"), (
-                    attack.what,
-                    message,
-                )
+                own = OWN_REFUSALS.get((table, attack.key or ""))
+                if own is not None:
+                    assert message == own, (attack.what, message)
+                    own_seen.add((table, attack.key or ""))
+                else:
+                    assert message.startswith(f"{table}: ") and message.endswith("kan niet worden vervangen"), (
+                        attack.what,
+                        message,
+                    )
                 if attack.only_this:
                     about_the_id = "dit id bestaat al" in message or "deze rij bestaat al" in message
                     assert about_the_id == (attack.key is None), (attack.what, message)
                 attempts += 1
         assert dump(conn) == before
     assert attempts > 500
+    assert own_seen == set(OWN_REFUSALS)  # elke uitzondering is echt nodig (en dus ook echt geprobeerd)
     assert backend.check_integrity() == []
 
 
@@ -841,9 +1050,10 @@ def test_id_that_changes_between_two_evaluations_cannot_replace_a_row(world: Sim
                             flip.calls = 0
                             message = refused(conn, sql, params)
                             assert flip.calls == 2
+                            # "een bestaande?": sinds migratie 0006 ook "een bestaand oordeel" (qa_labels).
                             assert re.fullmatch(
                                 rf"{table}: een nieuw (id|rowid) moet hoger zijn dan elk bestaand (id|rowid);"
-                                r" een bestaande \w+ kan niet worden vervangen",
+                                r" een bestaande? \w+ kan niet worden vervangen",
                                 message,
                             ), (sql, message)
                             attempts += 1
@@ -933,10 +1143,15 @@ def test_sqlite_evaluates_the_id_of_a_new_row_twice_and_everything_else_once(wor
 
         # UPDATE: alleen te meten waar niet elke wijziging al wordt geweigerd.
         guarded = [row[0] for row in conn.execute("SELECT tbl_name FROM sqlite_master WHERE name LIKE '%id_immutable'")]
-        assert len(guarded) == 9  # 8 tot migratie 0005; daar kwam export_attempts bij
+        # 8 tot migratie 0005; daar kwam export_attempts bij. Migratie 0006 voegt er 8 toe: de 7 nieuwe tabellen
+        # waarin nog iets mag wijzigen, en issues_check_id_immutable (het nummer van de controle ligt vast).
+        assert len(guarded) == 17
+        # Een afgeronde uitvoering of aanroep weigert elke wijziging (migratie 0006); die hebben dus een open rij nodig.
+        still_open = {"step_runs": "status = 'running'", "provider_calls": "status = 'started'"}
         for table in guarded:
+            (rowid,) = conn.execute(f"SELECT MIN(rowid) FROM {table} WHERE {still_open.get(table, '1')}").fetchone()
             counts.clear()
-            conn.execute(f"UPDATE {table} SET rowid = tick('id', rowid) WHERE rowid = ?", (before[table][0][0],))
+            conn.execute(f"UPDATE {table} SET rowid = tick('id', rowid) WHERE rowid = ?", (rowid,))
             assert counts == {"id": 1}, (table, counts)
         assert dump(conn) == before
 
@@ -983,7 +1198,11 @@ def test_value_that_changes_between_evaluations_cannot_replace_a_row_through_ano
                 # De trigger ziet de botsende waarde: geweigerd.
                 flip.calls = 0
                 message = refused(conn, sql, params(clashing, free))
-                assert flip.calls == 1 and message.endswith("kan niet worden vervangen"), (sql, message)
+                own = OWN_REFUSALS.get((table, attack.key or ""))
+                assert flip.calls == 1 and (message == own if own else message.endswith("kan niet worden vervangen")), (
+                    sql,
+                    message,
+                )
 
                 # De trigger ziet de vrije waarde, en die wordt ook geschreven: er wordt niets vervangen.
                 flip.calls = 0
@@ -1190,11 +1409,12 @@ ISSUE_SQL = (
 )
 LAYOUT_SQL = "INSERT INTO book_layout_versions (project_id, version_no, data, created_at) VALUES (?, 99, ?, ?)"
 #: Sinds migratie 0005 hoort een export bij een open exportpoging van hetzelfde project en dezelfde maker,
-#: met de nieuwste bevestigde maten: daarom staan poging, maten en maker erbij.
+#: met de nieuwste bevestigde maten: daarom staan poging, maten en maker erbij. Sinds migratie 0006 (deel 8)
+#: is een drukklaar boek na een beoordeling alleen van precies de goedgekeurde versie: daarom de fingerprint.
 EXPORT_SQL = (
     "INSERT INTO book_exports (project_id, layout_version_id, print_spec_version_id, attempt_id, page_count,"
-    " interior_sha256, interior_bytes, cover_sha256, cover_bytes, manifest, created_by, created_at)"
-    f" VALUES (?, ?, ?, ?, 24, ?, 10, ?, 10, '{{}}', '{TEST_ACTOR}', ?)"
+    " interior_sha256, interior_bytes, cover_sha256, cover_bytes, fingerprint, manifest, created_by, created_at)"
+    f" VALUES (?, ?, ?, ?, 24, ?, 10, ?, 10, ?, '{{}}', '{TEST_ACTOR}', ?)"
 )
 SHA = "a" * 64
 
@@ -1322,8 +1542,8 @@ def links_across_projects(
         (
             "export verwijst naar de opmaak van een ander project",
             EXPORT_SQL,
-            (project, other.layout.id, own.spec.id, own.stopped.id, SHA, SHA, NOW),
-            (project, own.layout.id, own.spec.id, own.stopped.id, SHA, SHA, NOW),
+            (project, other.layout.id, own.spec.id, own.stopped.id, SHA, SHA, own.production.fingerprint, NOW),
+            (project, own.layout.id, own.spec.id, own.stopped.id, SHA, SHA, own.production.fingerprint, NOW),
         ),
         (
             "opmaak gebruikt het omslagbeeld van een ander project",
@@ -1628,6 +1848,12 @@ def test_migration_0003_applies_to_a_database_with_data_without_touching_it(
         exports = after.pop("book_exports")
         assert [row[-2:] for row in exports] == [("final", None)] * 2  # Mila en Noor: elk één export
         assert [row[:-2] for row in exports] == before.pop("book_exports")
+        # Bijgewerkt bij migratie 0006 (de productie-engine): veertien nieuwe, lege tabellen, en bij elke
+        # bestaande fout een kolom achteraan: het nummer van de controle die haar vond (leeg: een mens).
+        assert {table: after.pop(table) for table in PRODUCTION_TABLES} == dict.fromkeys(PRODUCTION_TABLES, [])
+        issues = after.pop("issues")
+        assert [row[-1] for row in issues] == [""] * 2  # Mila en Noor: elk één fout
+        assert [row[:-1] for row in issues] == before.pop("issues")
         assert after == before  # geen rij is gewijzigd of verdwenen, ook de scheve niet
 
         # Vanaf nu weigert de database wat hierboven nog lukte.
@@ -1790,7 +2016,7 @@ def test_dropping_every_guard_is_noticed_by_the_check_the_backup_and_the_restore
 
     # Terugzetten gaat door (de gegevens zijn er), maar zegt erbij dat de bewaking ontbreekt.
     restored = Backend.restore_backup(report.path, tmp_path / "teruggezet")
-    assert not restored.ok and restored.file_count == 10
+    assert not restored.ok and restored.file_count == STORED_FILES
     assert list(restored.backup_problems) == in_the_backup and list(restored.problems) == missing
 
 
@@ -1840,7 +2066,7 @@ def edit_manifest(backup: Path, change: Callable[[dict], None]) -> None:
 def test_backup_holds_the_database_every_file_and_a_table_of_contents(world: SimpleNamespace) -> None:
     backend = world.backend
     wanted = stored_files(backend.data_dir)
-    assert len(wanted) == 10  # per project drie beelden en twee PDF-bestanden
+    assert len(wanted) == STORED_FILES  # per project drie beelden, twee PDF-bestanden en de review-PDF
     with closing(raw(backend)) as conn:
         content = dump(conn)
 
@@ -1873,14 +2099,14 @@ def test_backup_holds_the_database_every_file_and_a_table_of_contents(world: Sim
     assert (manifest["row_counts"]["projects"], manifest["row_counts"]["images"]) == (2, 6)
     assert {entry["path"]: entry["sha256"] for entry in manifest["files"]} == wanted
     assert all(entry["bytes"] == (report.path / entry["path"]).stat().st_size for entry in manifest["files"])
-    assert manifest["file_count"] == 10
+    assert manifest["file_count"] == STORED_FILES
     assert manifest["file_bytes"] == sum(entry["bytes"] for entry in manifest["files"]) > 0
     assert manifest["not_saved"] == []
 
     # Het rapport zegt hetzelfde als de inhoudsopgave.
     assert (report.schema_version, report.file_count, report.file_bytes) == (
         manifest["schema_version"],
-        10,
+        STORED_FILES,
         manifest["file_bytes"],
     )
     assert (report.database_bytes, report.created_at) == (manifest["database"]["bytes"], manifest["created_at"])
@@ -1952,7 +2178,7 @@ def test_backup_brings_everything_back_after_the_live_data_is_destroyed(world: S
 
     assert restored.ok and restored.problems == () and restored.backup_problems == ()
     assert (restored.data_dir, restored.schema_version) == (target, report.schema_version)
-    assert (restored.file_count, restored.file_bytes) == (10, report.file_bytes)
+    assert (restored.file_count, restored.file_bytes) == (STORED_FILES, report.file_bytes)
     new = Backend(target)
     assert new.check_integrity() == []
     with closing(raw(new)) as conn:
@@ -2081,7 +2307,7 @@ def test_missing_or_tampered_file_in_a_backup_is_reported(
     assert not restored.ok
     assert list(restored.backup_problems) == reported
     assert list(restored.problems) == lost
-    assert restored.file_count == 10 - len(lost)
+    assert restored.file_count == STORED_FILES - len(lost)
     wanted = stored_files(restored.data_dir)
     brought_back = {path: digest for path, digest in tree(restored.data_dir).items() if path.startswith("files/")}
     assert len(brought_back) == restored.file_count
@@ -2194,10 +2420,11 @@ def test_file_that_was_already_damaged_is_not_copied_into_the_backup_but_reporte
             " het was niet te lezen toen de back-up werd gemaakt.",
         ]
     )
-    assert report.file_count == 7
+    assert report.file_count == STORED_FILES - 3
     wanted = stored_files(backend.data_dir)
     found = tree(report.path)
-    assert len(found) == 7 + 2  # zeven bestanden, de database en de inhoudsopgave; geen half of fout bestand
+    # De overige bestanden, de database en de inhoudsopgave; geen half of fout bestand.
+    assert len(found) == STORED_FILES - 3 + 2
     assert all(found[path] == wanted[path] for path in found if path.startswith("files/"))
     assert sorted(entry["reason"] for entry in read_manifest(report.path)["not_saved"]) == [
         "corrupt",
@@ -2207,7 +2434,8 @@ def test_file_that_was_already_damaged_is_not_copied_into_the_backup_but_reporte
     assert Backend.verify_backup(report.path) == list(report.problems)  # ook later blijft dit gemeld
 
     restored = Backend.restore_backup(report.path, tmp_path / "teruggezet")
-    assert not restored.ok and restored.backup_problems == report.problems and restored.file_count == 7
+    assert not restored.ok and restored.backup_problems == report.problems
+    assert restored.file_count == STORED_FILES - 3
     assert sorted(restored.problems) == sorted(
         [
             f"Bestand van afbeelding #{mila.chosen.id} ontbreekt.",
@@ -2231,7 +2459,7 @@ def test_backup_says_so_when_the_database_holds_a_broken_reference(world: Simple
 
     assert list(report.problems) == [f"Database in de back-up: {broken}"]
     restored = Backend.restore_backup(report.path, tmp_path / "teruggezet")  # de gegevens zijn er wel allemaal
-    assert list(restored.problems) == [broken] and restored.file_count == 10
+    assert list(restored.problems) == [broken] and restored.file_count == STORED_FILES
 
 
 def test_restore_never_writes_over_existing_data(world: SimpleNamespace, tmp_path: Path) -> None:
@@ -2422,7 +2650,17 @@ def test_malformed_file_reference_is_reported_and_does_not_stop_check_backup_or_
             IMAGE_SQL, (mila.project.id, not_a_hash, mila.scene.id, mila.scene.version_id, None, NOW)
         ).lastrowid
         export_id = conn.execute(
-            EXPORT_SQL, (mila.project.id, mila.layout.id, mila.spec.id, mila.stopped.id, not_a_hash, "0" * 64, NOW)
+            EXPORT_SQL,
+            (
+                mila.project.id,
+                mila.layout.id,
+                mila.spec.id,
+                mila.stopped.id,
+                not_a_hash,
+                "0" * 64,
+                mila.production.fingerprint,
+                NOW,
+            ),
         ).lastrowid
     invalid_image = f"Bestand van afbeelding #{image_id}: de database bevat een ongeldige bestandsverwijzing."
     in_the_data = [
@@ -2441,11 +2679,11 @@ def test_malformed_file_reference_is_reported_and_does_not_stop_check_backup_or_
             " het ontbrak al in de gegevensmap toen de back-up werd gemaakt.",
         ]
     )
-    assert sorted(report.problems) == in_the_backup and report.file_count == 10
+    assert sorted(report.problems) == in_the_backup and report.file_count == STORED_FILES
 
     restored = Backend.restore_backup(report.path, tmp_path / "teruggezet")  # een rapport, geen foutmelding
     assert sorted(restored.backup_problems) == in_the_backup
-    assert list(restored.problems) == in_the_data and restored.file_count == 10
+    assert list(restored.problems) == in_the_data and restored.file_count == STORED_FILES
     assert Backend(restored.data_dir).images.get(image_id).sha256 == not_a_hash
 
 
@@ -2467,7 +2705,7 @@ def test_restore_reports_it_when_the_restored_data_cannot_be_opened(
     assert list(restored.problems) == [
         "De teruggezette gegevens konden niet worden geopend en gecontroleerd (database is locked)."
     ]
-    assert (restored.schema_version, restored.file_count) == (report.schema_version, 10)
+    assert (restored.schema_version, restored.file_count) == (report.schema_version, STORED_FILES)
     assert Backend(restored.data_dir).check_integrity() == []
 
 
