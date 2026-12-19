@@ -15,10 +15,12 @@ Drie soorten gegevens:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import re
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,16 @@ from .taxonomy import (
     PRINT_SPEC_PRINTER_FIELDS,
 )
 
+# De instellingen van de typografie en het tekstvak (de Master).
+from .taxonomy import (
+    LAYOUT_FONT_FAMILIES,
+    LAYOUT_TEXT_ALIGNS,
+    LINE_SPACING_MAX,
+    LINE_SPACING_MIN,
+    TEXT_ZONE_MIN_SIZE,
+    TEXT_ZONE_SIDES,
+)
+
 #: De twee bestanden van een export.
 EXPORT_PARTS: dict[str, str] = {
     "interior": "Binnenwerk",
@@ -75,6 +87,7 @@ class BookService:
             require_project(conn, project_id)
             _check_layout_references(conn, project_id, clean)
             current = _current_layout(conn, project_id)
+            _refuse_silent_reset(data, current)
             if current is not None and current.data == clean:
                 return current
             version_no = next_version_no(conn, "book_layout_versions", "project_id", project_id)
@@ -112,7 +125,7 @@ class BookService:
             rows = conn.execute(
                 "SELECT * FROM book_layout_versions WHERE project_id = ? ORDER BY version_no DESC", (project_id,)
             ).fetchall()
-            return [book_layout_from_row(row) for row in rows]
+            return [_layout_from_row(row) for row in rows]
 
     # -------------------------------------------------------- drukspecificatie
 
@@ -348,6 +361,7 @@ def normalize_layout(data: Any) -> dict:
     if clean["font_size"] not in LAYOUT_FONT_SIZES:
         allowed = ", ".join(str(size) for size in LAYOUT_FONT_SIZES)
         raise ValidationError(f"De lettergrootte moet een van deze waarden zijn: {allowed}.")
+    clean.update(_typography(data))
 
     cover_in = data.get("cover", {})
     if not isinstance(cover_in, dict):
@@ -385,9 +399,160 @@ def normalize_layout(data: Any) -> dict:
             "text_page": _choice(merged["text_page"], LAYOUT_TEXT_PAGES, "de pagina van de tekst"),
             "text_place": _choice(merged["text_place"], LAYOUT_TEXT_PLACES, "de plaats van de tekst"),
             "text_style": _choice(merged["text_style"], LAYOUT_TEXT_STYLES, "de stijl van de tekst"),
+            "text_zone": None
+            if merged["text_zone"] is None
+            else _text_zone(merged["text_zone"], f"Het tekstvak van scène {scene_id}"),
         }
     clean["scenes"] = scenes
     return clean
+
+
+#: De instellingen van de typografie en het tekstvak (op het niveau van het boek).
+_TYPOGRAPHY_KEYS = ("font_family", "text_color", "text_align", "line_spacing", "text_zone")
+
+
+def _typography(data: dict) -> dict:
+    """Lettertype, tekstkleur, uitlijning, regelafstand en tekstvak van het boek, gecontroleerd.
+
+    Wat ontbreekt krijgt de waarde waarmee de bestaande boeken zijn gezet (``DEFAULT_BOOK_LAYOUT``),
+    zodat een oude opmaak die opnieuw wordt opgeslagen er precies zo uit blijft zien.
+    """
+    color = clean_text(data.get("text_color", DEFAULT_BOOK_LAYOUT["text_color"]))
+    if not _HEX_COLOR_RE.match(color):
+        raise ValidationError("De tekstkleur moet een kleurcode zijn zoals #503C2C.")
+    spacing = _number(data.get("line_spacing", DEFAULT_BOOK_LAYOUT["line_spacing"]), "De regelafstand")
+    if not LINE_SPACING_MIN <= spacing <= LINE_SPACING_MAX:
+        raise ValidationError(
+            f"De regelafstand moet tussen {LINE_SPACING_MIN:g} en {LINE_SPACING_MAX:g} liggen (bijvoorbeeld 1,4)."
+        )
+    return {
+        "font_family": _choice(
+            data.get("font_family", DEFAULT_BOOK_LAYOUT["font_family"]), LAYOUT_FONT_FAMILIES, "het lettertype"
+        ),
+        "text_color": color.upper(),
+        "text_align": _choice(
+            data.get("text_align", DEFAULT_BOOK_LAYOUT["text_align"]), LAYOUT_TEXT_ALIGNS, "de uitlijning van de tekst"
+        ),
+        "line_spacing": spacing,
+        "text_zone": _text_zone(data.get("text_zone", DEFAULT_BOOK_LAYOUT["text_zone"]), "Het tekstvak"),
+    }
+
+
+def _text_zone(value: Any, what: str) -> dict[str, float]:
+    """Een tekstvak in procenten van de afgewerkte dubbele pagina: links, rechts, boven en onder."""
+    if not isinstance(value, dict):
+        raise ValidationError(f"{what} is ongeldig: geef links, rechts, boven en onder op (in procenten).")
+    _reject_unknown(value, TEXT_ZONE_SIDES, what[0].lower() + what[1:])
+    missing = [label.lower() for key, label in TEXT_ZONE_SIDES.items() if key not in value]
+    if missing:
+        raise ValidationError(f"{what} is niet compleet: {', '.join(missing)} ontbreekt.")
+    zone = {key: _number(value[key], f"{what} ({label.lower()})") for key, label in TEXT_ZONE_SIDES.items()}
+    if min(zone.values()) < 0 or max(zone.values()) > 100:
+        raise ValidationError(f"{what} moet binnen de dubbele pagina liggen: alle maten tussen 0 en 100 procent.")
+    if zone["right"] - zone["left"] < TEXT_ZONE_MIN_SIZE or zone["bottom"] - zone["top"] < TEXT_ZONE_MIN_SIZE:
+        raise ValidationError(
+            f"{what} is te klein of staat binnenstebuiten: rechts moet minstens {TEXT_ZONE_MIN_SIZE:g} procent "
+            "groter zijn dan links, en onder minstens zoveel groter dan boven."
+        )
+    if zone["left"] < 50 < zone["right"]:
+        raise ValidationError(
+            f"{what} loopt over de vouw (50 procent). Kies een vak dat helemaal op de linkerpagina "
+            "of helemaal op de rechterpagina ligt."
+        )
+    return zone
+
+
+def _number(value: Any, what: str) -> float:
+    """Een gewoon getal; ook "1,4" is goed. Afgerond op twee decimalen."""
+    number = math.nan
+    if not isinstance(value, bool):
+        try:
+            number = float(str(value).strip().replace(",", "."))
+        except ValueError:
+            pass
+    if not math.isfinite(number):
+        raise ValidationError(f"{what} moet een getal zijn.")
+    return round(number, 2)
+
+
+def _with_typography(data: dict) -> dict:
+    """Een opgeslagen opmaak, aangevuld met de typografie die gold toen die instellingen nog niet bestonden.
+
+    Een opmaak van vóór de typografie-instellingen noemt geen lettertype, tekstkleur, uitlijning,
+    regelafstand en tekstvak; zulke boeken zijn gezet met de waarden uit ``DEFAULT_BOOK_LAYOUT``
+    (Andika, zwart, gecentreerd). Een opmaak die alles al noemt, blijft precies wat hij was.
+    """
+    full = {**{key: copy.deepcopy(DEFAULT_BOOK_LAYOUT[key]) for key in _TYPOGRAPHY_KEYS}, **data}
+    full["scenes"] = {key: {"text_zone": None, **value} for key, value in data.get("scenes", {}).items()}
+    return full
+
+
+def _layout_from_row(row: sqlite3.Row) -> BookLayout:
+    """Een opgeslagen versie van de opmaak, met de typografie die erbij hoort uitgeschreven.
+
+    In de database verandert niets: een versie ligt vast. Wie een oude versie leest (van vóór de
+    typografie-instellingen), ziet wel het lettertype en de kleur waarmee die gezet werd. Zo zet
+    "Terugzetten" van zo'n versie het boek ook echt terug naar Andika, zwart en gecentreerd, en maakt
+    opnieuw opslaan zonder wijziging geen nieuwe versie.
+    """
+    layout = book_layout_from_row(row)
+    return replace(layout, data=_with_typography(layout.data))
+
+
+def _refuse_silent_reset(data: dict, current: BookLayout | None) -> None:
+    """Weiger een opmaak die de typografie of een eigen tekstvak ongemerkt zou terugzetten.
+
+    Een instelling die ontbreekt, krijgt de standaardwaarde (``normalize_layout``). Voor de typografie
+    is dat die van de eerste boeken: Andika, zwart, gecentreerd. Een scherm of programma dat deze
+    instellingen (nog) niet kent, zou een boek in EB Garamond dan bij elke andere wijziging stilletjes
+    terugzetten. Ontbreekt er zo'n instelling terwijl de huidige versie er iets anders in heeft, dan
+    wordt er daarom niets opgeslagen. Bij een boek dat nog de standaard heeft, gaat er niets verloren
+    en mag een instelling gewoon ontbreken.
+    """
+    if current is None:
+        return
+    old = current.data
+    lost = [
+        f"{_TYPOGRAPHY_NAMES[key]}{_typography_value(key, old[key])}"
+        for key in _TYPOGRAPHY_KEYS
+        if key not in data and old[key] != DEFAULT_BOOK_LAYOUT[key]
+    ]
+    for key, value in data.get("scenes", {}).items():
+        scene_id = _whole_number(key, "Het nummer van een scène")
+        if "text_zone" not in value and (old["scenes"].get(str(scene_id)) or {}).get("text_zone") is not None:
+            lost.append(f"het eigen tekstvak van scène {scene_id}")
+    if lost:
+        one = len(lost) == 1
+        names = lost[0] if one else f"{', '.join(lost[:-1])} en {lost[-1]}"
+        raise ValidationError(
+            f"De opmaak is niet opgeslagen, want {names} {'ontbreekt' if one else 'ontbreken'}. De huidige versie "
+            f"heeft daar {'een eigen keuze' if one else 'eigen keuzes'} voor; zonder {'die instelling' if one else 'die instellingen'} "
+            "zou het boek stilletjes teruggaan naar de standaard (Andika, zwart en gecentreerd, of het tekstvak van "
+            "het boek). Sla de hele opmaak op: begin bij de huidige versie en verander alleen wat anders moet."
+        )
+
+
+#: Hoe de instellingen van de typografie in een melding heten.
+_TYPOGRAPHY_NAMES = {
+    "font_family": "het lettertype",
+    "text_color": "de tekstkleur",
+    "text_align": "de uitlijning",
+    "line_spacing": "de regelafstand",
+    "text_zone": "het tekstvak",
+}
+
+
+def _typography_value(key: str, value: Any) -> str:
+    """De huidige waarde van een typografie-instelling, tussen haakjes voor in een melding."""
+    if key == "font_family":
+        return f" ({LAYOUT_FONT_FAMILIES.get(value, str(value)).split(' (')[0]})"
+    if key == "text_align":
+        return f" ({LAYOUT_TEXT_ALIGNS.get(value, str(value)).lower()})"
+    if key == "line_spacing":
+        return f" ({value:g})".replace(".", ",")
+    if key == "text_color":
+        return f" ({value})"
+    return ""
 
 
 def normalize_print_spec(data: Any) -> dict:
@@ -480,7 +645,7 @@ def _current_layout(conn: sqlite3.Connection, project_id: int) -> BookLayout | N
     row = conn.execute(
         "SELECT * FROM book_layout_versions WHERE project_id = ? ORDER BY version_no DESC LIMIT 1", (project_id,)
     ).fetchone()
-    return book_layout_from_row(row) if row is not None else None
+    return _layout_from_row(row) if row is not None else None
 
 
 def _get_layout_version(conn: sqlite3.Connection, version_id: int) -> BookLayout:
@@ -488,7 +653,7 @@ def _get_layout_version(conn: sqlite3.Connection, version_id: int) -> BookLayout
         conn.execute("SELECT * FROM book_layout_versions WHERE id = ?", (version_id,)).fetchone(),
         f"Opmaakversie {version_id}",
     )
-    return book_layout_from_row(row)
+    return _layout_from_row(row)
 
 
 def _current_print_spec(conn: sqlite3.Connection, product_id: str) -> PrintSpecVersion | None:

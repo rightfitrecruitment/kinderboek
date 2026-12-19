@@ -342,6 +342,7 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
                 with row[3]:
                     text_style = _choice("Stijl", taxonomy.LAYOUT_TEXT_STYLES, current["text_style"], f"{key}_style")
             scene_settings[str(scene.id)] = {
+                **current,  # wat hier niet te kiezen is (zoals een eigen tekstvak) blijft zoals het was
                 "template": template,
                 "text_page": text_page,
                 "text_place": text_place,
@@ -352,7 +353,10 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
         submitted = st.form_submit_button("Opmaak opslaan", type="primary", icon=":material/save:")
 
     if submitted:
+        # Wat dit formulier (nog) niet laat kiezen, zoals de typografie, gaat ongewijzigd mee:
+        # opslaan mag niets stilletjes terugzetten.
         data = {
+            **settings,
             "page_count": page_count,
             "font_size": font_size,
             "title": title,
@@ -361,6 +365,7 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             "closing_text": closing_text,
             "back_text": back_text,
             "cover": {
+                **cover,
                 "image_id": cover_image_id,
                 "layout": cover_layout,
                 "color": cover_color,

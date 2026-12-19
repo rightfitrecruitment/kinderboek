@@ -34,7 +34,11 @@ from .typeset import print_text
 #: 2: tekst wordt vóór het zetten opgeschoond (onzichtbare tekens, bijzondere spaties en regeleinden).
 #: 3: de maten van de drukker uit de portal (binnenwerk 216 × 216 mm, omslag 478 × 254 mm, omvouw 19 mm), en
 #:    een te groot beeld wordt verkleind tot de geadviseerde pixelmaat (naar boven afgerond, niet een pixel minder).
-ENGINE_VERSION = 3
+#: 4: de typografie (lettertype, tekstkleur, uitlijning, regelafstand) en het tekstvak staan in de opmaak en dus in
+#:    de vingerafdruk en de verantwoording van een export; de Master-indeling ("master_spread") en EB Garamond
+#:    (gezet met de letterparen uit het lettertype) zijn erbij gekomen. Een bestaande opmaak zonder deze
+#:    instellingen wordt gezet zoals altijd (Andika, zwart, gecentreerd): de pagina's zelf veranderen niet.
+ENGINE_VERSION = 4
 
 #: Vanaf deze breedte-hoogteverhouding is een beeld "liggend" en krijgt het standaard twee pagina's.
 WIDE_IMAGE_RATIO = 1.4
@@ -102,6 +106,9 @@ def current_settings(backend: Backend, project_id: int) -> tuple[dict, BookLayou
 
 def _complete_settings(saved: dict | None, scenes: list[Scene], selected: dict[int, ImageRecord]) -> dict:
     settings = copy.deepcopy(saved if saved is not None else DEFAULT_BOOK_LAYOUT)
+    # Een opmaak van vóór de typografie-instellingen krijgt de waarden waarmee die boeken zijn gezet.
+    for key, value in DEFAULT_BOOK_LAYOUT.items():
+        settings.setdefault(key, copy.deepcopy(value))
     stored = settings.get("scenes", {})
     settings["scenes"] = {
         str(scene.id): dict(stored.get(str(scene.id)) or default_scene_layout(selected.get(scene.id)))
