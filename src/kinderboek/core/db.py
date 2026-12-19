@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
@@ -28,6 +29,24 @@ from .errors import KinderboekError
 
 _MIGRATION_NAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
+
+#: Zo begint een melding van ``Database.integrity_problems`` over de opbouw van het bestand zelf
+#: (kapotte pagina's of indexen). De andere meldingen gaan over verwijzingen tussen rijen.
+STRUCTURE_PROBLEM_PREFIX = "integrity_check: "
+
+#: De boekhouding van de migratie-runner zelf. Deze tabel komt niet uit een migratiebestand.
+_MIGRATIONS_TABLE = "schema_migrations"
+_MIGRATIONS_TABLE_SQL = (
+    f"CREATE TABLE IF NOT EXISTS {_MIGRATIONS_TABLE} ("
+    " version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+)
+
+#: De hulptabel van de bewaking uit migratie 0003: per tabel met geschiedenis één regel. Ontbreekt
+#: een regel, dan weigert de database elke toevoeging aan die tabel (zie ``Database.schema_problems``).
+WATERMARK_TABLE = "id_watermarks"
+
+#: Hoe een onderdeel van het schema in een melding heet.
+_SCHEMA_OBJECT_LABELS = {"table": "tabel", "index": "index", "view": "weergave", "trigger": "trigger"}
 
 
 def utc_now() -> str:
@@ -81,6 +100,62 @@ def split_sql(script: str) -> list[str]:
     return statements
 
 
+def _apply_connection_settings(conn: sqlite3.Connection) -> sqlite3.Connection:
+    """Zet de twee instellingen die SQLite per verbinding bijhoudt en die standaard UIT staan.
+
+    Elke verbinding die deze module opent krijgt ze, ook een verbinding die alleen leest of alleen
+    een kopie wegschrijft. Zo hoeft niemand na te gaan welke verbinding wel en welke niet beschermd is.
+    """
+    # Zonder deze regel worden verwijzingen tussen tabellen niet gecontroleerd.
+    conn.execute("PRAGMA foreign_keys = ON")
+    # Met deze regel gaan de DELETE-triggers óók af wanneer SQLite zelf een rij weggooit bij
+    # INSERT OR REPLACE of UPDATE OR REPLACE. De triggers uit migratie 0003 houden dat al tegen;
+    # dit is het tweede slot op de deur.
+    conn.execute("PRAGMA recursive_triggers = ON")
+    return conn
+
+
+@dataclass(frozen=True)
+class _SchemaReference:
+    """Het schema zoals de migraties het opbouwen, om een database mee te vergelijken."""
+
+    #: (soort, naam) -> (tabel waar het bij hoort, de SQL-tekst waarmee het is gemaakt)
+    objects: dict[tuple[str, str], tuple[str, str]]
+    #: De regels die in de hulptabel van de bewaking horen te staan (zie ``WATERMARK_TABLE``).
+    guard_rows: frozenset[str]
+
+
+def _read_schema(conn: sqlite3.Connection) -> dict[tuple[str, str], tuple[str, str]]:
+    """Alle tabellen, indexen, weergaven en triggers, behalve wat SQLite of de runner zelf bijhoudt."""
+    rows = conn.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> ?",
+        (_MIGRATIONS_TABLE,),
+    )
+    return {(row[0], row[1]): (row[2], row[3] or "") for row in rows}
+
+
+def _read_guard_rows(conn: sqlite3.Connection) -> frozenset[str]:
+    return frozenset(row[0] for row in conn.execute(f"SELECT table_name FROM {WATERMARK_TABLE}"))
+
+
+@lru_cache(maxsize=8)
+def _schema_reference(migrations: tuple[Migration, ...]) -> _SchemaReference:
+    """Voer de migraties uit op een lege database in het geheugen en lees het schema dat ontstaat.
+
+    Dat is per definitie het schema dat een database met deze migraties hoort te hebben: dezelfde
+    statements, door dezelfde SQLite verwerkt. Er hoeft dus geen tweede lijst van triggers te
+    worden bijgehouden die uit de pas kan lopen met de migratiebestanden.
+    """
+    with closing(_apply_connection_settings(sqlite3.connect(":memory:", isolation_level=None))) as conn:
+        conn.execute(_MIGRATIONS_TABLE_SQL)
+        for migration in migrations:
+            for statement in split_sql(migration.sql):
+                conn.execute(statement)
+        objects = _read_schema(conn)
+        guard_rows = _read_guard_rows(conn) if ("table", WATERMARK_TABLE) in objects else frozenset()
+    return _SchemaReference(objects, guard_rows)
+
+
 class Database:
     """Eén SQLite-databasebestand."""
 
@@ -94,10 +169,20 @@ class Database:
         # isolation_level=None: Python start zelf geen transacties; dat doen wij expliciet.
         conn = sqlite3.connect(self.path, isolation_level=None, timeout=30.0)
         conn.row_factory = sqlite3.Row
-        # Staat in SQLite standaard UIT en geldt per verbinding: zonder deze regel worden
-        # verwijzingen tussen tabellen niet gecontroleerd.
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        return _apply_connection_settings(conn)
+
+    def connect_readonly(self) -> sqlite3.Connection:
+        """Open het bestand alleen om te lezen, zonder er iets aan of naast te veranderen.
+
+        Bedoeld voor een kopie die stil ligt, zoals de database in een back-up. ``immutable`` belooft
+        SQLite dat niemand anders het bestand wijzigt: er komen dan geen hulpbestanden (``-wal``,
+        ``-shm``) naast te staan en het bestand zelf blijft byte voor byte gelijk. Gebruik dit dus
+        niet voor de database waar de applicatie op dat moment in schrijft.
+        """
+        uri = f"{self.path.resolve().as_uri()}?mode=ro&immutable=1"
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        return _apply_connection_settings(conn)
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
@@ -133,13 +218,7 @@ class Database:
         if not self.path.is_file():
             return 0
         with closing(self.connect()) as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
-            ).fetchone()
-            if not exists:
-                return 0
-            row = conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
-            return int(row["version"] or 0)
+            return max(_applied_versions(conn), default=0)
 
     def migrate(self) -> list[str]:
         """Breng het schema op de nieuwste versie.
@@ -156,11 +235,8 @@ class Database:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("BEGIN IMMEDIATE")
             try:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS schema_migrations ("
-                    " version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
-                )
-                applied = {row["version"] for row in conn.execute("SELECT version FROM schema_migrations")}
+                conn.execute(_MIGRATIONS_TABLE_SQL)
+                applied = _applied_versions(conn)
                 if applied and max(applied) > newest_known:
                     raise KinderboekError(
                         "Deze database is gemaakt met een nieuwere versie van de software "
@@ -195,21 +271,121 @@ class Database:
         self._copy_to(target)
         return target
 
+    def standalone_copy(self, target: Path) -> Path:
+        """Een consistente kopie die op zichzelf staat: precies één bestand, klaar voor een back-up.
+
+        De gewone kopie onthoudt de WAL-stand van het origineel. Wie zo'n bestand opent, krijgt er
+        hulpbestanden naast (``-wal``, ``-shm``); een back-up zou daardoor achteraf nog veranderen.
+        Daarom zetten we de kopie terug naar de klassieke stand. Bij het openen als datamap
+        (``Backend``) schakelt ``migrate()`` vanzelf weer over op WAL.
+        """
+        target = self.backup(target)
+        with closing(_apply_connection_settings(sqlite3.connect(target, isolation_level=None))) as conn:
+            mode = str(conn.execute("PRAGMA journal_mode = DELETE").fetchone()[0])
+        if mode.lower() != "delete":
+            raise KinderboekError(f"De kopie van de database kon niet zelfstandig worden gemaakt (stand: {mode}).")
+        return target
+
     def _copy_to(self, target: Path) -> None:
         # De back-up-API van SQLite kopieert pagina voor pagina en levert altijd een geldig bestand op;
         # een gewone bestandskopie kan dat tijdens het schrijven niet garanderen.
-        with closing(self.connect()) as source, closing(sqlite3.connect(target)) as destination:
+        with (
+            closing(self.connect()) as source,
+            closing(_apply_connection_settings(sqlite3.connect(target, isolation_level=None))) as destination,
+        ):
             source.backup(destination)
 
     # ---------------------------------------------------------------- controle
 
-    def integrity_problems(self) -> list[str]:
-        """Laat SQLite de database controleren. Een lege lijst betekent: geen problemen."""
+    def integrity_problems(self, *, readonly: bool = False) -> list[str]:
+        """Laat SQLite de database controleren. Een lege lijst betekent: geen problemen.
+
+        ``readonly=True`` is voor een kopie die stil ligt (zie ``connect_readonly``).
+        """
         problems: list[str] = []
-        with closing(self.connect()) as conn:
+        with closing(self.connect_readonly() if readonly else self.connect()) as conn:
             for row in conn.execute("PRAGMA integrity_check"):
                 if row[0] != "ok":
-                    problems.append(f"integrity_check: {row[0]}")
+                    problems.append(f"{STRUCTURE_PROBLEM_PREFIX}{row[0]}")
             for row in conn.execute("PRAGMA foreign_key_check"):
                 problems.append(f"Verbroken verwijzing in tabel {row[0]} (rij {row[1]}) naar {row[2]}")
         return problems
+
+    def schema_problems(self, *, readonly: bool = False) -> list[str]:
+        """Vergelijk het schema met wat de migraties opbouwen. Een lege lijst betekent: precies gelijk.
+
+        De bewaking van de geschiedenis en van de grens tussen projecten zit in triggers. Wie een
+        trigger weghaalt of verandert, schakelt die bewaking uit zonder dat er één rij verandert;
+        ``integrity_check`` van SQLite ziet daar niets van. Deze controle wel: elk onderdeel van het
+        schema (tabel, index, weergave, trigger) moet er staan met precies de tekst uit de migraties,
+        er mag niets bij zijn gekomen, en de hulptabel van de bewaking moet al haar regels hebben.
+
+        Wat hiermee NIET te zien is: een verbinding die de bewaking alleen voor zichzelf omzeilt. Dat
+        laat geen spoor na in het schema: triggers uitzetten, eigen tijdelijke triggers, een eigen
+        authorizer, of schrijven binnen een bestaande waarde met incremental BLOB I/O. De kop van
+        migratie 0003 noemt deze grenzen.
+
+        ``readonly=True`` is voor een kopie die stil ligt (zie ``connect_readonly``).
+        """
+        with closing(self.connect_readonly() if readonly else self.connect()) as conn:
+            conn.execute("BEGIN")  # één momentopname voor alle queries hieronder
+            try:
+                applied = _applied_versions(conn)
+                found = _read_schema(conn)
+                has_guard_table = ("table", WATERMARK_TABLE) in found
+                try:
+                    guard_rows = _read_guard_rows(conn) if has_guard_table else frozenset()
+                except sqlite3.OperationalError:
+                    guard_rows = frozenset()  # de hulptabel is anders opgebouwd; dat staat hieronder al gemeld
+            finally:
+                conn.execute("ROLLBACK")
+
+        migrations = load_migrations()
+        version = max(applied, default=0)
+        if version == 0 or version > len(migrations):
+            # Nog geen schema, of gemaakt met nieuwere software: daar valt hier niets mee te vergelijken
+            # (het tweede geval meldt ``migrate()`` zelf).
+            return []
+        reference = _schema_reference(tuple(migration for migration in migrations if migration.version <= version))
+
+        problems: list[str] = []
+        for kind, name in sorted(reference.objects.keys() | found.keys()):
+            expected, actual = reference.objects.get((kind, name)), found.get((kind, name))
+            if expected == actual:
+                continue
+            label = _SCHEMA_OBJECT_LABELS.get(kind, kind)
+            table = (expected or actual)[0]
+            if kind == "trigger":
+                if actual is None:
+                    problems.append(f"De bewaking is onvolledig: trigger {name} (tabel {table}) ontbreekt.")
+                elif expected is None:
+                    problems.append(
+                        f"Onbekende trigger in de database: {name} (tabel {table}). Die komt niet uit de migraties."
+                    )
+                else:
+                    problems.append(
+                        f"De bewaking is gewijzigd: trigger {name} (tabel {table}) is anders dan in de migraties."
+                    )
+            elif actual is None:
+                problems.append(f"Het schema wijkt af van de migraties: {label} {name} ontbreekt.")
+            elif expected is None:
+                problems.append(f"Het schema wijkt af van de migraties: {label} {name} hoort er niet in.")
+            else:
+                problems.append(f"Het schema wijkt af van de migraties: {label} {name} is anders opgebouwd.")
+        if has_guard_table:
+            for name in sorted(reference.guard_rows - guard_rows):
+                problems.append(
+                    f"De bewaking is onvolledig: de hulptabel {WATERMARK_TABLE} mist de regel voor tabel {name}."
+                    " In die tabel kan niets meer worden toegevoegd."
+                )
+        return problems
+
+
+def _applied_versions(conn: sqlite3.Connection) -> set[int]:
+    """De nummers van de toegepaste migraties (leeg = nog geen schema)."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_MIGRATIONS_TABLE,)
+    ).fetchone()
+    if not exists:
+        return set()
+    return {int(row[0]) for row in conn.execute(f"SELECT version FROM {_MIGRATIONS_TABLE}")}

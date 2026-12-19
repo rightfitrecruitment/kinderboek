@@ -599,6 +599,11 @@ def test_cover_choice_that_does_not_belong_to_the_book_is_not_replaced_either(
     layout = backend.books.get_layout(project.id)
     data = {**layout.data, "cover": {**layout.data["cover"], "image_id": 999_999 if which == "unknown" else foreign.id}}
     with backend.db.write() as conn:
+        # Sinds migratie 0003 weigert de database zelf zo'n rij (trigger book_layout_versions_same_project;
+        # zie tests/test_integrity_db.py). Deze test bewaakt het vangnet van de engine voor een database
+        # waarin zo'n rij al stond van vóór die migratie. Daarom gaat de trigger hier eerst weg: zo staat
+        # de rij er precies zoals in een oude database.
+        conn.execute("DROP TRIGGER book_layout_versions_same_project")
         conn.execute(
             "INSERT INTO book_layout_versions (project_id, version_no, data, change_note, created_by, created_at)"
             " VALUES (?, ?, ?, '', '', '2026-12-14T00:00:00.000Z')",
