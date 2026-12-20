@@ -14,7 +14,8 @@ Hier staan ook de back-ups. Een volledige back-up is een map met dezelfde indeli
     <datamap>/backups/kinderboek-20261218-153000/
         manifest.json        de inhoudsopgave: wat erin zit, met van elk bestand de hash
         kinderboek.db        een consistente kopie van de database
-        files/ab/abcd….png   elk bestand waar die database naar verwijst (afbeeldingen en PDF's)
+        files/ab/abcd….png   elk bestand waar die database naar verwijst: afbeeldingen, PDF's, de
+                             bestanden van de merkmasters en de beelden in de antwoorden van aanroepen
 
 ``create_backup`` maakt hem, ``verify_backup`` rekent hem na en ``restore_backup`` zet hem terug in
 een nieuwe, lege map en bewijst het resultaat door die map als ``Backend`` te openen.
@@ -28,6 +29,7 @@ vastgelegd. Bewaar back-ups daarom op een plek waar alleen de eigenaar bij kan.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -38,6 +40,7 @@ from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import __version__
 from ..config import default_data_dir
@@ -47,11 +50,21 @@ from .db import STRUCTURE_PROBLEM_PREFIX, Database, load_migrations, utc_now
 from .errors import KinderboekError, ValidationError
 from .filestore import PDF_EXTENSION, FileStore
 from .images import ImageService
+from .production import ProductionService
 from .projects import ProjectService
 from .prompts import PromptService
 from .reviews import ReviewService
 from .scenes import SceneService
 from .snapshots import SnapshotService
+
+if TYPE_CHECKING:  # alleen voor de typen; deze modules komen van andere pakketten (ontwerp §4.2)
+    from .artifacts import ArtifactService
+    from .decisions import DecisionService
+    from .improvements import ImprovementService
+    from .intake import IntakeService
+    from .ledger import LedgerService
+    from .qa import QAService
+    from .references import ReferenceService
 
 #: STRICT-tabellen bestaan sinds 3.37, ingebouwde JSON-functies sinds 3.38.
 MIN_SQLITE_VERSION = (3, 38, 0)
@@ -170,6 +183,179 @@ _CROSS_PROJECT_CHECKS: tuple[tuple[str, str], ...] = (
     ),
 )
 
+#: Dezelfde controle voor de tabellen van de productie-engine (migratie 0006): per voorwaarde van een
+#: trigger ``*_same_project`` (deel 7 van 0006) één regel, plus de reserve van een aanroep. Een scope
+#: (``scene:12``, ``image:7``, ``review:3``) is tekst en heeft geen vreemde sleutel; daar telt ook een doel
+#: dat niet bestaat. ``check_integrity`` loopt deze lijst direct na ``_CROSS_PROJECT_CHECKS`` door.
+_PRODUCTION_CROSS_PROJECT_CHECKS: tuple[tuple[str, str], ...] = (
+    (
+        "Productie {0} hoort bij inzending {1} van een ander project.",
+        "SELECT j.id, j.submission_id FROM production_jobs AS j"
+        " JOIN intake_submissions AS s ON s.id = j.submission_id"
+        " WHERE s.project_id <> j.project_id ORDER BY 1",
+    ),
+    (
+        "Productie {0} vervangt productie {1} van een ander project.",
+        "SELECT j.id, j.supersedes_job_id FROM production_jobs AS j"
+        " JOIN production_jobs AS o ON o.id = j.supersedes_job_id"
+        " WHERE o.project_id <> j.project_id ORDER BY 1",
+    ),
+    (
+        "Stap {0} hoort bij productie {1} van een ander project.",
+        "SELECT s.id, s.job_id FROM production_steps AS s JOIN production_jobs AS j ON j.id = s.job_id"
+        " WHERE j.project_id <> s.project_id ORDER BY 1",
+    ),
+    (
+        "Stap {0} gaat over scène {1}, die niet bestaat of bij een ander project hoort.",
+        "SELECT s.id, CAST(substr(s.scope, 7) AS INTEGER) FROM production_steps AS s"
+        " LEFT JOIN scenes AS c ON c.id = CAST(substr(s.scope, 7) AS INTEGER)"
+        " WHERE s.scope GLOB 'scene:*' AND c.project_id IS NOT s.project_id ORDER BY 1",
+    ),
+    (
+        "Stap {0} gaat over beoordeling {1}, die niet bestaat of bij een ander project hoort.",
+        "SELECT s.id, CAST(substr(s.scope, 8) AS INTEGER) FROM production_steps AS s"
+        " LEFT JOIN book_reviews AS r ON r.id = CAST(substr(s.scope, 8) AS INTEGER)"
+        " WHERE s.scope GLOB 'review:*' AND r.project_id IS NOT s.project_id ORDER BY 1",
+    ),
+    (
+        "Uitvoering {0} hoort bij stap {1} van een andere productie of een ander project.",
+        "SELECT r.id, r.step_id FROM step_runs AS r JOIN production_steps AS s ON s.id = r.step_id"
+        " WHERE s.job_id <> r.job_id OR s.project_id <> r.project_id ORDER BY 1",
+    ),
+    (
+        "Uitvoering {0} gebruikt instellingenversie {1} van een andere productie.",
+        "SELECT r.id, r.job_config_id FROM step_runs AS r JOIN production_job_configs AS c ON c.id = r.job_config_id"
+        " WHERE c.job_id <> r.job_id ORDER BY 1",
+    ),
+    (
+        "Aanroep #{0} hoort bij productie {1} van een ander project.",
+        "SELECT c.id, c.job_id FROM provider_calls AS c JOIN production_jobs AS j ON j.id = c.job_id"
+        " WHERE j.project_id <> c.project_id ORDER BY 1",
+    ),
+    (
+        "Aanroep #{0} hoort bij uitvoering {1} van een andere productie.",
+        "SELECT c.id, c.step_run_id FROM provider_calls AS c JOIN step_runs AS r ON r.id = c.step_run_id"
+        " WHERE r.job_id <> c.job_id ORDER BY 1",
+    ),
+    (
+        "Aanroep #{0} gebruikt instellingenversie {1} van een andere productie.",
+        "SELECT c.id, c.job_config_id FROM provider_calls AS c"
+        " JOIN production_job_configs AS v ON v.id = c.job_config_id"
+        " WHERE v.job_id <> c.job_id ORDER BY 1",
+    ),
+    (
+        "Aanroep #{0} is de reserve van aanroep #{1} van een andere productie of een ander project.",
+        "SELECT c.id, c.fallback_of_call_id FROM provider_calls AS c"
+        " JOIN provider_calls AS f ON f.id = c.fallback_of_call_id"
+        " WHERE f.project_id <> c.project_id OR f.job_id <> c.job_id ORDER BY 1",
+    ),
+    (
+        "Document {0} komt uit uitvoering {1} van een ander project.",
+        "SELECT a.id, a.step_run_id FROM artifacts AS a JOIN step_runs AS r ON r.id = a.step_run_id"
+        " WHERE r.project_id <> a.project_id ORDER BY 1",
+    ),
+    (
+        "Document {0} hoort bij productie {1} van een ander project.",
+        "SELECT a.id, a.job_id FROM artifacts AS a JOIN production_jobs AS j ON j.id = a.job_id"
+        " WHERE j.project_id <> a.project_id ORDER BY 1",
+    ),
+    (
+        # Ook als het document geen productie noemt: een document uit een uitvoering hoort bij haar productie.
+        "Document {0} komt uit uitvoering {1}, die niet bij de productie van dit document hoort.",
+        "SELECT a.id, a.step_run_id FROM artifacts AS a JOIN step_runs AS r ON r.id = a.step_run_id"
+        " WHERE r.project_id = a.project_id AND r.job_id IS NOT a.job_id ORDER BY 1",
+    ),
+    (
+        "Document {0} gaat over scène {1}, die niet bestaat of bij een ander project hoort.",
+        "SELECT a.id, CAST(substr(a.scope, 7) AS INTEGER) FROM artifacts AS a"
+        " LEFT JOIN scenes AS c ON c.id = CAST(substr(a.scope, 7) AS INTEGER)"
+        " WHERE a.scope GLOB 'scene:*' AND c.project_id IS NOT a.project_id ORDER BY 1",
+    ),
+    (
+        "Document {0} gaat over afbeelding #{1}, die niet bestaat of bij een ander project hoort.",
+        "SELECT a.id, CAST(substr(a.scope, 7) AS INTEGER) FROM artifacts AS a"
+        " LEFT JOIN images AS i ON i.id = CAST(substr(a.scope, 7) AS INTEGER)"
+        " WHERE a.scope GLOB 'image:*' AND i.project_id IS NOT a.project_id ORDER BY 1",
+    ),
+    (
+        "Document {0} gaat over beoordeling {1}, die niet bestaat of bij een ander project hoort.",
+        "SELECT a.id, CAST(substr(a.scope, 8) AS INTEGER) FROM artifacts AS a"
+        " LEFT JOIN book_reviews AS r ON r.id = CAST(substr(a.scope, 8) AS INTEGER)"
+        " WHERE a.scope GLOB 'review:*' AND r.project_id IS NOT a.project_id ORDER BY 1",
+    ),
+    (
+        "QA-uitkomst {0} komt uit uitvoering {1} van een ander project.",
+        "SELECT q.id, q.step_run_id FROM qa_results AS q JOIN step_runs AS r ON r.id = q.step_run_id"
+        " WHERE r.project_id <> q.project_id ORDER BY 1",
+    ),
+    (
+        "QA-uitkomst {0} verwijst naar aanroep #{1} van een ander project.",
+        "SELECT q.id, q.provider_call_id FROM qa_results AS q JOIN provider_calls AS c ON c.id = q.provider_call_id"
+        " WHERE c.project_id <> q.project_id ORDER BY 1",
+    ),
+    (
+        "QA-uitkomst {0} gaat over afbeelding #{1} van een ander project.",
+        "SELECT q.id, q.image_id FROM qa_results AS q JOIN images AS i ON i.id = q.image_id"
+        " WHERE i.project_id <> q.project_id ORDER BY 1",
+    ),
+    (
+        "QA-uitkomst {0} gaat over scène {1} van een ander project.",
+        "SELECT q.id, q.scene_id FROM qa_results AS q JOIN scenes AS s ON s.id = q.scene_id"
+        " WHERE s.project_id <> q.project_id ORDER BY 1",
+    ),
+    (
+        "QA-uitkomst {0} verwijst naar document {1} van een ander project.",
+        "SELECT q.id, q.artifact_id FROM qa_results AS q JOIN artifacts AS a ON a.id = q.artifact_id"
+        " WHERE a.project_id <> q.project_id ORDER BY 1",
+    ),
+    (
+        "QA-uitkomst {0} verwijst naar fout {1}, maar die gaat over een ander beeld.",
+        "SELECT q.id, q.issue_id FROM qa_results AS q JOIN issues AS f ON f.id = q.issue_id"
+        " WHERE f.image_id IS NOT q.image_id ORDER BY 1",
+    ),
+    (
+        "QA-oordeel {0} gaat over QA-uitkomst {1} van een ander project.",
+        "SELECT l.id, l.qa_result_id FROM qa_labels AS l JOIN qa_results AS q ON q.id = l.qa_result_id"
+        " WHERE q.project_id <> l.project_id ORDER BY 1",
+    ),
+    (
+        "QA-oordeel {0} gaat over afbeelding #{1} van een ander project.",
+        "SELECT l.id, l.image_id FROM qa_labels AS l JOIN images AS i ON i.id = l.image_id"
+        " WHERE i.project_id <> l.project_id ORDER BY 1",
+    ),
+    (
+        "QA-oordeel {0} gaat over scène {1} van een ander project.",
+        "SELECT l.id, l.scene_id FROM qa_labels AS l JOIN scenes AS s ON s.id = l.scene_id"
+        " WHERE s.project_id <> l.project_id ORDER BY 1",
+    ),
+    (
+        "QA-oordeel {0} gaat over fout {1} van een ander project.",
+        "SELECT l.id, l.issue_id FROM qa_labels AS l JOIN issues AS f ON f.id = l.issue_id"
+        " JOIN images AS i ON i.id = f.image_id WHERE i.project_id <> l.project_id ORDER BY 1",
+    ),
+    (
+        "Beoordeling van het boek {0} hoort bij productie {1} van een ander project.",
+        "SELECT r.id, r.job_id FROM book_reviews AS r JOIN production_jobs AS j ON j.id = r.job_id"
+        " WHERE j.project_id <> r.project_id ORDER BY 1",
+    ),
+    (
+        "Projectreferentie {0} gebruikt afbeelding #{1} van een ander project.",
+        "SELECT p.id, p.image_id FROM project_references AS p JOIN images AS i ON i.id = p.image_id"
+        " WHERE i.project_id <> p.project_id ORDER BY 1",
+    ),
+    (
+        "Projectreferentie {0} hoort bij Story Bible-onderdeel {1} van een ander project.",
+        "SELECT p.id, p.entity_id FROM project_references AS p JOIN bible_entities AS e ON e.id = p.entity_id"
+        " WHERE e.project_id <> p.project_id ORDER BY 1",
+    ),
+    (
+        "Verbeterkandidaat {0} komt uit beoordeling van het boek {1} van een ander project.",
+        "SELECT c.id, c.book_review_id FROM improvement_candidates AS c"
+        " JOIN book_reviews AS r ON r.id = c.book_review_id"
+        " WHERE r.project_id <> c.project_id ORDER BY 1",
+    ),
+)
+
 #: Dezelfde controle voor de opmaak van een boek. Dat is een JSON-document, en daar is één query
 #: niet genoeg: staat een sleutel twee keer in het document, dan leest SQLite (``json_extract``) de
 #: eerste en Python (``json.loads``) de laatste. ``_layout_references`` bekijkt ze daarom allemaal.
@@ -278,6 +464,62 @@ class Backend:
         self.snapshots = SnapshotService(self.db)
         self.books = BookService(self.db, self.files)
         self.settings = SettingsService(self.db)
+        self.production = ProductionService(self.db)
+
+    # ------------------------------------------- services van de productie-engine (lui)
+    #
+    # De services hieronder komen van andere pakketten (ontwerp §4.2 en §9.2). Ze worden pas geladen als
+    # iemand ze gebruikt; zolang hun module er niet is, geeft gebruik een ImportError. Zo is de backend te
+    # bouwen en te testen zonder hen, en blijft het één ``Backend`` voor elke interface.
+
+    @functools.cached_property
+    def artifacts(self) -> ArtifactService:
+        """De documenten van de keten (``core/artifacts.py``, pakket CTX)."""
+        from .artifacts import ArtifactService
+
+        return ArtifactService(self.db)
+
+    @functools.cached_property
+    def ledger(self) -> LedgerService:
+        """Het grootboek van aanroepen van externe diensten (``core/ledger.py``, pakket EF)."""
+        from .ledger import LedgerService
+
+        return LedgerService(self.db, self.files)
+
+    @functools.cached_property
+    def decisions(self) -> DecisionService:
+        """Besluiten van een mens over een productie (``core/decisions.py``, pakket O1)."""
+        from .decisions import DecisionService
+
+        return DecisionService(self.db)
+
+    @functools.cached_property
+    def improvements(self) -> ImprovementService:
+        """Verbeterkandidaten uit feedback (``core/improvements.py``, pakket E-FB)."""
+        from .improvements import ImprovementService
+
+        return ImprovementService(self.db)
+
+    @functools.cached_property
+    def intake(self) -> IntakeService:
+        """Inzendingen en hun intakeversies (``core/intake.py``, pakket C2)."""
+        from .intake import IntakeService
+
+        return IntakeService(self.db)
+
+    @functools.cached_property
+    def references(self) -> ReferenceService:
+        """Merkmasters en projectreferenties (``core/references.py``, pakket C2)."""
+        from .references import ReferenceService
+
+        return ReferenceService(self.db, self.files)
+
+    @functools.cached_property
+    def qa(self) -> QAService:
+        """Uitkomsten van controles en de oordelen van een mens erover (``core/qa.py``, pakket C2)."""
+        from .qa import QAService
+
+        return QAService(self.db)
 
     # ------------------------------------------------------------------ beheer
 
@@ -300,8 +542,12 @@ class Backend:
     def backup_database(self) -> Path:
         """Maak een kopie van alléén de database in ``<datamap>/backups/`` (één ``.db``-bestand).
 
-        De afbeeldingen en PDF-bestanden zitten daar niet in. Voor een back-up waarmee alles terug
-        te zetten is: gebruik ``create_backup``.
+        De afbeeldingen en PDF-bestanden (en de bestanden van de merkmasters en de antwoorden van
+        aanroepen) zitten daar niet in. Voor een back-up waarmee alles terug te zetten is: gebruik
+        ``create_backup``.
+
+        Net als ``create_backup`` bewust zonder logregel: een back-up verandert niets aan de gegevens
+        (besluit van de eigenaar).
         """
         backups = self.data_dir / BACKUP_DIRNAME
         for name in _backup_names(datetime.now().strftime("%Y%m%d-%H%M%S")):
@@ -313,8 +559,10 @@ class Backend:
     def create_backup(self) -> BackupReport:
         """Maak een volledige back-up: de database én elk bestand waar die database naar verwijst.
 
-        De back-up komt in een nieuwe map onder ``<datamap>/backups/``. Elk bestand wordt tijdens het
-        kopiëren nagerekend (SHA-256). Een bestand dat ontbreekt of beschadigd is, wordt níet
+        De back-up komt in een nieuwe map onder ``<datamap>/backups/``. "Elk bestand" is: elke
+        afbeelding, elk PDF-bestand van een export, het bestand van elke merkmaster en het beeld in het
+        antwoord van een aanroep (``_referenced_files``). Elk bestand wordt tijdens het kopiëren
+        nagerekend (SHA-256). Een bestand dat ontbreekt of beschadigd is, wordt níet
         gekopieerd maar gemeld: de back-up is dan onvolledig en het rapport zegt precies wat er mist.
         Na afloop wordt de hele back-up nagerekend met ``verify_backup``; de uitkomst staat in
         ``BackupReport.problems`` (leeg = volledig en in orde).
@@ -324,7 +572,8 @@ class Backend:
         uitzondering op "elke bewerking krijgt een logregel": een logregel schrijven vraagt het
         schrijfslot van de database. Een back-up moet ook lukken terwijl een andere bewerking dat slot
         vasthoudt; met een logregel zou hij dan wachten en na de wachttijd mislukken
-        (tests/test_integrity_db.py legt dit vast).
+        (tests/test_integrity_db.py legt dit vast). Dat blijft zo nu ook het grootboek en de merkmasters
+        erin zitten: geen logregel, ook niet in het project van een aanroep (besluit van de eigenaar).
         """
         work, final = _reserve_backup_dir(self.data_dir / BACKUP_DIRNAME, datetime.now().strftime("%Y%m%d-%H%M%S"))
         try:
@@ -460,7 +709,8 @@ class Backend:
         return problems
 
     def _file_problems(self) -> list[str]:
-        """Van elk beeld en elke export: is het bestand er nog, en is het nog precies dat bestand?
+        """Van elk beeld, elke export, elke merkmaster en elk antwoord van een aanroep met een bestand: is
+        het bestand er nog, en is het nog precies dat bestand?
 
         Elke rij wordt apart bekeken. Een rij met een verwijzing die geen geldige hash is (dat kan
         alleen als iets buiten de services om in de database schreef) wordt gemeld en houdt de rest
@@ -469,9 +719,25 @@ class Backend:
         with self.db.read() as conn:
             images = conn.execute("SELECT id, sha256, file_ext FROM images ORDER BY id").fetchall()
             exports = conn.execute("SELECT id, interior_sha256, cover_sha256 FROM book_exports ORDER BY id").fetchall()
+            tables = _table_names(conn)  # een oudere datamap (schema van vóór 0006) heeft deze tabellen niet
+            masters = (
+                conn.execute("SELECT id, sha256, file_ext FROM brand_masters ORDER BY id").fetchall()
+                if "brand_masters" in tables
+                else []
+            )
+            responses = (
+                conn.execute(
+                    "SELECT id, response_sha256, response_ext FROM provider_calls"
+                    " WHERE response_sha256 IS NOT NULL OR response_ext IS NOT NULL ORDER BY id"
+                ).fetchall()
+                if "provider_calls" in tables
+                else []
+            )
         checked: dict[tuple[str, str], str] = {}
 
-        def state_of(sha256: str, ext: str) -> str:
+        def state_of(sha256: object, ext: object) -> str:
+            if not isinstance(sha256, str) or not isinstance(ext, str):
+                return "invalid"  # alleen mogelijk buiten de services om (bijvoorbeeld een hash zonder extensie)
             if (sha256, ext) not in checked:  # hetzelfde bestand hoeft maar één keer te worden nagerekend
                 try:
                     checked[sha256, ext] = self.files.check(sha256, ext)
@@ -492,6 +758,14 @@ class Backend:
                 if state != "ok":
                     what = f"PDF-bestand ({EXPORT_PARTS[part].lower()}) van export #{row['id']}"
                     problems.append(f"{what}{_FILE_PROBLEMS[state]}.")
+        for row in masters:
+            state = state_of(row["sha256"], row["file_ext"])
+            if state != "ok":
+                problems.append(f"Bestand van merkmaster #{row['id']}{_FILE_PROBLEMS[state]}.")
+        for row in responses:
+            state = state_of(row["response_sha256"], row["response_ext"])
+            if state != "ok":
+                problems.append(f"Bestand van het antwoord van aanroep #{row['id']}{_FILE_PROBLEMS[state]}.")
         return problems
 
     def _cross_project_problems(self) -> list[str]:
@@ -502,7 +776,10 @@ class Backend:
         """
         problems: list[str] = []
         with self.db.read() as conn:
-            for message, query in _CROSS_PROJECT_CHECKS:
+            checks = _CROSS_PROJECT_CHECKS
+            if "production_jobs" in _table_names(conn):  # migratie 0006 maakt al haar tabellen tegelijk
+                checks += _PRODUCTION_CROSS_PROJECT_CHECKS
+            for message, query in checks:
                 problems.extend(message.format(row[0], row[1]) for row in conn.execute(query))
             problems.extend(_layout_problems(conn))
         return problems
@@ -751,7 +1028,13 @@ def _describe_database(conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
 
 
 def _referenced_files(conn: sqlite3.Connection) -> dict[tuple[str, str], list[str]]:
-    """Elk bestand waar de database naar verwijst: ``(sha256, extensie)`` -> wie het gebruikt."""
+    """Elk bestand waar de database naar verwijst: ``(sha256, extensie)`` -> wie het gebruikt.
+
+    Afbeeldingen, de PDF-bestanden van exports, en sinds migratie 0006 ook het bestand van elke merkmaster
+    en het beeld in het antwoord van een aanroep (ontwerp §4.2). Een back-up van vóór 0006 heeft die
+    tabellen niet; dan horen ze er ook niet bij.
+    """
+    tables = _table_names(conn)
     wanted: dict[tuple[str, str], list[str]] = {}
     for row in conn.execute("SELECT id, sha256, file_ext FROM images ORDER BY id"):
         wanted.setdefault((row["sha256"], row["file_ext"]), []).append(f"afbeelding #{row['id']}")
@@ -759,7 +1042,22 @@ def _referenced_files(conn: sqlite3.Connection) -> dict[tuple[str, str], list[st
         for part, sha256 in (("interior", row["interior_sha256"]), ("cover", row["cover_sha256"])):
             user = f"export #{row['id']} ({EXPORT_PARTS[part].lower()})"
             wanted.setdefault((sha256, PDF_EXTENSION), []).append(user)
+    if "brand_masters" in tables:
+        for row in conn.execute("SELECT id, sha256, file_ext FROM brand_masters ORDER BY id"):
+            wanted.setdefault((row["sha256"], row["file_ext"]), []).append(f"merkmaster #{row['id']}")
+    if "provider_calls" in tables:
+        for row in conn.execute(
+            "SELECT id, response_sha256, response_ext FROM provider_calls"
+            " WHERE response_sha256 IS NOT NULL OR response_ext IS NOT NULL ORDER BY id"
+        ):
+            key = (str(row["response_sha256"]), str(row["response_ext"]))
+            wanted.setdefault(key, []).append(f"het antwoord van aanroep #{row['id']}")
     return wanted
+
+
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    """De tabellen in deze database (een back-up of een oudere datamap kan een ouder schema hebben)."""
+    return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
 def _who(used_by: list[str]) -> str:

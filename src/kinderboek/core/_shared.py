@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import Any
 
-from .db import utc_now
+from .db import SQLITE_INTEGERS, utc_now
 from .errors import NotFoundError, ValidationError
 from .taxonomy import LOCKED_PROJECT_STATUSES
 
@@ -106,6 +106,10 @@ def require_row(row: sqlite3.Row | None, what: str) -> sqlite3.Row:
 
 
 def require_project(conn: sqlite3.Connection, project_id: int) -> sqlite3.Row:
+    if isinstance(project_id, int) and project_id not in SQLITE_INTEGERS:
+        # Een getal dat SQLite niet kan bewaren, kan geen project zijn; de database kan er niet eens naar
+        # zoeken (een OverflowError in plaats van "bestaat niet", bevinding GEH-X1).
+        raise NotFoundError(f"Project {project_id} bestaat niet.")
     return require_row(
         conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone(),
         f"Project {project_id}",

@@ -11,21 +11,28 @@ Drie afspraken die de rest van de kern eenvoudig en veilig houden:
    nooit door twee schrijvers tegelijk kan gebeuren.
 3. **Het schema verandert alleen via genummerde migratiebestanden** in ``migrations/``.
    Een toegepaste migratie wordt nooit meer aangepast; een wijziging is een nieuw bestand.
+
+Daarnaast de afscherming van een runner (``Fence`` en ``Database.fenced``, ontwerp §6.6): binnen
+zo'n blok controleert elke schrijvende transactie eerst of de uitvoering van de stap nog loopt en
+de reservering van de productie nog van deze runner is.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
-from .errors import KinderboekError
+from .errors import ConflictError, KinderboekError, ValidationError
 
 _MIGRATION_NAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _SQL_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
@@ -47,6 +54,41 @@ WATERMARK_TABLE = "id_watermarks"
 
 #: Hoe een onderdeel van het schema in een melding heet.
 _SCHEMA_OBJECT_LABELS = {"table": "tabel", "index": "index", "view": "weergave", "trigger": "trigger"}
+
+#: De gehele getallen die SQLite kan bewaren (64 bits, met teken). Een id daarbuiten kan niet bestaan, en
+#: de database kan er niet eens naar zoeken: Python geeft dan een ``OverflowError`` in plaats van "bestaat
+#: niet" (bevinding GEH-X1; dezelfde grens als ``books._SQLITE_INTEGERS``).
+SQLITE_INTEGERS = range(-(2**63), 2**63)
+
+
+def is_sqlite_integer(value: object) -> bool:
+    """Een geheel getal (geen ``True``/``False``) dat SQLite kan bewaren, en waar de database dus naar kan zoeken."""
+    return isinstance(value, int) and not isinstance(value, bool) and value in SQLITE_INTEGERS
+
+
+@dataclass(frozen=True)
+class Fence:
+    """De afscherming van een runner die een stap uitvoert (ontwerp §6.6).
+
+    ``run_id`` is de uitvoering (``step_runs``) waarvoor de runner schrijft, ``owner`` de naam waarmee hij
+    de productie heeft gereserveerd (``production_jobs.lease_owner``). Zie ``Database.fenced``.
+    """
+
+    run_id: int
+    owner: str
+
+
+#: De afschermingen die gelden in de huidige context: (databasebestand, thread, afscherming). Een andere
+#: thread (een hulpthread, een andere gebruiker van het Lab) begint met een lege context en wordt dus nooit
+#: afgeschermd door het blok van een ander. Ook niet als hij de context wel meekrijgt (``copy_context``,
+#: of Python 3.14 met ``thread_inherit_context``): een afscherming geldt alleen in de thread die haar zette.
+_FENCES: ContextVar[tuple[tuple[str, int, Fence], ...]] = ContextVar("kinderboek_fences", default=())
+
+#: Wat een runner te horen krijgt die zijn reservering kwijt is (ontwerp §6.6).
+FENCE_LOST_MESSAGE = (
+    "De reservering van deze productie is overgenomen: uitvoering #{run_id} loopt niet meer onder"
+    " runner '{owner}'. Er is niets vastgelegd."
+)
 
 
 def utc_now() -> str:
@@ -198,10 +240,18 @@ class Database:
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
-        """Schrijven in één transactie: alles in het blok lukt, of er verandert niets."""
+        """Schrijven in één transactie: alles in het blok lukt, of er verandert niets.
+
+        Binnen een blok ``fenced(...)`` (in dezelfde thread) controleert de transactie direct na
+        ``BEGIN IMMEDIATE`` eerst de afscherming; is de reservering kwijt, dan volgt een
+        ``ConflictError`` en verandert er niets.
+        """
         conn = self.connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            fence = self._active_fence()
+            if fence is not None:
+                _check_fence(conn, fence)
             yield conn
             conn.execute("COMMIT")
         except BaseException:
@@ -210,6 +260,44 @@ class Database:
             raise
         finally:
             conn.close()
+
+    # ------------------------------------------------------------ afscherming
+
+    @contextmanager
+    def fenced(self, fence: Fence) -> Iterator[None]:
+        """Laat elke schrijvende transactie in dit blok eerst controleren of ``fence`` nog geldt (ontwerp §6.6).
+
+        De runner voert een stap uit binnen ``with db.fenced(Fence(run_id, owner)):``. Elke ``write()`` op
+        deze database in dat blok, ook via de bestaande services (beelden, prompts, opmaak, export),
+        controleert direct na ``BEGIN IMMEDIATE`` (met het schrijfslot in handen) dat de uitvoering nog
+        ``running`` is en dat de reservering van haar productie nog op naam van ``owner`` staat. Anders
+        volgt een ``ConflictError`` en schrijft de transactie niets. Zo kan een runner die zijn reservering
+        kwijt is (een ander nam over en herstelde de productie) niets meer vastleggen.
+
+        De afscherming geldt alleen in deze thread (een ``ContextVar``) en alleen voor dit databasebestand.
+        Lezen (``read()``) wordt niet afgeschermd.
+        """
+        if not isinstance(fence, Fence) or not is_sqlite_integer(fence.run_id):
+            raise ValidationError("Een afscherming vraagt het nummer van een uitvoering (een geheel getal).")
+        if not isinstance(fence.owner, str) or not fence.owner.strip():
+            raise ValidationError("Een afscherming vraagt de naam van de runner die de productie heeft gereserveerd.")
+        key, thread = self._fence_key(), threading.get_ident()
+        others = tuple(entry for entry in _FENCES.get() if entry[:2] != (key, thread))
+        token = _FENCES.set((*others, (key, thread, fence)))
+        try:
+            yield
+        finally:
+            _FENCES.reset(token)
+
+    def _fence_key(self) -> str:
+        return os.path.realpath(self.path)
+
+    def _active_fence(self) -> Fence | None:
+        fences = _FENCES.get()
+        if not fences:
+            return None  # de gewone weg: geen afscherming, dus ook geen extra query
+        here = (self._fence_key(), threading.get_ident())
+        return next((fence for path, thread, fence in fences if (path, thread) == here), None)
 
     # --------------------------------------------------------------- migraties
 
@@ -379,6 +467,17 @@ class Database:
                     " In die tabel kan niets meer worden toegevoegd."
                 )
         return problems
+
+
+def _check_fence(conn: sqlite3.Connection, fence: Fence) -> None:
+    """Weiger de transactie als de uitvoering niet meer loopt of de reservering van een ander is."""
+    row = conn.execute(
+        "SELECT r.status AS run_status, j.lease_owner AS lease_owner"
+        " FROM step_runs AS r JOIN production_jobs AS j ON j.id = r.job_id WHERE r.id = ?",
+        (fence.run_id,),
+    ).fetchone()
+    if row is None or row["run_status"] != "running" or row["lease_owner"] != fence.owner:
+        raise ConflictError(FENCE_LOST_MESSAGE.format(run_id=fence.run_id, owner=fence.owner))
 
 
 def _applied_versions(conn: sqlite3.Connection) -> set[int]:
