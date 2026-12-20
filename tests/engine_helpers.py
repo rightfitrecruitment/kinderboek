@@ -7,6 +7,8 @@ voorkant van het omslag 231 × 254 mm.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import io
 import json
 import math
@@ -16,7 +18,9 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-from kinderboek.core import Backend, ImageRecord, Project, Scene
+from kinderboek import engine
+from kinderboek.core import Backend, BookExport, ImageRecord, Project, Scene
+from kinderboek.core.taxonomy import DEFAULT_BOOK_LAYOUT
 from kinderboek.engine import DEFAULT_SPEC, fonts, master_layout
 
 #: Pixelmaten die bij 150 DPI (het minimum) precies een pagina of een dubbele pagina vullen.
@@ -213,10 +217,12 @@ def make_book(
     text: str = STORY,
     **settings,
 ) -> list[Scene]:
-    """Een compleet boekje zonder blokkerende fouten.
+    """Een compleet boekje zonder blokkerende fouten (op het paginaminimum van het echte product na).
 
     Per indeling een scène met een illustratie van precies de goede maat, een apart omslagbeeld en
-    (tenzij ``confirm=False``) bevestigde maten van de drukker.
+    (tenzij ``confirm=False``) bevestigde maten van de drukker. Sinds pakket L2 volgt het boek de inhoud:
+    een boekje van een paar pagina's haalt het minimum van het echte product (24) niet en dat houdt alleen
+    de drukklare bestanden tegen; tests over iets anders gebruiken daarom ``allow_small_books``.
     """
     sizes = {150: (PAGE_150, SPREAD_150, COVER_150), 300: (PAGE_300, SPREAD_300, COVER_300)}[dpi]
     scenes: list[Scene] = []
@@ -250,6 +256,8 @@ def make_master_book(
     De opmaak is ``engine.master_layout`` (EB Garamond 20 pt, donkerbruin, links uitgelijnd); ``settings``
     wijkt daar per instelling van af en ``zones`` geeft een scène (op volgorde, vanaf 0) een eigen tekstvak.
     ``artwork`` is een ander beeld voor elke scène (standaard: het proefbeeld met een ivoren zone).
+    Net als bij ``make_book`` telt het paginaminimum van het echte product (24) bij een kort boekje wel mee:
+    zie ``allow_small_books``.
     """
     size, cover_size = {150: (MASTER_150, COVER_150), 300: (MASTER_300, COVER_300)}[dpi]
     scenes: list[Scene] = []
@@ -319,6 +327,23 @@ def confirm_spec(backend: Backend, **dimensions: float) -> None:
     )
 
 
+def allow_small_books(monkeypatch) -> engine.PrintSpec:
+    """Een product van de drukker met een minimum van 2 pagina's, voor tests met een boekje van een paar pagina's.
+
+    Sinds pakket L2 volgt het boek de inhoud (ontwerp N4, INT2-SR2-04): een testboekje met één scène heeft 4
+    pagina's, en bij het echte product (minimum 24) houdt dat de drukklare bestanden tegen
+    (``page_count_below_minimum``). Tests die over iets anders gaan dan het paginaminimum (de export, het
+    nameten, de poort) gebruiken daarom dit product: verder precies de standaardspecificatie, en dezelfde code.
+    Het paginaminimum zelf testen tests/test_engine_outputs.py en tests/test_engine_layout.py met het echte
+    product. ``engine.load_spec`` leest de standaard pas bij het aanroepen, dus dit geldt voor de hele test.
+    """
+    from kinderboek.engine import printspec
+
+    small = dataclasses.replace(printspec.DEFAULT_SPEC, min_pages=2)
+    monkeypatch.setattr(printspec, "DEFAULT_SPEC", small)
+    return small
+
+
 def codes(findings) -> list[str]:
     return [finding.code for finding in findings]
 
@@ -359,9 +384,15 @@ def pdf_document(
 
 #: De rugdikte in ``gate_parts``: één regel in de tabel, dus het omslag heeft de basisbreedte.
 GATE_SPINE = (24, 200, 6.0)
+#: Een fictieve versie van een boek (64 tekens 0-9 en a-f), voor tests van de kern zonder engine.
+GATE_FINGERPRINT = "ab" * 32
+#: Wie in de tests een boek beoordeelt (fictief).
+TEST_REVIEWER = "Beoordelaar (fictief)"
 
 
-def gate_parts(backend: Backend, project_id: int, *, label: str = "") -> dict:
+def gate_parts(
+    backend: Backend, project_id: int, *, label: str = "", kind: str = "final", fingerprint: str | None = None
+) -> dict:
     """Alles wat ``complete_export`` vraagt, voor het boek zoals het nu in de opslag staat, zonder engine.
 
     Voor tests van de kern en de opslag die een export nodig hebben, maar niet de drukbestanden zelf.
@@ -369,66 +400,118 @@ def gate_parts(backend: Backend, project_id: int, *, label: str = "") -> dict:
     verantwoording klopt met de database. LET OP: de controle van de engine (resolutie, past de
     tekst) draait hier niet; het verslag van de controle is leeg. Dat kan de kern niet narekenen (zie
     de kop van core/books.py). De echte weg, ``engine.export_final``, staat in test_integrity_export.py.
+
+    ``kind`` is de soort uitvoer (``final``, ``review`` of ``released``). Een review-PDF en een vrijgegeven
+    boek zijn één PDF met de kaft en het binnenwerk op het afgewerkte formaat (plus de kaftpagina apart), met
+    een versie van het boek (``fingerprint``, standaard ``GATE_FINGERPRINT``). Het aantal pagina's is hier
+    het werkdoel uit de opmaak: de kern rekent het natuurlijke aantal niet zelf uit (dat doet de engine).
+    Zonder gekozen kaft noemt de verantwoording geen omslagbeeld (een plaatshouder, alleen goed bij ``review``).
     """
     books = backend.books
     title = label or backend.projects.get(project_id).title
     layout = books.get_layout(project_id)
-    data = layout.data if layout is not None else {}
-    spec = books.get_print_spec(DEFAULT_SPEC.product_id)
+    data = copy.deepcopy(layout.data) if layout is not None else copy.deepcopy(DEFAULT_BOOK_LAYOUT)
+    stored_spec = books.get_print_spec(DEFAULT_SPEC.product_id)
+    spec_data = stored_spec.data if stored_spec is not None else {}
     scenes = backend.scenes.list(project_id)
     chosen = {image.scene_id: image for image in backend.images.list(project_id, kind="generated", status="selected")}
-    cover_id = (data.get("cover") or {}).get("image_id")
-    cover = backend.images.get(cover_id) if cover_id is not None else chosen[scenes[0].id]
+    cover_id = data["cover"]["image_id"]
+    cover = backend.images.get(cover_id) if cover_id is not None else None  # geen terugval op een scène (N3)
     page_count = int(data.get("page_count", 24))
-    page = (float(spec.data["page_width_mm"]), float(spec.data["page_height_mm"]))
-    wrap = (float(spec.data["cover_base_width_mm"]), float(spec.data["cover_height_mm"]))
-    interior = pdf_document([page] * page_count, f"binnenwerk {title}")
-    cover_pdf = pdf_document([wrap], f"omslag {title}")
+    reading = kind in ("review", "released")
+    printer = {key: float(spec_data.get(key, getattr(DEFAULT_SPEC, key))) for key in (
+        "page_width_mm", "page_height_mm", "cover_base_width_mm", "cover_height_mm", "cover_wrap_mm"
+    )}
+    trim = (DEFAULT_SPEC.trim_width_mm, DEFAULT_SPEC.trim_height_mm)
+    page = trim if reading else (printer["page_width_mm"], printer["page_height_mm"])
+    wrap = trim if reading else (printer["cover_base_width_mm"], printer["cover_height_mm"])
+    interior_pages = page_count + 1 if reading else page_count
+    interior = pdf_document([page] * interior_pages, f"binnenwerk {kind} {title}")
+    cover_pdf = pdf_document([wrap], f"omslag {kind} {title}")
     manifest = {
         "engine_version": 1,
+        "kind": kind,
         "project_id": project_id,
         "title": title,
         "page_count": page_count,
         "print_spec": {
-            "product_id": spec.product_id,
-            "version_id": spec.id,
-            **spec.data,
+            "product_id": DEFAULT_SPEC.product_id,
+            "version_id": stored_spec.id if stored_spec is not None else None,
+            **printer,
+            **spec_data,
+            "trim_width_mm": trim[0],
+            "trim_height_mm": trim[1],
+            "min_pages": DEFAULT_SPEC.min_pages,
+            "max_pages": DEFAULT_SPEC.max_pages,
+            "page_step": DEFAULT_SPEC.page_step,
             "spine_table": [list(GATE_SPINE)],
         },
+        "layout": data,
+        "page_plan": {
+            "page_target": page_count,
+            "natural_page_count": page_count,
+            "pages": [{"page": number, "kind": "scene"} for number in range(1, page_count + 1)],
+            "empty_pages": [],
+            "below_printer_minimum": page_count < DEFAULT_SPEC.min_pages,
+            "layout_version_id": layout.id if layout is not None else None,
+        },
+        "is_mock": False,
+        "notices": [],
         "scenes": [
             {
                 "scene_id": scene.id,
                 "scene_version_no": scene.version_no,
-                "image_id": chosen[scene.id].id,
-                "image_sha256": chosen[scene.id].sha256,
+                "image_id": chosen[scene.id].id if scene.id in chosen else None,
+                "image_sha256": chosen[scene.id].sha256 if scene.id in chosen else None,
             }
             for scene in scenes
         ],
         "cover": {
-            "image_id": cover.id,
-            "image_sha256": cover.sha256,
+            "image_id": cover.id if cover is not None else None,
+            "image_sha256": cover.sha256 if cover is not None else None,
             "width_mm": wrap[0],
             "height_mm": wrap[1],
             "spine_mm": GATE_SPINE[2],
         },
-        "interior_pdf": {"bytes": len(interior), "pages": page_count, "page_sizes_mm": [list(page)]},
+        "interior_pdf": {"bytes": len(interior), "pages": interior_pages, "page_sizes_mm": [list(page)]},
         "cover_pdf": {"bytes": len(cover_pdf), "pages": 1, "page_sizes_mm": [list(wrap)]},
         "warnings": [],
     }
-    return {
+    parts = {
         "interior_pdf": interior,
         "cover_pdf": cover_pdf,
         "manifest": manifest,
         "check_report": [],
         "layout_version_id": layout.id if layout is not None else None,
-        "print_spec_version_id": spec.id,
+        "print_spec_version_id": stored_spec.id if stored_spec is not None else None,
     }
+    if reading or fingerprint is not None:
+        parts["fingerprint"] = GATE_FINGERPRINT if fingerprint is None else fingerprint
+    return parts
 
 
-def core_export(backend: Backend, project_id: int, *, actor: str = TEST_ACTOR, **changes):
+def core_export(backend: Backend, project_id: int, *, actor: str = TEST_ACTOR, kind: str = "final", **changes):
     """Een export door de exportpoort van de kern (begin_export + complete_export), zonder engine.
 
     ``changes`` vervangt onderdelen van ``gate_parts`` (om de kern iets verkeerds aan te bieden).
     """
-    attempt = backend.books.begin_export(project_id, actor=actor)
-    return backend.books.complete_export(attempt, **{**gate_parts(backend, project_id), **changes})
+    attempt = backend.books.begin_export(project_id, actor=actor, kind=kind)
+    parts = gate_parts(backend, project_id, kind=kind, fingerprint=changes.get("fingerprint"))
+    return backend.books.complete_export(attempt, **{**parts, **changes})
+
+
+def core_approve(backend: Backend, project_id: int, fingerprint: str = GATE_FINGERPRINT, **review) -> None:
+    """Een review-PDF van deze versie (door de kern, zonder engine) en een goedkeuring door een mens (fictief)."""
+    core_export(backend, project_id, kind="review", fingerprint=fingerprint)
+    backend.books.record_review(project_id, "approved", fingerprint, review.pop("reviewer", TEST_REVIEWER), **review)
+
+
+def approve_book(backend: Backend, project_id: int, *, reviewer: str = TEST_REVIEWER) -> BookExport:
+    """De echte weg naar een goedgekeurd boek: de engine maakt de review-PDF, een mens (fictief) keurt hem goed.
+
+    Sinds pakket L2 (ontwerp N3/N11, GEH-G-5) vragen vrijgeven en drukklaar maken een geldige goedkeuring van
+    precies deze versie van het boek. Geeft de review-PDF terug.
+    """
+    review = engine.export_output(backend, project_id, "review", is_mock=False, actor=TEST_ACTOR)
+    backend.books.record_review(project_id, "approved", review.fingerprint, reviewer)
+    return review

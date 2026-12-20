@@ -6,11 +6,20 @@ Twee soorten bevindingen:
 - ``warning``  een waarschuwing: het boek kan gedrukt worden, maar een mens moet er even naar kijken.
 
 Dit zijn controles met gewone, voorspelbare code (ontbreekt er een beeld, is de resolutie genoeg,
-past de tekst, kloppen de maten). Of een illustratie inhoudelijk góéd is, beoordeelt een mens in het
-Production Lab. Wat die mens vastlegt, telt hier wel mee (audit 18-12-2026, bevinding O3): een beeld
-in het boek met een afkeurende laatste beoordeling, een open fout met ernst "Ernstig" of een bestand
-dat elders is afgekeurd, houdt de export tegen. Die regel staat in de kern (``core.books.review_findings``),
-zodat de exportpoort van de kern precies hetzelfde toetst.
+past de tekst, is de tekst leesbaar op zijn ondergrond, kloppen de maten). Of een illustratie
+inhoudelijk góéd is, beoordeelt een mens in het Production Lab. Wat die mens vastlegt, telt hier wel
+mee (audit 18-12-2026, bevinding O3): een beeld in het boek met een afkeurende laatste beoordeling, een
+open fout met ernst "Ernstig" of een bestand dat elders is afgekeurd, houdt de export tegen. Die regel
+staat in de kern (``core.books.review_findings``), zodat de exportpoort van de kern precies hetzelfde toetst.
+
+Er zijn drie soorten uitvoer (``taxonomy.EXPORT_KINDS``), en een fout houdt niet elke soort tegen
+(``blocks_output``):
+
+- de **review-PDF** is er om het boek te bekijken, ook als het nog niet af is: alleen een boek zonder
+  scènes, zonder één woord verhaal of met maten die niet kloppen (``REVIEW_BLOCKING``) krijgt er geen;
+- het **vrijgegeven boek** wacht op elke fout, behalve op wat alleen de drukker aangaat (``FINAL_ONLY``:
+  onbevestigde maten en een aantal pagina's dat de drukker niet maakt);
+- de **drukklare bestanden** wachten op elke fout.
 """
 
 from __future__ import annotations
@@ -29,15 +38,33 @@ from ..core.taxonomy import (
     MASTER_TEMPLATE,
 )
 from . import fonts
-from .layout import TEMPLATE_PAGES, BookInput, InteriorLayout, Page, PlacedImage
+from .imaging import contrast_ratio, relative_luminance
+from .layout import TEMPLATE_PAGES, WHITE, BookInput, InteriorLayout, Page, PlacedImage
 from .layout import book_typography, propose_font_size, scene_text_zone, story_fits  # de Master-indeling
 from .printspec import PORTAL_READ_ON, SOURCE_PORTAL, pixels_for
+from .typeset import PlacedText
 
 ERROR = "error"
 WARNING = "warning"
 
 #: Vanaf dit deel van het beeld dat buiten de pagina valt, krijgt de mens een waarschuwing.
 CROP_WARNING_SHARE = 0.15
+
+#: Leesbaarheid: de kleinste contrastverhouding tussen de letters en hun ondergrond (illustratie, vlak of
+#: papier). De drempels zijn die van de WCAG-richtlijn (2.2, succescriterium 1.4.3, niveau AA): 4,5 : 1 voor
+#: gewone tekst, 3 : 1 voor grote tekst (vanaf 18 pt, of vanaf 14 pt vet). VOORLOPIG: voor gedrukte
+#: prentenboeken is er geen vastgestelde norm; de drempel wordt afgesteld met de standaarden (pakket ST).
+#: Gemeten wordt het gemiddelde van de illustratie onder het tekstblok (``book.build_plan``).
+CONTRAST_MIN = 4.5
+CONTRAST_MIN_LARGE = 3.0
+LARGE_TEXT_PT = 18.0
+LARGE_BOLD_TEXT_PT = 14.0
+
+#: Fouten die alleen de drukklare bestanden tegenhouden (ontwerp §3.4, N4): wat de drukker aangaat.
+FINAL_ONLY = frozenset({"spec_unconfirmed", "page_count_below_minimum", "page_count_invalid"})
+#: Fouten die ook een review-PDF tegenhouden: zonder één woord verhaal valt er niets te beoordelen, en met
+#: maten die niet kloppen valt er niets op te maken.
+REVIEW_BLOCKING = frozenset({"no_scenes", "no_story_text", "spec_invalid"})
 
 _REIMPORT = "Importeer het beeld opnieuw bij Gegenereerde beelden en kies het daarna."
 _UNSUPPORTED = (
@@ -57,8 +84,10 @@ IMAGE_PROBLEMS = {
 
 #: Hetzelfde voor het omslag.
 COVER_IMAGE_PROBLEMS = {
-    "none_selected": "Er is geen beeld voor het omslag. Kies eerst een illustratie voor de eerste scène, of kies bij de "
-    "opmaak een omslagbeeld.",
+    "none_selected": "Er is nog geen kaft gekozen. De kaft is een apart ontworpen beeld: kies het bij Opmaak en "
+    "export, onder Opmaak (De kaft). Er wordt nooit vanzelf een illustratie uit het boek als kaft gebruikt. Een "
+    "review-PDF kan al wel (met de plaatshouder “Nog geen kaft gekozen”); vrijgeven en drukklare bestanden wachten "
+    "op de kaft.",
     "file_missing": "Het bestand van het omslagbeeld ontbreekt in de opslag.",
     "file_unreadable": "Het bestand van het omslagbeeld is beschadigd of onleesbaar.",
     "file_changed": "Het bestand van het omslagbeeld is niet meer het bestand dat is geïmporteerd: het is beschadigd of "
@@ -85,16 +114,32 @@ class Finding:
         return self.severity == ERROR
 
 
+def blocks_output(finding: Finding, kind: str) -> bool:
+    """Houdt deze bevinding deze soort uitvoer tegen (``"review"``, ``"released"`` of ``"final"``)?"""
+    if not finding.blocking:
+        return False
+    if kind == "review":
+        return finding.code in REVIEW_BLOCKING
+    if kind == "released":
+        return finding.code not in FINAL_ONLY
+    return True
+
+
 def check_book(
     book: BookInput,
     interior: InteriorLayout,
     cover: Page,
     reviews: Mapping[int, ImageReviewState] | None = None,
+    backgrounds: Mapping[tuple[int, int], float] | None = None,
 ) -> list[Finding]:
     """Alle bevindingen voor dit boek, blokkerende fouten eerst.
 
     ``reviews`` is per beeld wat beoordelaars hebben vastgelegd (``backend.books.review_state``).
     ``build_plan`` geeft dat altijd mee; zonder (``None``) tellen beoordelingen en fouten niet mee.
+    ``backgrounds`` is per tekstblok op een illustratie (paginanummer, volgnummer van de tekst op de
+    pagina; het omslag is pagina 0) de gemeten lichtheid (relatieve luminantie) van de illustratie
+    eronder (``book.build_plan`` meet die). Tekst op papier of op een vlak heeft geen meting nodig;
+    tekst op een illustratie zonder meting wordt niet beoordeeld.
     """
     spec = book.spec
     reviews = reviews or {}
@@ -122,39 +167,10 @@ def check_book(
             )
         )
 
-    # --- omvang van het boek
-    requested = interior.requested_pages
-    if not spec.valid_page_count(requested):
-        found.append(
-            Finding(
-                ERROR,
-                "page_count_invalid",
-                f"{requested} pagina's kan niet bij dit product: kies {spec.min_pages} t/m {spec.max_pages} "
-                f"pagina's, in stappen van {spec.page_step}.",
-            )
-        )
-    if interior.needed_pages > requested:
-        found.append(
-            Finding(
-                ERROR,
-                "content_exceeds_pages",
-                f"De inhoud heeft {interior.needed_pages} pagina's nodig, maar het boek is ingesteld op "
-                f"{requested}. Verhoog het aantal pagina's, kies voor scènes een indeling van één pagina, "
-                "of gebruik minder scènes.",
-            )
-        )
+    # --- omvang van het boek: het aantal pagina's volgt de inhoud (het paginaplan, ``layout.build_interior``)
+    found.extend(_check_page_plan(book, interior))
     if not book.scenes:
         found.append(Finding(ERROR, "no_scenes", "Dit boek heeft nog geen scènes. Voeg ze toe bij Verhaal en scènes."))
-    if interior.blank_pages:
-        numbers = ", ".join(str(number) for number in interior.blank_pages)
-        found.append(
-            Finding(
-                WARNING,
-                "blank_pages",
-                f"Er blijven lege pagina's over ({numbers}). Voeg scènes toe of verlaag het aantal pagina's.",
-                page=interior.blank_pages[0],
-            )
-        )
 
     # --- per scène
     for item, placement in zip(book.scenes, interior.placements, strict=True):
@@ -192,15 +208,18 @@ def check_book(
             Finding(
                 ERROR,
                 "no_story_text",
-                "Geen enkele scène heeft verhaaltekst. Een boek zonder één woord verhaal wordt niet definitief "
-                "geëxporteerd (een preview of proef kan wel). Vul de tekst in bij Verhaal en scènes.",
+                "Geen enkele scène heeft verhaaltekst. Een boek zonder één woord verhaal krijgt geen review-PDF, "
+                "geen vrijgave en geen drukklare bestanden (een preview of proef kan wel). Vul de tekst in bij "
+                "Verhaal en scènes.",
             )
         )
 
     # --- per pagina van het binnenwerk
     seen: set[tuple] = set()
+    measured = backgrounds or {}
     for page in interior.pages:
         found.extend(_check_page(page, book, seen))
+        found.extend(_check_contrast(page, measured))
 
     # --- de Master-indeling: past de tekst in het tekstvak, en staat hij veilig?
     found.extend(_check_master(book, interior))
@@ -219,8 +238,133 @@ def check_book(
     if book.cover_image is not None and book.cover_image.id not in scene_images:  # anders al gemeld bij de scène
         found.extend(_review_findings(book.cover_image, reviews, "Omslag", 0, None))
     found.extend(_check_page(cover, book, seen))
+    found.extend(_check_contrast(cover, measured))
 
     return sorted(found, key=lambda finding: 0 if finding.blocking else 1)  # stabiel: verder in boekvolgorde
+
+
+def _check_page_plan(book: BookInput, interior: InteriorLayout) -> list[Finding]:
+    """Het aantal pagina's: wat de drukker kan maken, het werkdoel, en een lege pagina.
+
+    Het boek krijgt nooit lege of betekenisloze pagina's om een aantal te halen (de opdracht; specificatie 03,
+    deel 11 punt 10). Haalt de inhoud het minimum van de drukker niet, dan wachten alleen de drukklare
+    bestanden (``FINAL_ONLY``). Het werkdoel uit de opmaak is een gegeven, geen eis: een verschil is een
+    waarschuwing (specificatie 02, VR-17).
+    """
+    spec = book.spec
+    found: list[Finding] = []
+    natural = len(interior.pages)
+    if natural < spec.min_pages:
+        found.append(
+            Finding(
+                ERROR,
+                "page_count_below_minimum",
+                f"Het boek heeft {natural} pagina's; de drukker maakt dit product vanaf {spec.min_pages} pagina's. "
+                "Alleen de drukklare bestanden wachten daarop: een review-PDF en vrijgeven kunnen wel. Er worden geen "
+                "lege of betekenisloze pagina's toegevoegd om het minimum te halen. Wat wel kan: meer scènes, een "
+                "scène over twee pagina's in plaats van één, of een product met een lager minimum.",
+            )
+        )
+    elif natural > spec.max_pages or (natural - spec.min_pages) % spec.page_step:
+        found.append(
+            Finding(
+                ERROR,
+                "page_count_invalid",
+                f"Het boek heeft {natural} pagina's; bij dit product kan {spec.min_pages} t/m {spec.max_pages} "
+                f"pagina's, in stappen van {spec.page_step}. Alleen de drukklare bestanden wachten daarop. Pas de "
+                "inhoud aan: scènes weglaten of samenvoegen, of indelingen van één pagina.",
+            )
+        )
+    if natural != interior.requested_pages:
+        found.append(
+            Finding(
+                WARNING,
+                "page_target_missed",
+                f"Het boek heeft {natural} pagina's; het werkdoel in de opmaak is {interior.requested_pages}. Dat is "
+                "een gegeven, geen fout: er worden geen pagina's opgevuld of weggelaten om het werkdoel te halen.",
+            )
+        )
+    if interior.blank_pages:
+        number = interior.blank_pages[0]
+        if book.closing_text:
+            option = "laat de slottekst weg (de slotpagina vervalt dan)"
+        else:
+            option = "vul een slottekst in (die komt dan op deze pagina)"
+        found.append(
+            Finding(
+                WARNING,
+                "blank_pages",
+                f"Pagina {number} blijft leeg: de inhoud komt op een oneven aantal pagina's uit, en een boek heeft "
+                f"altijd een even aantal. Wil je dat niet: {option}, of voeg aan het eind een scène van één pagina "
+                "toe.",
+                page=number,
+            )
+        )
+    return found
+
+
+def _check_contrast(page: Page, measured: Mapping[tuple[int, int], float]) -> list[Finding]:
+    """Is elke tekst op deze pagina leesbaar op zijn ondergrond (``CONTRAST_MIN``)?
+
+    De ondergrond is een vlak onder de tekst (``panels``), anders de illustratie (gemeten, ``measured``),
+    anders de achtergrondkleur of het witte papier. Een tekst op een illustratie zonder meting (bijvoorbeeld
+    een onleesbaar bestand: dat meldt de controle al) wordt niet beoordeeld.
+    """
+    found: list[Finding] = []
+    for index, text in enumerate(page.texts):
+        if not text.lines:
+            continue
+        under = _background_luminance(page, index, text, measured)
+        if under is None:
+            continue
+        ratio = contrast_ratio(relative_luminance(text.style.color), under)
+        large = _large_text(text)
+        need = CONTRAST_MIN_LARGE if large else CONTRAST_MIN
+        if ratio >= need:
+            continue
+        what = _ROLE_NAMES.get(text.role, "De tekst")
+        ground = "de illustratie eronder" if _on_image(page, index, text, measured) else "de ondergrond"
+        found.append(
+            Finding(
+                ERROR,
+                "text_low_contrast",
+                f"{what} is slecht leesbaar: het contrast tussen de letters en {ground} is {_decimal(ratio)} : 1, "
+                f"en minstens {_num(need)} : 1 is nodig ({'grote tekst' if large else 'tekst'}; WCAG-richtlijn, "
+                "voorlopige drempel). Kies een andere tekststijl (licht, donker of op een vlak) of tekstkleur, of "
+                "een illustratie met een rustiger vlak onder de tekst. Een review-PDF kan wel; vrijgeven en "
+                "drukklare bestanden wachten hierop.",
+                page.label,
+                page.number,
+                page.scene_id,
+            )
+        )
+    return found
+
+
+def _background_luminance(
+    page: Page, index: int, text: PlacedText, measured: Mapping[tuple[int, int], float]
+) -> float | None:
+    """De lichtheid (relatieve luminantie) van wat er onder dit tekstblok ligt, of ``None`` als die onbekend is."""
+    for panel in reversed(page.panels):  # het bovenste vlak onder de tekst telt
+        if panel.box.intersect(text.box) is not None:
+            return relative_luminance(panel.color)
+    if _on_image(page, index, text, measured):
+        return measured.get((page.number, index))
+    return relative_luminance(page.background or WHITE)
+
+
+def _on_image(page: Page, index: int, text: PlacedText, measured: Mapping[tuple[int, int], float]) -> bool:
+    if any(panel.box.intersect(text.box) is not None for panel in page.panels):
+        return False
+    return (page.number, index) in measured or any(
+        placed.visible.intersect(text.box) is not None for placed in page.images
+    )
+
+
+def _large_text(text: PlacedText) -> bool:
+    """Grote tekst volgens de WCAG: vanaf 18 pt, of vanaf 14 pt in een vette letter."""
+    bold = fonts.FACES[text.style.font].style == "bold"
+    return text.style.size_pt >= (LARGE_BOLD_TEXT_PT if bold else LARGE_TEXT_PT) - 1e-9
 
 
 def _review_findings(
@@ -253,8 +397,8 @@ def _check_page(page: Page, book: BookInput, seen: set[tuple]) -> list[Finding]:
         if key in seen:  # de tweede helft van een dubbele pagina: zelfde beeld, zelfde bevinding
             continue
         seen.add(key)
-        needed_min = _needed_pixels(placed, spec.dpi_min)
-        needed_target = _needed_pixels(placed, spec.dpi_target)
+        needed_min = _needed_pixels(placed, spec.dpi_min, page.template)
+        needed_target = _needed_pixels(placed, spec.dpi_target, page.template)
         size = f"{placed.image.width} × {placed.image.height} pixels"
         # De halve DPI speling hoort bij het afronden in de melding: een beeld dat "op 150 DPI" komt
         # (149,6 afgerond) keuren we niet af met de tekst "150 DPI; het minimum is 150".
@@ -555,6 +699,8 @@ _ROLE_NAMES = {
     "dedication": "De opdracht",
     "closing": "De slottekst",
     "back": "De tekst op de achterkant",
+    "placeholder": "De tekst van de plaatshouder",
+    "banner": "Het opschrift",
 }
 
 _OVERFLOW_ADVICE = {
@@ -576,8 +722,16 @@ def _line_count(count: int) -> str:
     return "1 regel" if count == 1 else f"{count} regels"
 
 
-def _needed_pixels(placed: PlacedImage, dpi: int) -> str:
-    """Hoeveel pixels het beeld minimaal moet hebben om het hele vlak op ``dpi`` te vullen."""
+def _needed_pixels(placed: PlacedImage, dpi: int, template: str = "") -> str:
+    """Hoeveel pixels het beeld minimaal moet hebben om het hele vlak op ``dpi`` te vullen.
+
+    Bij de Master-indeling is de illustratie altijd 2:1 (ontwerp, spec 03 §10.8): het advies is dan een beeld
+    van 2:1 dat het vlak vult, dus de hoogte van het vlak en tweemaal die breedte (INT2-SR2-06). Een beeld van
+    die maat wordt alleen aan de afloop bijgesneden, nooit vergroot.
+    """
+    if template == MASTER_TEMPLATE:
+        height = pixels_for(placed.frame.h, dpi)
+        return f"{max(2 * height, pixels_for(placed.frame.w, dpi))} × {height}"
     return f"{pixels_for(placed.frame.w, dpi)} × {pixels_for(placed.frame.h, dpi)}"
 
 

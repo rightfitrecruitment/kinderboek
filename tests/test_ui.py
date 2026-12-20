@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
-from engine_helpers import TEST_ACTOR, confirm_spec
+from engine_helpers import TEST_ACTOR, approve_book, confirm_spec
 from helpers import png_bytes
 from streamlit.testing.v1 import AppTest
 
@@ -19,7 +19,7 @@ from kinderboek.config import ENV_DATA_DIR
 from kinderboek.core import Backend, taxonomy
 from kinderboek.demo import create_demo_project
 from kinderboek.demo_book import create_demo_book
-from kinderboek.engine import DEFAULT_SPEC
+from kinderboek.engine import DEFAULT_SPEC, build_plan
 from kinderboek.lab.app import MENU
 
 pytestmark = pytest.mark.ui
@@ -137,8 +137,12 @@ def test_book_preview_also_shows_the_print_file_with_guides(
     as_book = open_book(project_id, "preview")
     as_print_file = open_book(project_id, "preview", **{f"book_preview_mode_{project_id}": "print"})
     assert problems(as_book) == problems(as_print_file) == []
-    # Het omslag en dertien dubbele pagina's (pagina 1, 2-3 ... 22-23, 24).
-    assert len(as_book.get("image")) == len(as_print_file.get("image")) == 14
+    # Aangepast (pakket L2, ontwerp N4 / INT2-SR2-04): het boek volgt de inhoud en wordt niet meer met lege
+    # pagina's aangevuld tot het werkdoel van 24. Het omslag, pagina 1 alleen, dan steeds twee pagina's naast
+    # elkaar, en een laatste linkerpagina alleen.
+    pages = build_plan(Backend(data_dir), project_id).page_count
+    assert pages < 24  # het onvolledige voorbeeldproject heeft maar een paar scènes
+    assert len(as_book.get("image")) == len(as_print_file.get("image")) == 1 + 1 + pages // 2
 
 
 def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
@@ -150,9 +154,11 @@ def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
     export_label = "Drukklare PDF's maken"
 
     # 1. Zolang de maten van de drukker niet bevestigd zijn, kan er niet definitief geëxporteerd worden.
+    #    De review-PDF kan wel al (pakket L2): daarvoor zijn bevestigde maten en een goedkeuring nooit nodig.
     at = open_book(project.id, "export")
     assert problems(at) == []
     assert widget(at.button, export_label).disabled
+    assert not widget(at.button, "Review-PDF maken").disabled
     assert Backend(data_dir).books.list_exports(project.id) == []
 
     # 2. De opmaak wijzigen maakt een nieuwe versie in de backend.
@@ -192,14 +198,34 @@ def test_book_is_made_in_the_lab_with_the_central_backend_and_engine(
     # De naam wordt onthouden, zoals bij het veld in de zijbalk.
     assert Backend(data_dir).settings.get("actor_name") == "Tester"
 
-    # 4. Nu maakt de knop de twee PDF-bestanden en legt ze vast.
+    # 4. Aangescherpt (pakket L2, GEH-G-5): drukklaar vraagt ook een goedkeuring van precies deze versie. Het
+    #    scherm zegt dat; via het scherm: de review-PDF maken, het boek goedkeuren, dan pas de drukklare PDF's.
+    at = open_book(project.id, "export")
+    assert widget(at.button, export_label).disabled
+    assert "goedkeuring van precies deze versie" in unescape(" ".join(element.value for element in at.markdown))
+    widget(at.button, "Review-PDF maken").click()
+    at.run()
+    assert problems(at) == []
+    (review,) = Backend(data_dir).books.list_exports(project.id)
+    assert (review.kind, review.created_by) == ("review", "Tester")
+
+    at = open_book(project.id, "export")
+    widget(at.radio, "Besluit").set_value("approved")
+    widget(at.button, "Beoordeling vastleggen").click()
+    at.run()
+    assert problems(at) == []
+    approval = Backend(data_dir).books.valid_approval(project.id, review.fingerprint)
+    assert (approval.decision, approval.reviewer) == ("approved", "Tester")
+
+    # 5. Nu maakt de knop de twee PDF-bestanden en legt ze vast.
     at = open_book(project.id, "export")
     assert not widget(at.button, export_label).disabled
     widget(at.button, export_label).click()
     at.run()
     assert problems(at) == []
     backend = Backend(data_dir)
-    (export,) = backend.books.list_exports(project.id)
+    (export,) = [item for item in backend.books.list_exports(project.id) if item.kind == "final"]
+    assert export.fingerprint == review.fingerprint
     assert export.page_count == 24
     assert export.layout_version_id == layout.id
     assert export.created_by == "Tester"
@@ -236,6 +262,7 @@ def test_book_screen_reports_damaged_files_instead_of_breaking(data_dir: Path, m
     backend.books.save_print_spec(
         DEFAULT_SPEC.product_id, data, confirmed=True, source_note="test: maten uit de portal", actor="Tester"
     )
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
     export = engine.export_final(backend, project.id, actor="Tester")
     files_ready = {f"book_export_files_{export.id}": True}
 
@@ -271,6 +298,8 @@ def test_book_export_asks_for_a_name_instead_of_sending_none(data_dir: Path, mon
     backend = Backend(data_dir)
     project = create_demo_book(backend, dpi=150)
     confirm_spec(backend)
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
+    attempts = len(backend.books.list_export_attempts(project.id))
     label = "Drukklare PDF's maken"
 
     at = open_book(project.id, "export")
@@ -278,13 +307,14 @@ def test_book_export_asks_for_a_name_instead_of_sending_none(data_dir: Path, mon
     widget(at.button, label).click()
     at.run()
     assert "Vul eerst je naam in" in " ".join(error.value for error in at.error)
-    assert backend.books.list_export_attempts(project.id) == []  # er is niet eens een poging begonnen
+    # Er is niet eens een poging begonnen (alleen die van de review-PDF bestaat).
+    assert len(backend.books.list_export_attempts(project.id)) == attempts
 
     widget(at.text_input, "Wie exporteert?").set_value("Tester")
     widget(at.button, label).click()
     at.run()
     assert problems(at) == []
-    (export,) = backend.books.list_exports(project.id)
+    (export,) = [item for item in backend.books.list_exports(project.id) if item.kind == "final"]
     assert export.created_by == "Tester"
     assert backend.settings.get("actor_name") == "Tester"  # onthouden, zoals het veld in de zijbalk
 
@@ -333,6 +363,7 @@ def test_book_export_reports_a_full_disk_in_plain_dutch(data_dir: Path, monkeypa
     backend = Backend(data_dir)
     project = create_demo_book(backend, dpi=150)
     confirm_spec(backend)
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
 
     def disk_full(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -344,10 +375,12 @@ def test_book_export_reports_a_full_disk_in_plain_dutch(data_dir: Path, monkeypa
     assert [element.value for element in at.exception] == []
     shown = unescape(" ".join(error.value for error in at.error))
     assert "de schijf is vol" in shown and "Er is geen export vastgelegd" in shown
-    assert backend.books.list_exports(project.id) == []
-    (attempt,) = backend.books.list_export_attempts(project.id)
+    assert [export.kind for export in backend.books.list_exports(project.id)] == ["review"]
+    (attempt,) = [item for item in backend.books.list_export_attempts(project.id) if item.kind == "final"]
     assert attempt.status == "failed"
     assert "No space left on device" in attempt.reasons[0]["message"]
+    # EXP-F6: het scherm zegt alleen dat de poging in het logboek staat als dat ook zo is.
+    assert f"de mislukte poging #{attempt.id} staat met de reden in het logboek" in shown
 
 
 def test_book_screen_of_a_completed_project_locks_the_layout_but_still_exports(
@@ -358,6 +391,7 @@ def test_book_screen_of_a_completed_project_locks_the_layout_but_still_exports(
     backend = Backend(data_dir)
     project = create_demo_book(backend, dpi=150)
     confirm_spec(backend)
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
     for status in ("in_production", "in_review", "completed"):
         backend.projects.update(project.id, status=status)
 
@@ -370,7 +404,7 @@ def test_book_screen_of_a_completed_project_locks_the_layout_but_still_exports(
     widget(at.button, "Drukklare PDF's maken").click()
     at.run()
     assert problems(at) == []
-    assert len(backend.books.list_exports(project.id)) == 1
+    assert [export.kind for export in backend.books.list_exports(project.id)] == ["final", "review"]
 
 
 def test_book_layout_form_says_when_the_chosen_cover_image_was_rejected(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -386,17 +420,161 @@ def test_book_layout_form_says_when_the_chosen_cover_image_was_rejected(data_dir
     assert problems(at) == []
     assert "afgekeurd" in " ".join(element.value for element in at.markdown)  # de blokkerende fout bij Controle
     assert any("afgekeurd of gearchiveerd" in element.value for element in at.warning)
-    choice = widget(at.selectbox, "Illustratie op het omslag")
-    assert choice.value is None  # staat op "Automatisch" ...
+    # Aangepast (pakket L2, ontwerp N3): er is geen "Automatisch" meer (de eerste illustratie als kaft). De
+    # kaft is een apart ontworpen beeld; zonder keuze staat er "Nog geen kaft gekozen".
+    choice = widget(at.selectbox, "Kaftbeeld")
+    assert choice.value is None  # staat op "Nog geen kaft gekozen" ...
     # ... en dat staat er ook: zonder eigen tekst toont de browser hier het Engelse "Choose an option".
-    assert choice.placeholder == "Automatisch: de illustratie van de eerste scène"
+    assert choice.placeholder == "Nog geen kaft gekozen"
 
-    # Opslaan legt de nieuwe, zichtbare keuze vast; daarmee is de blokkade weg.
+    # Opslaan legt de nieuwe, zichtbare keuze vast; daarmee is de blokkade om het afgekeurde beeld weg. Zonder
+    # kaft kan daarna alleen een review-PDF (met de plaatshouder); dat zegt de controle.
     widget(at.button, "Opmaak opslaan").click()
     at.run()
     assert problems(at) == []
     assert backend.books.get_layout(project.id).data["cover"]["image_id"] is None
-    assert "afgekeurd" not in " ".join(element.value for element in open_book(project.id, "layout").markdown)
+    shown = " ".join(element.value for element in open_book(project.id, "layout").markdown)
+    assert "afgekeurd" not in shown
+    assert "Er is nog geen kaft gekozen" in shown
+
+
+def test_book_screen_shows_the_three_outputs_each_with_its_own_conditions(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pakket L2: review-PDF, vrijgegeven boek en drukklaar staan apart, elk met wat het nog nodig heeft.
+
+    De review-PDF kan zonder bevestigde maten en zonder goedkeuring; vrijgeven vraagt een goedkeuring van precies
+    deze versie; drukklaar daarnaast bevestigde maten. Het scherm beslist dat niet zelf: het toont de engine.
+    """
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+    labels_of = {"review": "Review-PDF maken", "released": "Boek vrijgeven", "final": "Drukklare PDF's maken"}
+
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    assert problems(at) == []
+    assert [header.value for header in at.subheader][:4] == ["Review-PDF", "Beoordeling", "Vrijgegeven boek",
+                                                            "Definitieve drukbestanden"]
+    assert [widget(at.button, labels_of[kind]).disabled for kind in ("review", "released", "final")] == [
+        False, True, True
+    ]
+    shown = unescape(" ".join(element.value for element in (*at.markdown, *at.caption)))
+    assert "Vrijgeven kan alleen met een geldige goedkeuring van precies deze versie" in shown
+    assert "nog niet bevestigd" in shown  # de maten: alleen voor drukklaar
+    assert "Maak eerst de review-PDF van deze versie" in shown  # nog niets te beoordelen
+
+    # 1. De review-PDF: zonder bevestigde maten, met de naam van wie hem maakte.
+    widget(at.button, labels_of["review"]).click()
+    at.run()
+    assert problems(at) == []
+    (review,) = backend.books.list_exports(project.id)
+    assert (review.kind, review.created_by, review.page_count) == ("review", TEST_ACTOR, 24)
+    assert backend.books.get_print_spec(DEFAULT_SPEC.product_id) is None
+
+    # Bekijken in het scherm: de kaft en de 24 pagina's, uit het vastgelegde (nagerekende) bestand.
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR, **{f"book_output_view_{review.id}": True})
+    assert problems(at) == []
+    assert len(at.get("image")) == 25
+    assert len(at.get("download_button")) == 2
+
+    # 2. Wijzigingen vragen zonder te zeggen wat: de kern weigert, in gewone taal. Met een opmerking lukt het.
+    widget(at.radio, "Besluit").set_value("changes_requested")
+    widget(at.button, "Beoordeling vastleggen").click()
+    at.run()
+    assert "minstens één opmerking" in unescape(" ".join(error.value for error in at.error))
+    assert backend.books.list_reviews(project.id) == []
+    widget(at.radio, "Besluit").set_value("changes_requested")
+    widget(at.text_area, "Wat moet er anders? (één opmerking per regel)").set_value("De uil is te donker.\n\nMeer rust.")
+    widget(at.button, "Beoordeling vastleggen").click()
+    at.run()
+    assert problems(at) == []
+    (asked,) = backend.books.list_reviews(project.id)
+    assert asked.decision == "changes_requested"
+    assert [item.comment for item in asked.feedback] == ["De uil is te donker.", "Meer rust."]
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    assert widget(at.button, labels_of["released"]).disabled
+    assert "vraagt om wijzigingen" in unescape(" ".join(element.value for element in at.markdown))
+
+    # 3. Goedkeuren; nu kan vrijgeven (zonder bevestigde maten), drukklaar nog niet.
+    widget(at.radio, "Besluit").set_value("approved")
+    widget(at.button, "Beoordeling vastleggen").click()
+    at.run()
+    assert problems(at) == []
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    assert [widget(at.button, labels_of[kind]).disabled for kind in ("review", "released", "final")] == [
+        False, False, True
+    ]
+    widget(at.button, labels_of["released"]).click()
+    at.run()
+    assert problems(at) == []
+    assert [export.kind for export in backend.books.list_exports(project.id)] == ["released", "review"]
+    released = backend.books.list_exports(project.id)[0]
+    assert released.fingerprint == review.fingerprint
+    assert backend.check_integrity() == []
+
+
+def test_book_attempt_list_survives_reasons_that_are_not_objects(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """EXP-F5: een poging met redenen die geen {where, message} zijn (alleen met losse SQL te maken), breekt het
+    scherm niet: de redenen staan er als tekst."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = backend.projects.create("Fictief boek", "")
+    attempt = backend.books.begin_export(project.id, actor=TEST_ACTOR, kind="review")
+    with backend.db.write() as conn:
+        conn.execute(
+            "UPDATE export_attempts SET status = 'blocked', reasons = ?, closed_at = ? WHERE id = ?",
+            ('[1, "x", null, {"where": "Boek", "message": "gewone reden"}]', "2026-12-20T00:00:00.000Z", attempt.id),
+        )
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    assert problems(at) == []
+    captions = [unescape(element.value) for element in at.caption]
+    assert {"- 1", "- x", "- None", "- Boek: gewone reden"} <= set(captions)
+
+
+def test_book_export_says_truthfully_what_happened_after_an_unexpected_error(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EXP-F6: ook een onverwachte fout is een gewone melding, en het scherm zegt alleen dat de poging in het
+    logboek staat als dat ook zo is. Lukt zelfs het vastleggen van de mislukking niet, dan zegt het dat."""
+    import sqlite3
+
+    import kinderboek.engine.book as engine_book
+    from kinderboek.core.books import BookService
+
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    backend = Backend(data_dir)
+    project = create_demo_book(backend, dpi=150)
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("tekenen mislukt (test)")
+
+    monkeypatch.setattr(engine_book, "render_reading", broken)
+    at = open_book(project.id, "export", actor_name=TEST_ACTOR)
+    widget(at.button, "Review-PDF maken").click()
+    at.run()
+    assert [element.value for element in at.exception] == []
+    (attempt,) = backend.books.list_export_attempts(project.id)
+    assert attempt.status == "failed"
+    shown = unescape(" ".join(error.value for error in at.error))
+    assert "Er ging iets onverwachts mis: RuntimeError: tekenen mislukt (test)" in shown
+    assert "Er is geen export vastgelegd" in shown
+    assert f"de mislukte poging #{attempt.id} staat met de reden in het logboek" in shown
+
+    # Nu mislukt ook het vastleggen van de mislukking (bijvoorbeeld een bezette database): de poging blijft
+    # "Niet afgerond", en dat zegt het scherm in plaats van "staat in het logboek".
+    def locked(*_args: object, **_kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(BookService, "fail_export", locked)
+    widget(at.button, "Review-PDF maken").click()
+    at.run()
+    assert [element.value for element in at.exception] == []
+    newest = max(backend.books.list_export_attempts(project.id), key=lambda item: item.id)
+    assert newest.status == "open"
+    shown = unescape(" ".join(error.value for error in at.error))
+    assert f"poging #{newest.id} kon niet als mislukt worden vastgelegd" in shown
+    assert "staat in het logboek" not in shown
+    assert backend.books.list_exports(project.id) == []
 
 
 # ----------------------------------------------------------------------------

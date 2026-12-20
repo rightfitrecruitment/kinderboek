@@ -1,8 +1,10 @@
-"""Scherm: het boek opmaken, bekijken en als drukklare PDF exporteren.
+"""Scherm: het boek opmaken, bekijken, laten beoordelen en uitvoeren.
 
-Dit scherm rekent zelf niets uit. De opmaak, de controle en de PDF's komen uit de Production
-Engine (``kinderboek.engine``); opslaan en vastleggen gaat via de centrale backend. Een latere
-webshop gebruikt precies dezelfde functies.
+Er zijn drie soorten uitvoer, elk met eigen voorwaarden (``taxonomy.EXPORT_KINDS``): de review-PDF (om het
+boek te lezen en te beoordelen), het vrijgegeven boek (precies de goedgekeurde versie) en de drukklare
+bestanden. Dit scherm rekent zelf niets uit en beslist niets: de opmaak, de controle, wat elke soort uitvoer
+tegenhoudt (``engine.output_blockers``) en de PDF's komen uit de Production Engine (``kinderboek.engine``);
+opslaan en vastleggen gaat via de centrale backend. Een latere webshop gebruikt precies dezelfde functies.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import streamlit as st
 from kinderboek import engine
 from kinderboek.core import Backend, KinderboekError, taxonomy
 from kinderboek.core.books import confirmed_by_name
-from kinderboek.core.models import BookExport, ExportAttempt, Project
+from kinderboek.core.models import BookExport, BookReview, ExportAttempt, Project
 from kinderboek.engine import BookPlan, Finding, preview
 from kinderboek.engine.printspec import PORTAL_READ_ON, SOURCE_PORTAL
 
@@ -25,8 +27,41 @@ _SECTIONS = {
     "preview": "Preview",
     "layout": "Opmaak",
     "spec": "Drukspecificatie",
-    "export": "Export",
+    "export": "Beoordeling en export",
 }
+
+#: De drie soorten uitvoer in de volgorde waarin een boek ze doorloopt: wat ze zijn en hoe de knop heet.
+#: De labels staan in taxonomy.EXPORT_KINDS; wat elke soort tegenhoudt, bepaalt de engine.
+_OUTPUTS: dict[str, dict[str, str]] = {
+    "review": {
+        "what": "Het hele boek als één PDF om te lezen en te laten beoordelen: eerst de kaft, dan alle pagina's in "
+        "leesvolgorde, op het formaat van het boek. Daarvoor hoeven de maten van de drukker niet bevestigd te zijn "
+        "en is geen goedkeuring nodig. Er gaat niets naar de drukker.",
+        "button": "Review-PDF maken",
+        "icon": ":material/menu_book:",
+        "spinner": "De review-PDF wordt gemaakt en nagemeten …",
+    },
+    "released": {
+        "what": "Het boek zoals het is goedgekeurd, om te lezen of digitaal te leveren. Kan alleen als de laatste "
+        "beoordeling precies deze versie goedkeurt en er een kaft is gekozen. De maten van de drukker hoeven niet "
+        "bevestigd te zijn.",
+        "button": "Boek vrijgeven",
+        "icon": ":material/verified:",
+        "spinner": "Het vrijgegeven boek wordt gemaakt en nagemeten …",
+    },
+    "final": {
+        "what": "De twee drukklare PDF-bestanden voor de drukker (binnenwerk en omslag), op volle resolutie en "
+        "nagemeten (paginamaten, aantal pagina's, ingesloten lettertypen, kleur). Vraagt alles wat het vrijgegeven "
+        "boek vraagt, plus bevestigde maten, een aantal pagina's dat de drukker maakt en alle controles voor het "
+        "drukken.",
+        "button": "Drukklare PDF's maken",
+        "icon": ":material/print:",
+        "spinner": "De drukklare PDF's worden gemaakt en nagemeten …",
+    },
+}
+
+#: Kleur van het label per soort uitvoer.
+_KIND_COLORS = {"review": "blue", "released": "violet", "final": "green"}
 
 #: Hoe zeker een regel van de drukspecificatie is: (label, kleur).
 _FACT_STATUS = {
@@ -42,6 +77,9 @@ _OWN_FIELDS = tuple(key for key in taxonomy.PRINT_SPEC_FIELDS if key not in taxo
 #: Kleur per status van een exportpoging; de labels staan in taxonomy.EXPORT_ATTEMPT_STATUSES.
 _ATTEMPT_COLORS = {"completed": "green", "blocked": "red", "failed": "red", "open": "gray"}
 
+#: Kleur per besluit van een beoordeling; de labels staan in taxonomy.BOOK_REVIEW_DECISIONS.
+_DECISION_COLORS = {"approved": "green", "changes_requested": "orange"}
+
 #: Veelvoorkomende fouten van het besturingssysteem bij het opslaan, in gewone taal.
 _OS_PROBLEMS = {
     errno.ENOSPC: "de schijf is vol",
@@ -50,17 +88,23 @@ _OS_PROBLEMS = {
     errno.EROFS: "de datamap kan alleen gelezen worden",
 }
 
+#: Hoe groot de pagina's van een review-PDF in het scherm worden getoond (punten per inch).
+_READING_DPI = 40.0
+
 
 def render() -> None:
     project = ui.require_project()
     b = ui.backend()
     ui.page_header(
         "Opmaak en export",
-        "Van scènes en gekozen illustraties naar een drukklaar boek: een PDF voor het binnenwerk en een voor het omslag.",
+        "Van scènes en gekozen illustraties naar een boek: een review-PDF om te lezen en te beoordelen, het "
+        "vrijgegeven boek en de drukklare bestanden voor de drukker.",
         project=project,
     )
     plan = engine.build_plan(b, project.id)
-    _summary(plan)
+    # Wat elke soort uitvoer nu tegenhoudt: dezelfde regel als bij het maken (engine.export_output).
+    blockers = {kind: engine.output_blockers(b, plan, kind, is_mock=plan.is_mock) for kind in _OUTPUTS}
+    _summary(plan, blockers)
 
     section = ui.switch("Onderdeel", _SECTIONS, f"book_section_{project.id}")
     if section == "layout":
@@ -68,7 +112,7 @@ def render() -> None:
     elif section == "spec":
         _spec(b, plan)
     elif section == "export":
-        _export(b, project, plan)
+        _export(b, project, plan, blockers)
     else:
         _preview(b, project, plan)
 
@@ -81,8 +125,8 @@ def render() -> None:
 def _name_input(label: str, key: str, *, doing: str, disabled: bool = False) -> str:
     """De naam van wie dit doet: uit de zijbalk (“Je naam”), of hier gevraagd als die nog leeg is.
 
-    Bij het bevestigen van de maten en bij een export legt de backend vast wie dat deed, en zonder
-    naam weigert hij (bevinding O2). Dit scherm vraagt de naam daarom vooraf.
+    Bij het bevestigen van de maten, bij een export en bij een beoordeling legt de backend vast wie dat
+    deed, en zonder naam weigert hij (bevinding O2). Dit scherm vraagt de naam daarom vooraf.
     """
     name = ui.actor().strip()
     if name:
@@ -90,7 +134,7 @@ def _name_input(label: str, key: str, *, doing: str, disabled: bool = False) -> 
     value = st.text_input(
         label,
         key=key,
-        placeholder="Bijv. Sanne",
+        placeholder="Je naam",
         disabled=disabled,
         help=f"Bij {doing} wordt vastgelegd wie dat deed. Je naam wordt daarna ook onthouden, links bij “Je naam”.",
     )
@@ -114,11 +158,28 @@ def _finding_line(finding: Finding) -> str:
     return f"{label} **{ui.esc(finding.where)}** · {ui.esc(finding.message)}"
 
 
-def _summary(plan: BookPlan) -> None:
+def _reason_line(finding: Finding) -> str:
+    """Wat een soort uitvoer tegenhoudt, als één regel."""
+    where = f"**{ui.esc(finding.where)}** · " if finding.where else ""
+    return f"- {where}{ui.esc(finding.message)}"
+
+
+def _output_badge(kind: str, blockers: list[Finding]) -> str:
+    label = taxonomy.EXPORT_KINDS[kind]
+    if blockers:
+        return ui.badge(f"{label}: nog niet", "red" if kind == "review" else "orange")
+    return ui.badge(f"{label}: kan", "green")
+
+
+def _summary(plan: BookPlan, blockers: dict[str, list[Finding]]) -> None:
     errors, warnings = plan.errors, plan.warnings
+    pages = engine.page_plan(plan)
     confirmed = plan.book.spec.dimensions_confirmed
+    count = f"{plan.page_count} pagina's binnenwerk"
+    if pages["page_target"] != pages["natural_page_count"]:
+        count += f" (werkdoel {pages['page_target']})"
     parts = [
-        ui.badge(f"{plan.page_count} pagina's binnenwerk", "blue"),
+        ui.badge(count, "blue"),
         ui.badge(ui.plural(len(errors), "blokkerende fout", "blokkerende fouten"), "red")
         if errors
         else ui.badge("Geen blokkerende fouten", "green"),
@@ -130,17 +191,22 @@ def _summary(plan: BookPlan) -> None:
         if confirmed
         else ui.badge("Maten van de drukker nog niet bevestigd", "orange")
     )
+    if plan.is_mock:
+        parts.append(ui.badge("Mockinhoud: gesimuleerd, geen echte productie", "red"))
     st.markdown(" ".join(parts))
+    st.markdown(" ".join(_output_badge(kind, blockers[kind]) for kind in _OUTPUTS))
 
     if not plan.findings:
-        st.caption("De controle vindt niets: dit boek kan als drukklare PDF worden geëxporteerd.")
+        st.caption("De controle vindt niets. Wat elke soort uitvoer nog nodig heeft, staat bij Beoordeling en export.")
         return
     title = "Controle: wat moet er nog gebeuren?" if errors else "Controle: waarschuwingen om na te kijken"
     with st.expander(title, expanded=bool(errors), icon=":material/fact_check:"):
         st.caption(
-            "Een blokkerende fout houdt de definitieve export tegen. Een waarschuwing niet: kijk ernaar en beslis zelf. "
-            "Dit zijn technische controles (beeld aanwezig, resolutie, tekst past, maten); of een illustratie "
-            "inhoudelijk goed is, beoordeel je bij Beoordelen."
+            "Een blokkerende fout houdt de drukklare bestanden tegen, en de meeste ook het vrijgeven. Een review-PDF "
+            "om te lezen kan bijna altijd: wat elke soort uitvoer nog nodig heeft, staat bij Beoordeling en export. "
+            "Een waarschuwing houdt niets tegen: kijk ernaar en beslis zelf. Dit zijn technische controles (beeld "
+            "aanwezig, resolutie, tekst past en is leesbaar, maten); of een illustratie inhoudelijk goed is, "
+            "beoordeel je bij Beoordelen."
         )
         for finding in plan.findings:
             st.markdown(_finding_line(finding))
@@ -219,16 +285,15 @@ def _preview(b: Backend, project: Project, plan: BookPlan) -> None:
 # ----------------------------------------------------------------------------
 
 
-def _choice(label: str, options: dict[str, str], current: str, key: str) -> str:
-    """Een keuzelijst met vaste opties uit de woordenlijsten van de kern."""
+def _choice(label: str, options: dict, current: object, key: str, *, help: str | None = None) -> object:
+    """Een keuzelijst met vaste opties uit de woordenlijsten van de kern, die haar keuze onthoudt.
+
+    ``ui.keep_choice`` schrijft de keuze zelf terug in de sessie (begin: ``current``), zodat ze niet
+    zoekraakt als een label verandert; daarom krijgt de keuzelijst geen ``index``.
+    """
     keys = list(options)
-    return st.selectbox(
-        label,
-        keys,
-        index=keys.index(current) if current in keys else 0,
-        format_func=lambda option: options[option],
-        key=key,
-    )
+    ui.keep_choice(key, keys, current if current in keys else keys[0])
+    return st.selectbox(label, keys, format_func=lambda option: options[option], key=key, help=help)
 
 
 def _scene_status(plan: BookPlan, scene_id: int) -> str:
@@ -250,6 +315,45 @@ def _scene_status(plan: BookPlan, scene_id: int) -> str:
     return " ".join(parts)
 
 
+def _typography_keys(prefix: str) -> dict[str, str]:
+    """De sleutels van de keuzes voor de typografie (in de sessie), per instelling van de opmaak."""
+    return {
+        "font_family": f"{prefix}__family",
+        "font_size": f"{prefix}__font",
+        "text_color": f"{prefix}__text_color",
+        "text_align": f"{prefix}__align",
+        "line_spacing": f"{prefix}__spacing",
+    }
+
+
+def _fill_master_typography(prefix: str) -> None:
+    """Zet de keuzes voor de typografie op die van de Master. Opslaan doet de gebruiker zelf."""
+    for setting, key in _typography_keys(prefix).items():
+        value = taxonomy.MASTER_TYPOGRAPHY[setting]
+        st.session_state[key] = float(value) if setting == "line_spacing" else value
+    ui.flash(
+        "De typografie van de Master is ingevuld (nog niet opgeslagen). Sla de opmaak op om haar te gebruiken.",
+        icon=":material/format_paint:",
+    )
+
+
+def _zone_inputs(key: str, zone: dict, *, disabled: bool = False) -> dict[str, float]:
+    """Vier getallen voor een tekstvak, in procenten van de dubbele pagina (de kern controleert ze)."""
+    values: dict[str, float] = {}
+    for column, (side, label) in zip(st.columns(4), taxonomy.TEXT_ZONE_SIDES.items(), strict=True):
+        values[side] = column.number_input(
+            f"{label} (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=float(zone[side]),
+            step=0.5,
+            format="%.2f",
+            key=f"{key}_{side}",
+            disabled=disabled,
+        )
+    return values
+
+
 def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
     settings, saved = engine.current_settings(b, project.id)
     spec = plan.book.spec
@@ -258,7 +362,7 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
     version_no = saved.version_no if saved else 0
     prefix = f"book_{project.id}_v{version_no}"
     # Een afgerond of gearchiveerd project: de opmaak ligt vast (de reden staat al bovenaan, page_header).
-    # Exporteren kan nog wel.
+    # Exporteren en beoordelen kan nog wel.
     locked = bool(b.projects.edit_lock(project.id))
 
     if saved is None:
@@ -270,28 +374,41 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
     else:
         st.caption(ui.version_caption(saved.version_no, saved.created_at, saved.created_by))
 
+    # De typografie: begin bij wat is opgeslagen. Geen ``value=`` bij deze keuzes, zodat de knop
+    # “Typografie van de Master invullen” ze kan zetten zonder dat Streamlit over twee bronnen klaagt.
+    keys = _typography_keys(prefix)
+    st.session_state.setdefault(keys["text_color"], settings["text_color"])
+    st.session_state.setdefault(keys["line_spacing"], float(settings["line_spacing"]))
+    master = taxonomy.MASTER_TYPOGRAPHY
+    family = taxonomy.LAYOUT_FONT_FAMILIES[master["font_family"]].split(" (")[0]
+    align = taxonomy.LAYOUT_TEXT_ALIGNS[master["text_align"]].lower()
+    spacing = f"{master['line_spacing']:g}".replace(".", ",")
+    st.button(
+        "Typografie van de Master invullen",
+        key=f"{prefix}__fill_master",
+        icon=":material/format_paint:",
+        on_click=_fill_master_typography,
+        args=(prefix,),
+        disabled=locked,
+        help=f"Vult hieronder de typografie van de Master in: {family}, {master['font_size']} punten, kleur "
+        f"{master['text_color']}, {align}, regelafstand {spacing}. Daarna nog “Opmaak opslaan”.",
+    )
+
     with st.form(f"form_{prefix}"):
         st.markdown("**Het boek**")
         columns = st.columns(2)
         page_count = columns[0].number_input(
-            "Aantal pagina's binnenwerk",
+            "Werkdoel: aantal pagina's binnenwerk",
             min_value=spec.min_pages,
             max_value=spec.max_pages,
             step=spec.page_step,
             value=min(max(int(settings["page_count"]), spec.min_pages), spec.max_pages),
             key=f"{prefix}__pages",
-            help=f"Dit product heeft {spec.min_pages} t/m {spec.max_pages} pagina's, in stappen van {spec.page_step}. "
-            "Pagina 1 is de titelpagina, daarna volgen de scènes.",
-        )
-        sizes = list(taxonomy.LAYOUT_FONT_SIZES)
-        font_size = columns[1].selectbox(
-            "Lettergrootte van de verhaaltekst",
-            sizes,
-            index=sizes.index(settings["font_size"]) if settings["font_size"] in sizes else 1,
-            format_func=lambda size: f"{size} punten",
-            key=f"{prefix}__font",
-            help="Eén grootte voor het hele boek. Past een tekst niet, dan meldt de controle dat; de tekst wordt "
-            "nooit stilletjes verkleind.",
+            help="Het aantal pagina's waar je naartoe werkt. Het boek volgt de inhoud: titelpagina, scènes en "
+            "slotpagina. Er komen nooit lege of betekenisloze pagina's bij om dit aantal te halen; wijkt het boek af, "
+            "dan meldt de controle dat als gegeven, niet als fout. De drukker maakt "
+            f"{spec.min_pages} t/m {spec.max_pages} pagina's in stappen van {spec.page_step}: dat telt alleen voor "
+            "de drukklare bestanden.",
         )
         columns = st.columns(2)
         title = columns[0].text_input(
@@ -318,7 +435,44 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             height=100,
         )
 
-        st.markdown("**Het omslag**")
+        st.markdown("**Typografie**")
+        st.caption(
+            "Geldt voor alle verhaaltekst en voor de titel, de opdracht, de slottekst en de kaft. Eén lettergrootte "
+            "voor het hele boek: past een tekst niet, dan meldt de controle dat; de tekst wordt nooit stilletjes "
+            "verkleind."
+        )
+        row = st.columns([3, 2, 1.2])
+        with row[0]:
+            font_family = _choice(
+                "Lettertype", taxonomy.LAYOUT_FONT_FAMILIES, settings["font_family"], keys["font_family"]
+            )
+        with row[1]:
+            font_size = _choice(
+                "Lettergrootte van de verhaaltekst",
+                {size: f"{size} punten" for size in taxonomy.LAYOUT_FONT_SIZES},
+                settings["font_size"],
+                keys["font_size"],
+            )
+        text_color = row[2].color_picker("Tekstkleur", key=keys["text_color"])
+        row = st.columns(2)
+        with row[0]:
+            text_align = _choice("Uitlijning", taxonomy.LAYOUT_TEXT_ALIGNS, settings["text_align"], keys["text_align"])
+        line_spacing = row[1].number_input(
+            "Regelafstand",
+            min_value=taxonomy.LINE_SPACING_MIN,
+            max_value=taxonomy.LINE_SPACING_MAX,
+            step=0.05,
+            format="%.2f",
+            key=keys["line_spacing"],
+            help="Als veelvoud van de lettergrootte (de Master: 1,4).",
+        )
+        st.caption(
+            "Tekstvak van de Master-indeling, in procenten van de dubbele pagina zonder afloop: links en rechts vanaf "
+            "de linkerrand, boven en onder vanaf de bovenrand (de vouw ligt op 50%). Andere indelingen gebruiken het niet."
+        )
+        text_zone = _zone_inputs(f"{prefix}__zone", settings["text_zone"])
+
+        st.markdown("**De kaft**")
         images = [image for image in b.images.list(project.id, kind="generated") if image.status != "rejected"]
         _scene_ids, scene_name = ui.scene_choices(project.id)
         image_labels = {image.id: ui.image_label(image, scene_name) for image in images}
@@ -327,32 +481,34 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
         ui.keep_choice(image_key, image_options, cover["image_id"] if cover["image_id"] in image_labels else None)
         if cover["image_id"] is not None and cover["image_id"] not in image_labels:
             st.warning(
-                "Het beeld dat voor het omslag was gekozen, is afgekeurd of gearchiveerd. Er wordt niet stilletjes "
-                "een ander beeld gebruikt: kies hieronder een ander beeld (of “Automatisch”) en sla de opmaak op.",
+                "Het beeld dat als kaft was gekozen, is afgekeurd of gearchiveerd. Er wordt niet stilletjes een ander "
+                "beeld gebruikt: kies hieronder een ander kaftbeeld en sla de opmaak op. Tot die tijd kan alleen een "
+                f"review-PDF, met de plaatshouder “{taxonomy.NO_COVER_TEXT}”.",
                 icon=":material/image_not_supported:",
             )
         columns = st.columns(2)
-        # "Geen keuze" (None) betekent hier: automatisch. Streamlit toont bij None de tekst van
+        # "Geen keuze" (None) betekent: er is nog geen kaft. Streamlit toont bij None de tekst van
         # ``placeholder`` (standaard Engels), daarom staat dezelfde tekst er twee keer.
-        automatic = "Automatisch: de illustratie van de eerste scène"
         cover_image_id = columns[0].selectbox(
-            "Illustratie op het omslag",
+            "Kaftbeeld",
             image_options,
-            format_func=lambda image_id: image_labels.get(image_id, automatic),
-            placeholder=automatic,
+            format_func=lambda image_id: image_labels.get(image_id, taxonomy.NO_COVER_TEXT),
+            placeholder=taxonomy.NO_COVER_TEXT,
             key=image_key,
-            help="Importeer een apart omslagbeeld bij Gegenereerde beelden (zonder scène) en kies het hier. "
-            "Voor alleen de voorkant is een staand beeld het mooist.",
+            help="De kaft is een apart ontworpen beeld: importeer het bij Gegenereerde beelden (zonder scène) en "
+            "kies het hier. Een illustratie uit het boek wordt nooit vanzelf de kaft. Zonder kaft kan alleen een "
+            "review-PDF; vrijgeven en drukklare bestanden wachten op de kaft.",
         )
-        cover_layout = _choice(
-            "Indeling van het omslag", taxonomy.COVER_LAYOUTS, cover["layout"], f"{prefix}__cover_layout"
-        )
+        with columns[1]:
+            cover_layout = _choice(
+                "Indeling van het omslag", taxonomy.COVER_LAYOUTS, cover["layout"], f"{prefix}__cover_layout"
+            )
         columns = st.columns([1, 2, 2])
         cover_color = columns[0].color_picker(
             "Kleur",
             value=cover["color"],
             key=f"{prefix}__cover_color",
-            help="De kleur van achterkant, rug en kneep als de illustratie alleen op de voorkant staat.",
+            help="De kleur van achterkant, rug en kneep als het kaftbeeld alleen op de voorkant staat.",
         )
         with columns[1]:
             title_place = _choice(
@@ -368,44 +524,33 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
 
         st.markdown("**De scènes**")
         st.caption(
-            "“Tekst op” geldt alleen voor een illustratie over twee pagina's. “Plaats” en “Stijl” gelden als de tekst "
-            "in het beeld staat. De tekst is altijd een aparte laag: er wordt niets in de illustratie gebakken."
+            "Per scène staan alleen de keuzes die bij haar indeling iets doen: “Tekst op” bij een illustratie over "
+            "twee pagina's, “Plaats” en “Stijl” als de tekst in het beeld staat, een eigen tekstvak bij de Master. "
+            "Kies je een andere indeling, sla dan op: daarna staan hier de keuzes van die indeling. De tekst is "
+            "altijd een aparte laag: er wordt niets in de illustratie gebakken."
         )
         scene_settings: dict[str, dict] = {}
         if not scenes:
             st.caption("Dit boek heeft nog geen scènes. Voeg ze toe bij Verhaal en scènes.")
         for scene in scenes:
             current = settings["scenes"][str(scene.id)]
-            key = f"{prefix}__scene_{scene.id}"
-            with st.container(border=True):
-                st.markdown(f"**{ui.esc(ui.scene_label(scene))}** {_scene_status(plan, scene.id)}")
-                row = st.columns([4, 2.2, 1.8, 3])
-                with row[0]:
-                    template = _choice("Indeling", taxonomy.LAYOUT_TEMPLATES, current["template"], f"{key}_template")
-                with row[1]:
-                    text_page = _choice("Tekst op", taxonomy.LAYOUT_TEXT_PAGES, current["text_page"], f"{key}_page")
-                with row[2]:
-                    text_place = _choice("Plaats", taxonomy.LAYOUT_TEXT_PLACES, current["text_place"], f"{key}_place")
-                with row[3]:
-                    text_style = _choice("Stijl", taxonomy.LAYOUT_TEXT_STYLES, current["text_style"], f"{key}_style")
-            scene_settings[str(scene.id)] = {
-                **current,  # wat hier niet te kiezen is (zoals een eigen tekstvak) blijft zoals het was
-                "template": template,
-                "text_page": text_page,
-                "text_place": text_place,
-                "text_style": text_style,
-            }
+            scene_settings[str(scene.id)] = _scene_choices(plan, scene, current, f"{prefix}__scene_{scene.id}", settings)
 
         note = ui.change_note_input(f"{prefix}__note")
         submitted = st.form_submit_button("Opmaak opslaan", type="primary", icon=":material/save:", disabled=locked)
 
     if submitted:
-        # Wat dit formulier (nog) niet laat kiezen, zoals de typografie, gaat ongewijzigd mee:
+        # Alles wat het boek bepaalt, gaat mee; wat dit formulier niet laat kiezen, gaat ongewijzigd mee:
         # opslaan mag niets stilletjes terugzetten.
         data = {
             **settings,
             "page_count": page_count,
             "font_size": font_size,
+            "font_family": font_family,
+            "text_color": text_color,
+            "text_align": text_align,
+            "line_spacing": line_spacing,
+            "text_zone": text_zone,
             "title": title,
             "subtitle": subtitle,
             "dedication": dedication,
@@ -427,6 +572,45 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             st.rerun()
 
     _layout_history(b, project, current_no=version_no, locked=locked)
+
+
+def _scene_choices(plan: BookPlan, scene, current: dict, key: str, settings: dict) -> dict:
+    """De keuzes van één scène: de indeling, en alleen wat bij de opgeslagen indeling iets doet.
+
+    Welke keuzes een indeling gebruikt, zegt de engine (``engine.TEMPLATE_CHOICES``). Wat hier niet
+    te kiezen is, blijft zoals het was.
+    """
+    used = engine.TEMPLATE_CHOICES.get(current["template"], ())
+    chosen = dict(current)
+    with st.container(border=True):
+        st.markdown(f"**{ui.esc(ui.scene_label(scene))}** {_scene_status(plan, scene.id)}")
+        row = st.columns([4, 2.2, 1.8, 3])
+        with row[0]:
+            chosen["template"] = _choice("Indeling", taxonomy.LAYOUT_TEMPLATES, current["template"], f"{key}_template")
+        if "text_page" in used:
+            with row[1]:
+                chosen["text_page"] = _choice("Tekst op", taxonomy.LAYOUT_TEXT_PAGES, current["text_page"], f"{key}_page")
+        if "text_place" in used:
+            with row[2]:
+                chosen["text_place"] = _choice(
+                    "Plaats", taxonomy.LAYOUT_TEXT_PLACES, current["text_place"], f"{key}_place"
+                )
+        if "text_style" in used:
+            with row[3]:
+                chosen["text_style"] = _choice("Stijl", taxonomy.LAYOUT_TEXT_STYLES, current["text_style"], f"{key}_style")
+        if "text_zone" in used:
+            row[1].caption(
+                "De tekst staat zonder vlak in het tekstvak, in de typografie van het boek. Het vak van het boek staat "
+                "bij Typografie; deze scène kan een eigen vak krijgen."
+            )
+            own = st.checkbox(
+                "Eigen tekstvak voor deze scène", value=current["text_zone"] is not None, key=f"{key}_own_zone"
+            )
+            zone = _zone_inputs(f"{key}_zone", current["text_zone"] or settings["text_zone"])
+            chosen["text_zone"] = zone if own else None
+        elif not used:
+            row[1].caption("De tekst staat op een eigen pagina naast de illustratie: hier is niets te kiezen.")
+    return chosen
 
 
 def _layout_history(b: Backend, project: Project, *, current_no: int, locked: bool) -> None:
@@ -466,9 +650,9 @@ def _spec(b: Backend, plan: BookPlan) -> None:
     spec = plan.book.spec
     st.subheader("Aanleverspecificatie van de drukker", anchor=False)
     st.caption(
-        "Aan deze eisen moeten de twee PDF-bestanden voldoen. “Geverifieerd” staat letterlijk op de openbare "
-        "pagina's van de drukker. “Nog bevestigen” staat alleen op de productpagina achter de login van de drukker: "
-        "vergelijk het daarmee en bevestig het hieronder."
+        "Aan deze eisen moeten de twee drukklare PDF-bestanden voldoen. “Geverifieerd” staat letterlijk op de "
+        "openbare pagina's van de drukker. “Nog bevestigen” staat alleen op de productpagina achter de login van de "
+        "drukker: vergelijk het daarmee en bevestig het hieronder."
     )
 
     rows = ["| Onderdeel | Waarde | Status | Bron |", "|---|---|---|---|"]
@@ -499,7 +683,8 @@ def _spec(b: Backend, plan: BookPlan) -> None:
             where = f"Vergelijk de maten hieronder met {SOURCE_PORTAL}, vul de bron in en vink de bevestiging aan."
         st.warning(
             f"De maten van de drukker staan niet op een openbare pagina, dus jij bevestigt ze. {where} Tot die tijd "
-            "kun je wel een preview en een proef maken, maar geen definitieve export.",
+            "kun je wel de preview bekijken, een review-PDF maken en het boek laten beoordelen en vrijgeven, maar geen "
+            "drukklare bestanden maken.",
             icon=":material/straighten:",
         )
 
@@ -578,90 +763,80 @@ def _spec(b: Backend, plan: BookPlan) -> None:
 
 
 # ----------------------------------------------------------------------------
-# Export
+# Beoordeling en export
 # ----------------------------------------------------------------------------
 
 
-@st.cache_data(show_spinner="De proef wordt gemaakt …", max_entries=4)
-def _proof_pdfs(data_dir: str, project_id: int, fingerprint: str) -> tuple[bytes, bytes]:
-    """Proefbestanden (binnenwerk, omslag); bewaard zolang het boek niet verandert."""
-    b = ui.backend()
-    plan = engine.build_plan(b, project_id)
-    return (
-        engine.render_interior(b, plan, quality="preview", proof=True),
-        engine.render_cover(b, plan, quality="preview", proof=True),
-    )
-
-
-def _export(b: Backend, project: Project, plan: BookPlan) -> None:
+def _export(b: Backend, project: Project, plan: BookPlan, blockers: dict[str, list[Finding]]) -> None:
     title = plan.book.title or project.title
-    left, right = st.columns(2, gap="large")
-
-    with left:
-        st.subheader("Proef", anchor=False)
-        st.caption(
-            "Om na te lezen en te laten zien. Een proef heeft verkleinde beelden en op elke pagina een gele balk "
-            "“PROEF · niet voor de drukker”. Een proef maken kan altijd, ook als er nog blokkerende fouten zijn."
+    st.caption(
+        "Een boek doorloopt drie soorten uitvoer, elk met eigen voorwaarden: eerst de review-PDF om te lezen, dan "
+        "de beoordeling door een mens, dan het vrijgegeven boek en de drukklare bestanden. Elke poging wordt "
+        "vastgelegd, ook een die wordt tegengehouden; een nieuwe export vervangt nooit een oude."
+    )
+    if plan.is_mock:
+        st.warning(
+            "Dit boek bevat mockinhoud (gesimuleerd, geen echte productie). Op elke pagina van een review-PDF of "
+            f"vrijgegeven boek staat “{taxonomy.MOCK_BANNER_TEXT}”; drukklare bestanden komen er nooit van.",
+            icon=":material/science:",
         )
-        proof_key = f"book_proof_{project.id}"
-        if st.button("Proef maken", key=f"{proof_key}_make", icon=":material/draft:"):
-            st.session_state[proof_key] = plan.fingerprint
-        proof = None
-        if st.session_state.get(proof_key) == plan.fingerprint:
-            with ui.error_box():  # bijvoorbeeld een bronbestand dat niet meer te lezen is
-                proof = _proof_pdfs(str(b.data_dir), project.id, plan.fingerprint)
-        if proof is not None:
-            interior, cover = proof
-            with st.container(horizontal=True):
-                st.download_button(
-                    f"Binnenwerk ({ui.fmt_bytes(len(interior))})",
-                    interior,
-                    file_name=engine.export_filename(title, "interior", proof=True),
-                    mime="application/pdf",
-                    key=f"{proof_key}_interior",
-                    icon=":material/download:",
-                )
-                st.download_button(
-                    f"Omslag ({ui.fmt_bytes(len(cover))})",
-                    cover,
-                    file_name=engine.export_filename(title, "cover", proof=True),
-                    mime="application/pdf",
-                    key=f"{proof_key}_cover",
-                    icon=":material/download:",
-                )
-
-    with right:
-        st.subheader("Definitieve export", anchor=False)
-        st.caption(
-            "Maakt de twee drukklare PDF-bestanden op volle resolutie, meet ze na (paginamaten, aantal pagina's, "
-            "ingesloten lettertypen, kleur) en legt ze vast, samen met waarmee ze precies zijn gemaakt."
-        )
-        blocked = len(plan.errors)
-        if blocked:
-            st.warning(
-                f"De definitieve export is geblokkeerd: {ui.plural(blocked, 'blokkerende fout', 'blokkerende fouten')}. "
-                "Los die eerst op; ze staan bovenaan dit scherm bij Controle.",
-                icon=":material/block:",
-            )
-        actor = _name_input(
-            "Wie exporteert?", f"book_export_actor_{project.id}", doing="een export", disabled=bool(blocked)
-        )
+    columns = st.columns(2)
+    with columns[0]:
+        actor = _name_input("Wie exporteert?", f"book_export_actor_{project.id}", doing="een export")
+    with columns[1]:
         note = st.text_input(
             "Notitie bij deze export (optioneel)",
             key=ui.form_key(f"book_export_note_{project.id}"),
-            placeholder="Bijv. eerste proefdruk",
-            disabled=bool(blocked),
+            placeholder="Bijv. eerste leesversie",
         )
+
+    for kind in _OUTPUTS:
+        _output(b, project, plan, kind, blockers[kind], actor=actor, note=note, title=title)
+        if kind == "review":
+            _review(b, project, plan)
+
+    _exports(b, project, plan, title)
+    _attempts(b, project)
+
+
+def _output(
+    b: Backend,
+    project: Project,
+    plan: BookPlan,
+    kind: str,
+    blockers: list[Finding],
+    *,
+    actor: str,
+    note: str,
+    title: str,
+) -> None:
+    """Eén soort uitvoer: wat het is, wat het nog tegenhoudt (van de engine) en de knop om het te maken."""
+    info = _OUTPUTS[kind]
+    with st.container(border=True):
+        st.subheader(taxonomy.EXPORT_KINDS[kind], anchor=False)
+        st.caption(info["what"])
+        if blockers:
+            st.markdown(f"{ui.badge('Nog niet mogelijk', 'red')} Eerst nodig:")
+            for finding in blockers:
+                st.markdown(_reason_line(finding))
+        else:
+            st.markdown(ui.badge("Kan nu", "green"))
+        made = engine.latest_output(b, plan, kind)
+        if made is not None:
+            st.caption(
+                f"Van deze versie van het boek is er al een: export #{made.id} ({ui.fmt_dt(made.created_at)}). "
+                "Een nieuwe vervangt die niet; beide blijven bewaard."
+            )
         if st.button(
-            "Drukklare PDF's maken",
-            type="primary",
-            icon=":material/print:",
-            disabled=bool(blocked),
-            key=f"book_export_{project.id}",
+            info["button"],
+            type="primary" if kind == "final" else "secondary",
+            icon=info["icon"],
+            disabled=bool(blockers),
+            key=f"book_output_{kind}_{project.id}",
         ):
             if actor:
                 _remember_name(b, actor)
-                _make_export(b, project, note=note, actor=actor)
+                _make_output(b, project, kind, note=note, actor=actor, is_mock=plan.is_mock)
             else:
                 # Geen lege naam naar de backend sturen (die zou weigeren): eerst om de naam vragen.
                 st.error(
@@ -669,23 +844,25 @@ def _export(b: Backend, project: Project, plan: BookPlan) -> None:
                     "Er is niets vastgelegd.",
                     icon=":material/person:",
                 )
+        if kind != "final" and made is not None and st.toggle(
+            "Bekijken en downloaden", key=f"book_output_view_{made.id}"
+        ):
+            _reading_view(b, made, title)
 
-    _exports(b, project, plan, title)
-    _attempts(b, project)
 
+def _make_output(b: Backend, project: Project, kind: str, *, note: str, actor: str, is_mock: bool) -> None:
+    """Maak één soort uitvoer. Elke afloop geeft een gewone melding, nooit een kale foutmelding (EXP-F6).
 
-def _make_export(b: Backend, project: Project, *, note: str, actor: str) -> None:
-    """Maak de definitieve export. Elke afloop geeft een gewone melding, nooit een kale foutmelding.
-
-    Gaat het mis, dan is er geen export vastgelegd; de poging staat dan met de reden in het logboek
-    en bij “Eerdere pogingen”.
+    Gaat het mis, dan is er geen export vastgelegd. Of de poging met de reden in het logboek staat, wordt
+    nagekeken en zo gemeld: lukte zelfs dat vastleggen niet, dan staat ze als “Niet afgerond”.
     """
+    known = _attempt_ids(b, project.id)
     try:
-        with st.spinner("De drukklare PDF's worden gemaakt en nagemeten …"):
-            export = engine.export_final(b, project.id, note=note, actor=actor)
+        with st.spinner(_OUTPUTS[kind]["spinner"]):
+            export = engine.export_output(b, project.id, kind, is_mock=is_mock, note=note, actor=actor)
     except engine.ExportBlocked as exc:
-        # Tegengehouden door de controle, bij het narekenen van de bronbestanden, bij het nameten van
-        # de PDF's of door de kern zelf.
+        # Tegengehouden door de regel van deze soort, bij het narekenen van de bronbestanden, bij het
+        # nameten van de PDF's, bij de controle van de tekst of door de kern zelf.
         st.error(ui.esc(exc), icon=":material/error:")
         for finding in exc.findings:
             st.markdown(_finding_line(finding))
@@ -694,14 +871,51 @@ def _make_export(b: Backend, project: Project, *, note: str, actor: str) -> None
     except OSError as exc:  # bevinding O15: bijvoorbeeld een volle schijf
         st.error(
             f"Het maken of opslaan van de bestanden is mislukt: {ui.esc(_os_problem(exc))}. Er is geen export "
-            "vastgelegd; de mislukte poging staat in het logboek. Los het probleem op (maak bijvoorbeeld ruimte vrij "
+            f"vastgelegd; {_attempt_outcome(b, project.id, known)} Los het probleem op (maak bijvoorbeeld ruimte vrij "
             "op de schijf) en probeer het daarna opnieuw.",
+            icon=":material/error:",
+        )
+    except Exception as exc:  # EXP-F6: ook een onverwachte fout (bijv. een database die bezet blijft)
+        st.error(
+            f"Er ging iets onverwachts mis: {ui.esc(_problem(exc))}. Er is geen export vastgelegd; "
+            f"{_attempt_outcome(b, project.id, known)} Probeer het later opnieuw; gaat het weer mis, kijk dan bij "
+            "Systeem.",
             icon=":material/error:",
         )
     else:
         ui.reset_form(f"book_export_note_{project.id}")
-        ui.flash(f"Export #{export.id} is gemaakt en vastgelegd.")
+        ui.flash(f"{taxonomy.EXPORT_KINDS[kind]}: export #{export.id} is gemaakt en vastgelegd.")
         st.rerun()
+
+
+def _attempt_ids(b: Backend, project_id: int) -> set[int] | None:
+    """De nummers van de pogingen van vóór deze klik; ``None`` als ze niet te lezen zijn."""
+    try:
+        return {attempt.id for attempt in b.books.list_export_attempts(project_id)}
+    except Exception:  # de melding over de fout zelf gaat voor
+        return None
+
+
+def _attempt_outcome(b: Backend, project_id: int, known: set[int] | None) -> str:
+    """Wat er na een mislukte export met de poging is gebeurd, zoals de backend het nu vastheeft."""
+    if known is None:
+        return "of de poging in het logboek staat, kon niet worden nagekeken."
+    try:
+        new = [attempt for attempt in b.books.list_export_attempts(project_id) if attempt.id not in known]
+    except Exception:  # de melding over de fout zelf gaat voor
+        return "of de poging in het logboek staat, kon niet worden nagekeken."
+    if not new:
+        return "er is ook geen poging begonnen."
+    attempt = max(new, key=lambda item: item.id)
+    if attempt.status == "failed":
+        return f"de mislukte poging #{attempt.id} staat met de reden in het logboek en bij “Eerdere pogingen”."
+    if attempt.status == "open":
+        return (
+            f"poging #{attempt.id} kon niet als mislukt worden vastgelegd en staat bij “Eerdere pogingen” als "
+            "“Niet afgerond”."
+        )
+    label = taxonomy.EXPORT_ATTEMPT_STATUSES.get(attempt.status, attempt.status)
+    return f"poging #{attempt.id} staat bij “Eerdere pogingen” ({label.lower()})."
 
 
 def _os_problem(exc: OSError) -> str:
@@ -712,13 +926,128 @@ def _os_problem(exc: OSError) -> str:
     return f"het besturingssysteem meldde “{detail}”"
 
 
+def _problem(exc: Exception) -> str:
+    detail = str(exc).strip()
+    return f"{type(exc).__name__}: {detail[:300]}" if detail else type(exc).__name__
+
+
+def _review(b: Backend, project: Project, plan: BookPlan) -> None:
+    """De beoordeling van precies deze versie van het boek door een mens."""
+    with st.container(border=True):
+        st.subheader("Beoordeling", anchor=False)
+        st.caption(
+            "Een mens leest de review-PDF en legt vast: goedgekeurd, of wijzigingen gevraagd (met wat er anders "
+            "moet). Vrijgeven en drukklare bestanden kunnen alleen met een goedkeuring van precies deze versie: "
+            "verandert het boek daarna, dan is een nieuwe beoordeling nodig."
+        )
+        approval = b.books.valid_approval(project.id, plan.fingerprint)
+        latest = b.books.latest_review(project.id)
+        if approval is not None:
+            st.success(
+                f"Goedgekeurd door {ui.esc(approval.reviewer)} op {ui.fmt_dt(approval.created_at)} (beoordeling "
+                f"#{approval.id}): precies deze versie.",
+                icon=":material/verified:",
+            )
+        elif latest is not None and latest.fingerprint == plan.fingerprint:
+            st.warning(
+                f"{ui.esc(latest.reviewer)} vroeg op {ui.fmt_dt(latest.created_at)} om wijzigingen (beoordeling "
+                f"#{latest.id}). Pas het boek aan, maak een nieuwe review-PDF en laat die beoordelen.",
+                icon=":material/rate_review:",
+            )
+        elif latest is not None:
+            st.info(
+                f"De laatste beoordeling (#{latest.id}) gaat over een eerdere versie van het boek; deze versie is nog "
+                "niet beoordeeld.",
+                icon=":material/info:",
+            )
+        if engine.latest_output(b, plan, "review") is None:
+            st.caption(
+                "Maak eerst de review-PDF van deze versie (hierboven) en lees die: een beoordeling gaat over precies "
+                "het boek dat je gelezen hebt."
+            )
+        else:
+            _review_form(b, project, plan)
+        _review_history(b, project, plan)
+
+
+def _review_form(b: Backend, project: Project, plan: BookPlan) -> None:
+    name = f"book_review_{project.id}"
+    key = ui.form_key(name)
+    with st.form(f"form_{key}"):
+        decision = st.radio(
+            "Besluit",
+            list(taxonomy.BOOK_REVIEW_DECISIONS),
+            index=None,
+            format_func=lambda option: taxonomy.BOOK_REVIEW_DECISIONS[option],
+            horizontal=True,
+            key=f"{key}__decision",
+        )
+        columns = st.columns([1, 3])
+        with columns[0]:
+            target = _choice("Waarover", taxonomy.FEEDBACK_TARGET_TYPES, "general", f"{key}__target")
+        comments = columns[1].text_area(
+            "Wat moet er anders? (één opmerking per regel)",
+            key=f"{key}__comments",
+            height=100,
+            help="Bij “Wijzigingen gevraagd” is minstens één opmerking nodig. Bij een goedkeuring mag het leeg blijven.",
+        )
+        note = st.text_input("Notitie (optioneel)", key=f"{key}__note")
+        reviewer = _name_input("Wie beoordeelt?", f"{key}__reviewer", doing="een beoordeling")
+        submitted = st.form_submit_button("Beoordeling vastleggen", type="primary", icon=":material/rate_review:")
+    if not submitted:
+        return
+    if not reviewer:
+        st.error(
+            "Vul eerst je naam in bij “Wie beoordeelt?”: bij een beoordeling wordt vastgelegd wie die gaf. Er is "
+            "niets vastgelegd.",
+            icon=":material/person:",
+        )
+        return
+    feedback = [
+        {"target_type": target, "target_id": None, "comment": line.strip()}
+        for line in (comments or "").splitlines()
+        if line.strip()
+    ]
+    with ui.error_box():
+        review = b.books.record_review(project.id, decision, plan.fingerprint, reviewer, feedback, note)
+        _remember_name(b, reviewer)
+        ui.reset_form(name)
+        ui.flash(f"Beoordeling #{review.id} is vastgelegd: {taxonomy.BOOK_REVIEW_DECISIONS[review.decision]}.")
+        st.rerun()
+
+
+def _review_history(b: Backend, project: Project, plan: BookPlan) -> None:
+    reviews = b.books.list_reviews(project.id)
+    if not reviews:
+        return
+    with st.expander(f"Beoordelingen ({len(reviews)})", icon=":material/history:"):
+        st.caption("Elke beoordeling blijft bewaard. Alleen de nieuwste telt: een oudere goedkeuring vervalt.")
+        for review in reviews:
+            _review_line(review, current=review.fingerprint == plan.fingerprint)
+
+
+def _review_line(review: BookReview, *, current: bool) -> None:
+    label = taxonomy.BOOK_REVIEW_DECISIONS.get(review.decision, review.decision)
+    line = f"{ui.badge(label, _DECISION_COLORS.get(review.decision, 'gray'))} **Beoordeling #{review.id}**"
+    line += f" · {ui.fmt_dt(review.created_at)} · {ui.esc(review.reviewer)}"
+    line += " · deze versie" if current else " · een andere versie van het boek"
+    st.markdown(line)
+    if review.note:
+        st.caption(ui.esc(review.note))
+    for item in review.feedback:
+        target = taxonomy.FEEDBACK_TARGET_TYPES.get(item.target_type, item.target_type)
+        number = f" #{item.target_id}" if item.target_id is not None else ""
+        st.caption(f"- {ui.esc(target)}{number}: {ui.esc(item.comment)}")
+
+
 def _exports(b: Backend, project: Project, plan: BookPlan, title: str) -> None:
     exports = b.books.list_exports(project.id)
     st.subheader(f"Gemaakte exports ({len(exports)})", anchor=False)
     if not exports:
-        st.caption("Er is nog geen definitieve export gemaakt.")
+        st.caption("Er is nog niets geëxporteerd.")
         return
     for export in exports:
+        manifest = export.manifest if isinstance(export.manifest, dict) else {}
         with st.container(border=True):
             current = export.fingerprint == plan.fingerprint
             state = (
@@ -726,23 +1055,38 @@ def _exports(b: Backend, project: Project, plan: BookPlan, title: str) -> None:
                 if current
                 else ui.badge("Het boek is sindsdien gewijzigd", "orange")
             )
+            kind = ui.badge(taxonomy.EXPORT_KINDS.get(export.kind, export.kind), _KIND_COLORS.get(export.kind, "gray"))
             who = f" · {ui.esc(export.created_by)}" if export.created_by else ""
-            st.markdown(f"**Export #{export.id}** · {ui.fmt_dt(export.created_at)}{who} · {export.page_count} pagina's {state}")
+            mock = f" {ui.badge('MOCK', 'red')}" if manifest.get("is_mock") is True else ""
+            st.markdown(
+                f"{kind} **Export #{export.id}** · {ui.fmt_dt(export.created_at)}{who} · {export.page_count} "
+                f"pagina's {state}{mock}"
+            )
             if export.note:
                 st.caption(ui.esc(export.note))
-            cover = export.manifest.get("cover", {})
+            notices = manifest.get("notices")
+            if isinstance(notices, list) and notices:
+                shown = "; ".join(ui.esc(notice) for notice in notices if isinstance(notice, str))
+                st.caption(f"Met de melding op elke pagina: {shown}")
+            parts = taxonomy.EXPORT_PART_LABELS.get(export.kind, taxonomy.EXPORT_PART_LABELS["final"])
+            cover = manifest.get("cover") if isinstance(manifest.get("cover"), dict) else {}
             st.caption(
-                f"Binnenwerk {ui.fmt_bytes(export.interior_bytes)} · omslag {ui.fmt_bytes(export.cover_bytes)}"
-                + (f" · rug {cover['spine_mm']:g} mm" if "spine_mm" in cover else "")
+                f"{parts['interior']} {ui.fmt_bytes(export.interior_bytes)} · {parts['cover'].lower()} "
+                f"{ui.fmt_bytes(export.cover_bytes)}"
+                + (f" · rug {cover['spine_mm']:g} mm" if export.kind == "final" and _is_number(cover.get("spine_mm")) else "")
             )
-            warnings = export.manifest.get("warnings", [])
-            if warnings:
+            warnings = manifest.get("warnings")
+            if isinstance(warnings, list) and warnings:
                 st.caption(f"Gemaakt met {ui.plural(len(warnings), 'waarschuwing', 'waarschuwingen')}:")
                 for warning in warnings:
-                    st.caption(f"- {ui.esc(warning.get('where', ''))}: {ui.esc(warning.get('message', ''))}")
+                    st.caption(f"- {_reason_text(warning)}")
             # De bestanden kunnen groot zijn: pas inlezen als erom gevraagd wordt.
             if st.toggle("Bestanden klaarzetten om te downloaden", key=f"book_export_files_{export.id}"):
-                _export_downloads(b, export, export.manifest.get("title") or title)
+                _export_downloads(b, export, manifest.get("title") or title)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _attempts(b: Backend, project: Project) -> None:
@@ -752,8 +1096,8 @@ def _attempts(b: Backend, project: Project) -> None:
         return
     with st.expander(f"Eerdere pogingen ({len(attempts)})", icon=":material/history:"):
         st.caption(
-            "Elke definitieve export begint als poging. Ook een poging die werd tegengehouden of mislukte, blijft "
-            "bewaard, met de reden. Je vindt ze ook in het logboek."
+            "Elke export begint als poging. Ook een poging die werd tegengehouden of mislukte, blijft bewaard, met de "
+            "reden. Je vindt ze ook in het logboek."
         )
         for attempt in attempts:
             _attempt_line(attempt)
@@ -761,7 +1105,8 @@ def _attempts(b: Backend, project: Project) -> None:
 
 def _attempt_line(attempt: ExportAttempt) -> None:
     label = taxonomy.EXPORT_ATTEMPT_STATUSES.get(attempt.status, attempt.status)
-    line = f"{ui.badge(label, _ATTEMPT_COLORS.get(attempt.status, 'gray'))} **Poging #{attempt.id}**"
+    kind = taxonomy.EXPORT_KINDS.get(attempt.kind, attempt.kind)
+    line = f"{ui.badge(label, _ATTEMPT_COLORS.get(attempt.status, 'gray'))} **Poging #{attempt.id}** · {ui.esc(kind)}"
     line += f" · {ui.fmt_dt(attempt.created_at)} · {ui.esc(attempt.created_by)}"
     if attempt.export_id is not None:
         line += f" · werd export #{attempt.export_id}"
@@ -771,8 +1116,19 @@ def _attempt_line(attempt: ExportAttempt) -> None:
             "Nog bezig, of niet afgerond (bijvoorbeeld omdat het programma tijdens het maken stopte). Er is van deze "
             "poging geen export vastgelegd."
         )
-    for reason in attempt.reasons:
-        st.caption(f"- {ui.esc(reason.get('where', ''))}: {ui.esc(reason.get('message', ''))}")
+    # EXP-F5: de redenen komen uit de database; ook een reden die geen {where, message} is, breekt het scherm niet.
+    reasons = attempt.reasons if isinstance(attempt.reasons, list) else [attempt.reasons]
+    for reason in reasons:
+        st.caption(f"- {_reason_text(reason)}")
+
+
+def _reason_text(reason: object) -> str:
+    """Een reden of waarschuwing zoals die is vastgelegd, als veilige tekst; ook als het geen object is."""
+    if isinstance(reason, dict):
+        where, message = reason.get("where", ""), reason.get("message", "")
+        if where or message:
+            return f"{ui.esc(where)}: {ui.esc(message)}" if where else ui.esc(message)
+    return ui.esc(reason if isinstance(reason, str) else repr(reason))
 
 
 def _export_downloads(b: Backend, export: BookExport, title: str) -> None:
@@ -785,13 +1141,45 @@ def _export_downloads(b: Backend, export: BookExport, title: str) -> None:
             icon=":material/broken_image:",
         )
         return
+    parts = taxonomy.EXPORT_PART_LABELS.get(export.kind, taxonomy.EXPORT_PART_LABELS["final"])
     with st.container(horizontal=True):
-        for part, label in (("interior", "Binnenwerk"), ("cover", "Omslag")):
+        for part in ("interior", "cover"):
             st.download_button(
-                f"{label} (PDF)",
+                f"{parts[part]} (PDF)",
                 files[part],
-                file_name=engine.export_filename(title, part),
+                file_name=engine.export_filename(title, part, kind=export.kind),
                 mime="application/pdf",
                 key=f"book_export_{export.id}_{part}",
                 icon=":material/download:",
             )
+
+
+@st.cache_data(show_spinner="De pagina's worden klaargezet …", max_entries=4)
+def _reading_images(data_dir: str, export_id: int) -> list[bytes]:
+    """De pagina's van een vastgelegde review-PDF of vrijgegeven boek als kleine plaatjes.
+
+    ``data_dir`` doet in de functie zelf niets, maar houdt de bewaarde plaatjes per datamap apart. Een
+    export verandert nooit, dus de plaatjes blijven geldig.
+    """
+    b = ui.backend()
+    export = b.books.get_export(export_id)
+    data = b.books.read_export(export, "interior")  # rekent de hash na
+    encoded: list[bytes] = []
+    for image in preview.rasterize(data, dpi=_READING_DPI):
+        buffer = io.BytesIO()
+        image.save(buffer, "JPEG", quality=85)
+        encoded.append(buffer.getvalue())
+    return encoded
+
+
+def _reading_view(b: Backend, export: BookExport, title: str) -> None:
+    """Een review-PDF of vrijgegeven boek: downloaden, en de pagina's hier bekijken."""
+    _export_downloads(b, export, title)
+    try:
+        pages = _reading_images(str(b.data_dir), export.id)
+    except KinderboekError as exc:  # een beschadigd bestand wordt nooit getoond
+        st.warning(f"{ui.esc(exc)} Kijk ook bij Systeem (controle van de opslag).", icon=":material/broken_image:")
+        return
+    st.caption(f"De {len(pages)} pagina's van export #{export.id}, zoals ze in de PDF staan (eerst de kaft).")
+    for column, (number, image) in ui.grid(list(enumerate(pages)), 5):
+        column.image(image, caption="Kaft" if number == 0 else f"Pagina {number}", width="stretch")

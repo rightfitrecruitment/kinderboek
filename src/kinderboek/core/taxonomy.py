@@ -764,6 +764,24 @@ DEFAULT_BOOK_LAYOUT: dict = {
     "scenes": {},
 }
 
+#: Hoe de instellingen van de opmaak van een boek in een melding heten (sleutels van ``DEFAULT_BOOK_LAYOUT``).
+LAYOUT_SETTING_LABELS: dict[str, str] = {
+    "page_count": "werkdoel van het aantal pagina's",
+    "font_size": "lettergrootte",
+    "font_family": "lettertype",
+    "text_color": "tekstkleur",
+    "text_align": "uitlijning",
+    "line_spacing": "regelafstand",
+    "text_zone": "tekstvak",
+    "title": "titel",
+    "subtitle": "ondertitel",
+    "dedication": "opdracht",
+    "closing_text": "slottekst",
+    "back_text": "tekst op de achterkant",
+    "cover": "kaft",
+    "scenes": "scènes",
+}
+
 #: De opmaak van een scène in een Master-boek.
 MASTER_SCENE_LAYOUT: dict = {**DEFAULT_SCENE_LAYOUT, "template": MASTER_TEMPLATE}
 
@@ -825,6 +843,15 @@ EXPORT_KINDS: dict[str, str] = {
     "released": "Vrijgegeven boek",
 }
 
+#: Wat de twee bestanden van een export zijn, per soort. Bij de drukklare bestanden zijn het het
+#: binnenwerk en het omslag voor de drukker; bij de review-PDF en het vrijgegeven boek is het eerste
+#: bestand het hele boek om te lezen (kaft en alle pagina's) en het tweede alleen de voorkant.
+EXPORT_PART_LABELS: dict[str, dict[str, str]] = {
+    "final": {"interior": "Binnenwerk", "cover": "Omslag"},
+    "review": {"interior": "Het hele boek", "cover": "Alleen de kaft"},
+    "released": {"interior": "Het hele boek", "cover": "Alleen de kaft"},
+}
+
 #: Hoe een exportpoging is afgelopen. "open" betekent: nooit afgesloten, bijvoorbeeld omdat de
 #: computer uitviel terwijl de bestanden werden gemaakt.
 EXPORT_ATTEMPT_STATUSES: dict[str, str] = {
@@ -862,6 +889,14 @@ ENGINE_ACTOR_PREFIX = "engine:"
 #: De generator van een beeld van een nepschilder begint hiermee, bijvoorbeeld "mock:mock-painter-1".
 #: Zo'n beeld is nooit drukklaar.
 MOCK_GENERATOR_PREFIX = "mock:"
+
+#: Het opschrift op elke pagina van een review-PDF of vrijgegeven boek met mockinhoud (ontwerp N9). Of een boek
+#: mock is, volgt uit de inhoud: een beeld in het boek waarvan de generator met ``MOCK_GENERATOR_PREFIX`` begint.
+MOCK_BANNER_TEXT = "MOCK - geen echte productie"
+
+#: De plaatshouder op de kaftpagina van een review-PDF zolang er geen kaft is gekozen (ontwerp N3). De kaft is
+#: een apart ontworpen beeld; een illustratie uit het boek wordt nooit vanzelf de kaft.
+NO_COVER_TEXT = "Nog geen kaft gekozen"
 
 # --- Productie (production_jobs) ------------------------------------------------------------------
 

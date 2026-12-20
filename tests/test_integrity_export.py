@@ -37,6 +37,8 @@ from engine_helpers import (
     PAGE_150,
     TEST_ACTOR,
     add_scene,
+    allow_small_books,
+    approve_book,
     codes,
     confirm_spec,
     core_export,
@@ -88,6 +90,18 @@ def warning_codes(export) -> list[str]:
     return [warning["code"] for warning in export.manifest["warnings"]]
 
 
+@pytest.fixture(autouse=True)
+def _small_books(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Aangepast (pakket L2, ontwerp N4): het boek volgt de inhoud en wordt niet meer tot 24 pagina's aangevuld.
+
+    De boekjes van ``make_book`` (een paar pagina's) halen het minimum van het echte product dan niet, en dat
+    houdt de drukklare bestanden tegen (``page_count_below_minimum``). Deze tests gaan over de exportpoort, niet
+    over het paginaminimum (dat testen tests/test_engine_outputs.py en tests/test_engine_layout.py): hier geldt
+    daarom het product met een minimum van 2 pagina's, verder precies de standaardspecificatie.
+    """
+    allow_small_books(monkeypatch)
+
+
 # ----------------------------------------------------------------------------
 # 1. De gewone weg: het complete voorbeeldboek
 # ----------------------------------------------------------------------------
@@ -96,6 +110,8 @@ def warning_codes(export) -> list[str]:
 def test_complete_demo_book_is_exported_and_reads_back_with_a_verified_hash(backend: Backend) -> None:
     project = create_demo_book(backend, dpi=150)
     confirm_spec(backend)
+    # Aangepast (pakket L2, GEH-G-5): drukklaar vraagt een geldige goedkeuring van precies deze versie.
+    review = approve_book(backend, project.id)
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR, note="eerste proefdruk")
 
     expected = ("final", TEST_ACTOR, 24, "eerste proefdruk")
@@ -114,7 +130,9 @@ def test_complete_demo_book_is_exported_and_reads_back_with_a_verified_hash(back
         # De kern leest het bestand van ReportLab zelf na, zonder engine.
         assert measure_pdf(data).page_count == pages
     assert logged(backend, project.id) == ["book.exported", "book.export_started"]
-    assert backend.books.list_export_attempts(project.id) == [attempt]
+    # Aangepast (pakket L2): de poging van de review-PDF (voor de goedkeuring) staat er ook.
+    review_attempt = backend.books.get_export_attempt(review.attempt_id)
+    assert backend.books.list_export_attempts(project.id) == [attempt, review_attempt]
     assert backend.check_integrity() == []
 
 
@@ -125,6 +143,8 @@ def test_complete_demo_book_is_exported_and_reads_back_with_a_verified_hash(back
 
 def test_open_serious_issue_blocks_the_export_and_the_attempt_is_logged(backend: Backend, project: Project) -> None:
     make_book(backend, project, ["page"])
+    approve_book(backend, project.id)  # aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring
+    approved = (backend.books.list_exports(project.id), pdf_files(backend))  # de review-PDF van de goedkeuring
     image = selected_image(backend, project)
     issue = backend.reviews.add_issue(image.id, "character", "high", "Het gezicht van Mila klopt niet")
 
@@ -136,7 +156,8 @@ def test_open_serious_issue_blocks_the_export_and_the_attempt_is_logged(backend:
     assert (attempt.status, attempt.created_by, attempt.export_id) == ("blocked", TEST_ACTOR, None)
     assert [reason["code"] for reason in attempt.reasons] == ["image_open_issue"]
     assert f"fout #{issue.id}" in attempt.reasons[0]["message"]
-    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+    # Aangepast (pakket L2): geen nieuwe export en geen nieuw bestand (alleen die van de review-PDF staan er).
+    assert (backend.books.list_exports(project.id), pdf_files(backend)) == approved
 
     event, started = backend.projects.events(project.id, limit=2)
     assert (event.action, event.actor, event.subject_id) == ("book.export_blocked", TEST_ACTOR, attempt.id)
@@ -154,6 +175,7 @@ def test_selected_image_whose_latest_review_is_a_rejection_blocks_the_export(
     backend: Backend, project: Project
 ) -> None:
     make_book(backend, project, ["page"])
+    approve_book(backend, project.id)  # aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring
     image = selected_image(backend, project)
     backend.reviews.add_review(image.id, "approved")
     review = backend.reviews.add_review(image.id, "rejected", notes="De vos heeft drie poten")
@@ -194,6 +216,10 @@ def test_a_chosen_image_with_the_file_of_a_rejected_image_is_not_printed(backend
     van het afgekeurde beeld zelf geeft het vrij; een goedkeuring van het gekozen beeld telt niet.
     """
     garden, forest = make_book(backend, project, ["page", "page"])
+    # Aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring van precies deze versie; de kern krijgt
+    # die versie (de vingerafdruk) van de engine mee, dus hier ook (``version``).
+    version = approve_book(backend, project.id).fingerprint
+    approved = (backend.books.list_exports(project.id), pdf_files(backend))  # de review-PDF van de goedkeuring
     chosen = {image.scene_id: image for image in backend.images.list(project.id, kind="generated", status="selected")}
     printed = chosen[forest.id]
     data = backend.images.path(printed).read_bytes()
@@ -211,21 +237,21 @@ def test_a_chosen_image_with_the_file_of_a_rejected_image_is_not_printed(backend
     _blocked_once(backend, project, blocked.value.attempt.id, expected)
     # De kern alleen, met een leeg verslag van de controle (de engine omzeild), houdt het net zo goed tegen.
     with pytest.raises(ExportRefused) as refusal:
-        core_export(backend, project.id)
+        core_export(backend, project.id, fingerprint=version)
     assert _blocked_once(backend, project, refusal.value.attempt.id, expected) == refusal.value.reasons
     assert f"afbeelding #{twin.id}" in refusal.value.reasons[0]["message"]
-    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+    assert (backend.books.list_exports(project.id), pdf_files(backend)) == approved  # aangepast (pakket L2)
 
     backend.reviews.add_review(printed.id, "approved", notes="Het gekozen beeld is mooi")
     with pytest.raises(ExportRefused) as still:
-        core_export(backend, project.id)
+        core_export(backend, project.id, fingerprint=version)
     _blocked_once(backend, project, still.value.attempt.id, expected)
 
     backend.reviews.add_review(twin.id, "approved", notes="Bij nader inzien toch goed")
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert export.manifest["scenes"][1]["image_id"] == printed.id
     assert backend.images.get(twin.id).status == "rejected"  # het afgekeurde beeld zelf blijft afgekeurd
-    assert core_export(backend, project.id).id > export.id
+    assert core_export(backend, project.id, fingerprint=version).id > export.id
 
 
 def test_a_reference_copy_of_an_image_rejected_later_does_not_return_as_the_cover(
@@ -246,19 +272,23 @@ def test_a_reference_copy_of_an_image_rejected_later_does_not_return_as_the_cove
     pages = {garden.id: {"template": "page"}, forest.id: {"template": "page"}}
     set_layout(backend, project, pages, cover={"image_id": reference.id})
     confirm_spec(backend)
+    approve_book(backend, project.id)  # aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring
     cover = engine.export_final(backend, project.id, actor=TEST_ACTOR).manifest["cover"]
     assert (cover["image_id"], cover["image_sha256"]) == (reference.id, original.sha256)
 
     new = picture(PAGE_150, "#8A4B2A")
     backend.images.import_generated(project.id, new, "bos-nieuw.png", scene_id=forest.id, status="selected")
     backend.images.set_status(original.id, "rejected")
+    # Aangepast (pakket L2): een ander beeld in het boek is een andere versie; die wordt opnieuw goedgekeurd,
+    # zodat hier alleen het omslag de export tegenhoudt. De kern krijgt die versie mee (``version``).
+    version = approve_book(backend, project.id).fingerprint
     expected = [("image_rejected_file", "Omslag")]
     with pytest.raises(engine.ExportBlocked) as blocked:
         engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert [(finding.code, finding.where) for finding in blocked.value.findings] == expected
     _blocked_once(backend, project, blocked.value.attempt.id, expected)
     with pytest.raises(ExportRefused) as refusal:
-        core_export(backend, project.id)
+        core_export(backend, project.id, fingerprint=version)
     assert _blocked_once(backend, project, refusal.value.attempt.id, expected) == refusal.value.reasons
     assert f"afbeelding #{original.id}" in refusal.value.reasons[0]["message"]
 
@@ -273,7 +303,7 @@ def test_a_reference_copy_of_an_image_rejected_later_does_not_return_as_the_cove
     assert backend.books.save_layout(project.id, {**layout.data, "font_size": 18}).version_no == 2
     backend.reviews.add_review(original.id, "needs_changes", notes="Toch nog iets aanpassen")
     with pytest.raises(ExportRefused) as again:
-        core_export(backend, project.id)
+        core_export(backend, project.id, fingerprint=version)
     _blocked_once(backend, project, again.value.attempt.id, expected)
 
 
@@ -306,6 +336,7 @@ def test_book_without_a_word_of_story_is_blocked_but_one_silent_scene_is_only_a_
     first = backend.scenes.list(project.id)[0]
     text = "Mila kijkt omhoog naar de sterren."
     backend.scenes.update(first.id, first.title, text, first.illustration_brief, first.entity_ids)
+    approve_book(backend, project.id)  # aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert warning_codes(export).count("scene_without_text") == 1
 
@@ -341,6 +372,10 @@ def test_a_technical_failure_closes_the_attempt_as_failed(
 ) -> None:
     """Bevinding O15: een volle schijf is geen tegengehouden boek, maar ook dat staat in het logboek."""
     make_book(backend, project, ["page"])
+    # Aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring; die komt met een review-PDF (een eigen,
+    # geslaagde poging en twee bestanden), dus hieronder telt alles ná de goedkeuring.
+    review = approve_book(backend, project.id)
+    approved = (backend.books.list_exports(project.id), pdf_files(backend))
 
     def disk_full(self: FileStore, data: bytes) -> None:
         raise OSError(28, "No space left on device")
@@ -349,7 +384,8 @@ def test_a_technical_failure_closes_the_attempt_as_failed(
         patch.setattr(FileStore, "store_pdf", disk_full)
         with pytest.raises(OSError, match="No space left on device"):
             engine.export_final(backend, project.id, actor=TEST_ACTOR)
-    (attempt,) = backend.books.list_export_attempts(project.id)
+    attempt, review_attempt = backend.books.list_export_attempts(project.id)
+    assert review_attempt.id == review.attempt_id
     assert attempt.status == "failed" and attempt.closed_at
     assert attempt.reasons == [
         {
@@ -359,7 +395,7 @@ def test_a_technical_failure_closes_the_attempt_as_failed(
         }
     ]
     assert logged(backend, project.id) == ["book.export_failed", "book.export_started"]
-    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+    assert (backend.books.list_exports(project.id), pdf_files(backend)) == approved  # aangepast (pakket L2)
 
     # Een onverwachte fout in de engine sluit de poging ook af; de oorspronkelijke fout komt terug.
     def broken(*_args: object, **_kwargs: object) -> bytes:
@@ -373,12 +409,13 @@ def test_a_technical_failure_closes_the_attempt_as_failed(
         "Er ging iets mis bij het maken van de export: tekenfout"
     )
 
-    # Daarna gewoon opnieuw: een nieuwe poging, en die lukt.
+    # Daarna gewoon opnieuw: een nieuwe poging, en die lukt. (Aangepast, pakket L2: de laatste is de review-PDF.)
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert [attempt.status for attempt in backend.books.list_export_attempts(project.id)] == [
         "completed",
         "failed",
         "failed",
+        "completed",
     ]
     assert backend.books.get_export_attempt(export.attempt_id).export_id == export.id
 
@@ -390,6 +427,10 @@ def test_when_the_database_refuses_the_export_no_pdf_file_is_left_behind(backend
     PDF-bestand op schijf dat bij geen enkele export hoort, en de poging is "mislukt".
     """
     make_book(backend, project, ["page"])
+    # Aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring; die komt met een review-PDF (een eigen
+    # poging en twee bestanden), dus hieronder telt alles ná de goedkeuring.
+    review = approve_book(backend, project.id)
+    approved = (backend.books.list_exports(project.id), pdf_files(backend))
     with closing(raw(backend)) as conn:
         conn.execute(
             "CREATE TRIGGER test_refuses_every_export BEFORE INSERT ON book_exports"
@@ -397,25 +438,33 @@ def test_when_the_database_refuses_the_export_no_pdf_file_is_left_behind(backend
         )
     with pytest.raises(sqlite3.IntegrityError, match="de database weigert deze export"):
         engine.export_final(backend, project.id, actor=TEST_ACTOR)
-    (attempt,) = backend.books.list_export_attempts(project.id)
+    attempt, review_attempt = backend.books.list_export_attempts(project.id)
+    assert review_attempt.id == review.attempt_id
     assert (attempt.status, attempt.reasons[0]["code"]) == ("failed", "technical_error")
-    assert backend.books.list_exports(project.id) == [] and pdf_files(backend) == []
+    assert (backend.books.list_exports(project.id), pdf_files(backend)) == approved
 
 
 def test_exporting_twice_gives_two_exports_each_with_its_own_attempt(backend: Backend, project: Project) -> None:
     """Bevinding O10, vastgelegd zoals het nu werkt: een export vervangt nooit een oude; een tweede klik is
     een tweede export. De bestanden zijn gelijk (dezelfde invoer geeft dezelfde bytes) en staan er één keer."""
     make_book(backend, project, ["page"])
+    # Aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring; die komt met een review-PDF (een eigen
+    # export met twee eigen bestanden), dus hieronder tellen alleen de drukklare exports en hun bestanden.
+    review = approve_book(backend, project.id)
+    approved_files = pdf_files(backend)
     first = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     second = engine.export_final(backend, project.id, actor="Tweede tester")
     assert second.id > first.id and second.attempt_id != first.attempt_id
     assert (second.interior_sha256, second.cover_sha256) == (first.interior_sha256, first.cover_sha256)
-    assert len(pdf_files(backend)) == 2
-    assert [export.created_by for export in backend.books.list_exports(project.id)] == ["Tweede tester", TEST_ACTOR]
+    assert len(pdf_files(backend)) == len(approved_files) + 2
+    exports = backend.books.list_exports(project.id)
+    assert [export.created_by for export in exports] == ["Tweede tester", TEST_ACTOR, review.created_by]
+    assert [export.kind for export in exports] == ["final", "final", "review"]
 
 
 def test_completed_project_can_still_be_exported_but_its_layout_is_locked(backend: Backend, project: Project) -> None:
     make_book(backend, project, ["page"])
+    approve_book(backend, project.id)  # aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring
     for status in ("in_production", "in_review", "completed"):
         backend.projects.update(project.id, status=status)
     layout = backend.books.get_layout(project.id)
@@ -438,6 +487,9 @@ def test_an_archived_project_can_still_be_exported_but_only_through_the_whole_ga
     ``require_project``, niet ``require_editable``) en deze test.
     """
     make_book(backend, project, ["page"])
+    # Aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring van precies deze versie (de review-PDF is
+    # de eerste, geslaagde poging); de kern krijgt die versie (de vingerafdruk) mee (``version``).
+    version = approve_book(backend, project.id).fingerprint
     backend.projects.set_archived(project.id, True)
     layout = backend.books.get_layout(project.id)
     with pytest.raises(ValidationError, match="Dit project is gearchiveerd"):
@@ -445,17 +497,17 @@ def test_an_archived_project_can_still_be_exported_but_only_through_the_whole_ga
 
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert backend.books.read_export(export, "cover").startswith(b"%PDF-")
-    assert core_export(backend, project.id).layout_version_id == layout.id
+    assert core_export(backend, project.id, fingerprint=version).layout_version_id == layout.id
 
     backend.reviews.add_review(selected_image(backend, project).id, "rejected", notes="Na het archiveren afgekeurd")
     with pytest.raises(engine.ExportBlocked) as blocked:
         engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert codes(blocked.value.findings) == ["image_review_rejected"]
     with pytest.raises(ExportRefused) as refusal:
-        core_export(backend, project.id)
+        core_export(backend, project.id, fingerprint=version)
     assert [reason["code"] for reason in refusal.value.reasons] == ["image_review_rejected"]
     statuses = [attempt.status for attempt in backend.books.list_export_attempts(project.id)]
-    assert statuses == ["blocked", "blocked", "completed", "completed"]
+    assert statuses == ["blocked", "blocked", "completed", "completed", "completed"]
     assert backend.projects.get(project.id).is_archived
 
 
@@ -1101,6 +1153,7 @@ def test_migration_0005_keeps_old_exports_and_ignores_a_confirmation_without_a_n
         DEFAULT_SPEC.product_id, spec_data, confirmed=True, source_note="test: maten uit de portal", actor=TEST_ACTOR
     )
     assert (confirmed.version_no, confirmed.created_by) == (2, TEST_ACTOR)
+    approve_book(new, project.id)  # aangepast (pakket L2, GEH-G-5): drukklaar vraagt een goedkeuring
     export = engine.export_final(new, project.id, actor=TEST_ACTOR)
     assert export.print_spec_version_id == confirmed.id
     assert new.check_integrity() == []
@@ -1112,11 +1165,15 @@ def test_migration_0005_keeps_old_exports_and_ignores_a_confirmation_without_a_n
 
 
 def test_the_core_measures_the_pdfs_of_the_engine_itself(backend: Backend, project: Project) -> None:
-    make_book(backend, project, ["page"], page_count=28)
+    # Aangepast (pakket L2, ontwerp N4): het boek volgt de inhoud; 28 is alleen nog het werkdoel en de engine vult
+    # niet meer aan met lege pagina's. Daarom drie scènes (titel + 3 + slot + een lege om op een even aantal te
+    # komen = 6 pagina's), zodat de kern meer dan een paar pagina's natelt.
+    make_book(backend, project, ["page", "page", "page"], page_count=28, closing_text="Einde.")
     plan = engine.build_plan(backend, project.id)
     interior = measure_pdf(engine.render_interior(backend, plan, quality="preview"))
     cover = measure_pdf(engine.render_cover(backend, plan, quality="preview"))
-    assert (interior.page_count, set(interior.page_sizes_mm)) == (28, {(216.0, 216.0)})
+    assert (interior.page_count, set(interior.page_sizes_mm)) == (plan.page_count, {(216.0, 216.0)})
+    assert plan.page_count == 6
     assert cover.page_count == 1
     assert cover.page_sizes_mm[0] == pytest.approx((plan.cover.width_mm, plan.cover.height_mm), abs=0.01)
 
@@ -1164,6 +1221,10 @@ def test_the_gate_looks_at_the_book_as_it_is_now(backend: Backend, project: Proj
     """Een boek dat in stappen ontstaat: de poort kijkt naar de opslag van nu, niet naar die van eerder."""
     add_scene(backend, project, "De tuin", size=PAGE_150)
     confirm_spec(backend)
+    # Aangepast (pakket L2, ontwerp N3): zonder gekozen kaft geen drukklaar boek (geen terugval meer op de eerste
+    # illustratie); dit boek kiest dus eerst zijn kaft.
+    cover = backend.images.import_generated(project.id, picture(COVER_150, "#1B2A4E"), "omslag.png")
+    set_layout(backend, project, cover={"image_id": cover.id})
     parts = gate_parts(backend, project.id)
     add_scene(backend, project, "Het bos", size=PAGE_150, color="#1F3B73")
     with pytest.raises(ExportRefused) as refusal:

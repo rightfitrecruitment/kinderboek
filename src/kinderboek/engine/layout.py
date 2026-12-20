@@ -4,15 +4,25 @@ Dit bestand rekent alleen. Het leest geen database en maakt geen PDF: het krijgt
 het boek (``BookInput``) en geeft pagina's terug (``Page``) waarop precies staat welk beeld en welke
 tekst waar komen. ``pdf.py`` tekent die pagina's, ``checks.py`` beoordeelt ze.
 
-De opbouw van het binnenwerk:
+De opbouw van het binnenwerk (het paginaplan):
 
     pagina 1          titelpagina (rechts): titel, ondertitel en opdracht
     pagina 2 ...      de scènes, in boekvolgorde, elk volgens zijn eigen indeling
-    laatste pagina    slotpagina (links): de slottekst, of leeg
+    laatste pagina    slotpagina (links), alleen als er een slottekst is
 
 Pagina 1 is een rechterpagina. Daarna liggen steeds een even (links) en een oneven (rechts)
 pagina naast elkaar: 2-3, 4-5 ... Een illustratie over twee pagina's moet dus op een even
 pagina beginnen.
+
+Het aantal pagina's volgt de inhoud. Er komen geen lege pagina's bij om het werkdoel uit de opmaak
+(``page_count``, bijvoorbeeld 24) of het minimum van de drukker te halen: "geen betekenisloze pagina's
+om een drukformaat te vullen" (de opdracht; specificatie 03, deel 11 punt 10). Alleen als de inhoud op
+een oneven aantal uitkomt, blijft er één pagina leeg, want een boek heeft altijd een even aantal pagina's;
+die pagina wordt gemeld. Haalt het boek het minimum van de drukker niet, dan houdt alleen de drukklare
+export dat tegen (``checks.py``); een review-PDF kan gewoon.
+
+De review-PDF (``review_pages``) toont hetzelfde boek op het afgewerkte formaat: de voorkant van het
+omslag en daarna elke pagina, als uitsnede van precies de pagina's van de drukbestanden.
 
 Tekst is altijd een aparte laag bovenop het beeld: echte letters, nooit pixels in de illustratie.
 
@@ -37,6 +47,7 @@ from ..core.taxonomy import (
     MASTER_FONT_SIZES,
     MASTER_SCENE_LAYOUT,
     MASTER_TEMPLATE,
+    NO_COVER_TEXT,
 )
 from . import fonts
 from .printspec import PrintSpec
@@ -66,8 +77,32 @@ DEDICATION_SIZE = 14.0
 CLOSING_SIZE = 13.0
 BACK_TEXT_SIZE = 13.0
 
+#: De opschriften van een review-PDF (MOCK, meldingen): klein, maar in een eigen gele balk niet te missen.
+BANNER_SIZE = 7.0
+BANNER_PADDING_MM = 1.6
+BANNER_COLOR: Color = (1.0, 0.89, 0.36)
+BANNER_TEXT: Color = (0.18, 0.13, 0.05)
+#: Hoeveel van de hoogte van een pagina de balk hooguit mag bedekken. Hij ligt over het boek heen: een hogere
+#: balk verbergt te veel om het boek te kunnen lezen en beoordelen (bevinding F5 van de controle van L2).
+#: MOCK plus één melding is ruim 9 mm, op een pagina van 210 mm minder dan de helft hiervan.
+BANNER_MAX_SHARE = 0.10
+#: De plaatshouder van de kaft in een review-PDF.
+PLACEHOLDER_TITLE_SIZE = 26.0
+PLACEHOLDER_NOTE_SIZE = 12.0
+
 #: Hoeveel pagina's elke indeling van een scène inneemt.
 TEMPLATE_PAGES: dict[str, int] = {"spread": 2, "image_left": 2, "image_right": 2, "page": 1, MASTER_TEMPLATE: 2}
+
+#: Welke keuzes van een scène een indeling gebruikt (zie ``_scene_pages``). Een keuze die er niet bij
+#: staat, doet bij die indeling niets: het Lab toont haar dan niet. Bij de Master staat de tekst altijd
+#: zonder vlak in het tekstvak (``text_zone``); bij een illustratie naast de tekst op een eigen pagina.
+TEMPLATE_CHOICES: dict[str, tuple[str, ...]] = {
+    "spread": ("text_page", "text_place", "text_style"),
+    "page": ("text_place", "text_style"),
+    "image_left": (),
+    "image_right": (),
+    MASTER_TEMPLATE: ("text_zone",),
+}
 
 
 # ----------------------------------------------------------------------------
@@ -199,8 +234,8 @@ class Guides:
 
 @dataclass(frozen=True)
 class Page:
-    number: int  # 1, 2, 3 ... voor het binnenwerk; 0 voor het omslag
-    kind: str  # "title" | "scene" | "blank" | "closing" | "cover"
+    number: int  # 1, 2, 3 ... voor het binnenwerk; 0 voor het omslag en de kaft
+    kind: str  # "title" | "scene" | "blank" | "closing" | "cover"; "front": de kaft van een review-PDF
     side: str  # "left" | "right" | "cover"
     width_mm: float
     height_mm: float
@@ -213,6 +248,9 @@ class Page:
     scene_title: str = ""
     template: str = ""
     image_missing: bool = False  # hier hoort een illustratie die er (nog) niet is
+    # Opschriften die bovenop alles komen (alleen in een review-PDF: "MOCK - geen echte productie" en meldingen).
+    overlay_panels: tuple[Panel, ...] = ()
+    overlay_texts: tuple[PlacedText, ...] = ()
 
     @property
     def box(self) -> Box:
@@ -222,6 +260,8 @@ class Page:
     def label(self) -> str:
         if self.kind == "cover":
             return "Omslag"
+        if self.kind == "front":
+            return "Kaft"
         names = {"title": "titelpagina", "blank": "lege pagina", "closing": "slotpagina"}
         what = names.get(self.kind) or self.scene_title or "scène"
         return f"Pagina {self.number} · {what}"
@@ -242,10 +282,10 @@ class ScenePlacement:
 class InteriorLayout:
     pages: tuple[Page, ...]
     placements: tuple[ScenePlacement, ...]
-    requested_pages: int  # zoals ingesteld
+    requested_pages: int  # het werkdoel uit de opmaak (``page_count``); het boek wordt er níét naar opgevuld
     content_pages: int  # titelpagina + scènes
-    needed_pages: int  # wat de inhoud minimaal nodig heeft (even, inclusief slottekst)
-    blank_pages: tuple[int, ...]  # lege pagina's vóór de slotpagina
+    needed_pages: int  # het natuurlijke aantal pagina's: wat de inhoud vraagt (even, met de slotpagina) = len(pages)
+    blank_pages: tuple[int, ...]  # de lege pagina die een oneven aantal even maakt (hooguit één)
 
 
 @dataclass(frozen=True)
@@ -410,6 +450,12 @@ def place_image(image: ImageRecord, frame: Box, page: Box) -> PlacedImage | None
 
 
 def build_interior(book: BookInput) -> InteriorLayout:
+    """Het binnenwerk: titelpagina, de scènes en, als er een slottekst is, de slotpagina.
+
+    Het aantal pagina's volgt de inhoud (zie de kop van dit bestand): geen lege pagina's om een werkdoel of
+    het minimum van de drukker te halen. Komt de inhoud op een oneven aantal uit, dan blijft één pagina leeg
+    (vóór de slotpagina, of als laatste pagina); die staat in ``blank_pages`` en wordt gemeld.
+    """
     spec = book.spec
     body = book_typography(book.settings).body
 
@@ -433,17 +479,17 @@ def build_interior(book: BookInput) -> InteriorLayout:
         number += count
 
     content_pages = number - 1
-    requested = int(book.settings["page_count"])
-    needed = content_pages + (1 if book.closing_text else 0)
+    requested = int(book.settings["page_count"])  # het werkdoel: alleen ter vergelijking (zie checks.py)
+    closing = 1 if book.closing_text else 0
+    needed = content_pages + closing
     needed += needed % 2  # een boek heeft altijd een even aantal pagina's
-    total = max(requested, needed)
 
     blank_pages: list[int] = []
-    while len(pages) < total - 1:
+    if len(pages) < needed - closing:  # de inhoud komt op een oneven aantal uit: één pagina blijft leeg
         blank_pages.append(len(pages) + 1)
         pages.append(_plain_page(len(pages) + 1, "blank", spec))
-    if len(pages) < total:
-        pages.append(_closing_page(book, total))
+    if closing:
+        pages.append(_closing_page(book, len(pages) + 1))
     return InteriorLayout(
         pages=tuple(pages),
         placements=tuple(placements),
@@ -764,6 +810,150 @@ def build_cover(book: BookInput, page_count: int) -> Page:
         guides=Guides(trim=geometry.visible, safe=(geometry.back_safe, geometry.front_safe), folds=folds),
         image_missing=placed is None,
     )
+
+
+# ----------------------------------------------------------------------------
+# De review-PDF: het boek op het afgewerkte formaat, in leesvolgorde
+# ----------------------------------------------------------------------------
+
+
+def front_cover_window(spec: PrintSpec, page_count: int) -> Box:
+    """Waar op het omslag de voorkant van het afgewerkte boek ligt: een vlak van het formaat van het boek.
+
+    Het zichtbare omslag is iets groter dan het boek (het bord steekt boven, onder en aan de snijkant uit).
+    Het vlak ligt daarom tegen de buitenkant van de voorkant, met boven, onder en aan de snijkant hetzelfde
+    stukje rand; de titel (in de veilige zone van de voorkant) valt er altijd binnen.
+    """
+    geometry = cover_geometry(spec, page_count)
+    visible = geometry.visible
+    overhang = max(0.0, (visible.h - spec.trim_height_mm) / 2)
+    x = max(geometry.spine.right, visible.right - overhang - spec.trim_width_mm)
+    return Box(x, visible.y + overhang, spec.trim_width_mm, spec.trim_height_mm)
+
+
+def window_page(page: Page, window: Box, *, number: int | None = None, kind: str | None = None) -> Page:
+    """Een uitsnede van een pagina als nieuwe pagina van precies dat formaat.
+
+    Alles schuift mee, niets wordt opnieuw opgemaakt of geschaald: een beeld houdt zijn resolutie, de tekst
+    staat letter voor letter zoals op de drukpagina. Wat buiten de uitsnede valt (de afloop), verdwijnt.
+    """
+    dx, dy = window.x, window.y
+
+    def shift(box: Box) -> Box:
+        return Box(box.x - dx, box.y - dy, box.w, box.h)
+
+    images: list[PlacedImage] = []
+    for placed in page.images:
+        inside = placed.visible.intersect(window)
+        region = artwork_region(placed, inside) if inside is not None else None
+        if inside is None or region is None:
+            continue
+        images.append(replace(placed, frame=shift(placed.frame), visible=shift(inside), crop=region))
+    panels = tuple(replace(panel, box=shift(panel.box)) for panel in page.panels if panel.box.intersect(window))
+    texts = tuple(_shift_text(text, dx, dy) for text in page.texts if text.box.intersect(window) is not None)
+    return replace(
+        page,
+        number=page.number if number is None else number,
+        kind=page.kind if kind is None else kind,
+        width_mm=window.w,
+        height_mm=window.h,
+        images=tuple(images),
+        panels=panels,
+        texts=texts,
+        guides=Guides(),
+    )
+
+
+def cover_placeholder_page(book: BookInput, note: str = "") -> Page:
+    """De kaftpagina van een review-PDF zonder (bruikbare) kaft: grijs, met "Nog geen kaft gekozen".
+
+    Bewust onmiskenbaar een plaatshouder: geen titel op een effen kleur die voor een echte kaft kan
+    doorgaan. ``note`` zegt waarom er geen kaft is als er wél een gekozen is (bijvoorbeeld afgekeurd).
+    """
+    spec = book.spec
+    box = Box(0.0, 0.0, spec.trim_width_mm, spec.trim_height_mm)
+    inner = box.inset(spec.cover_safe_margin_mm + PANEL_PADDING_MM)
+    typo = book_typography(book.settings)
+    heading = TextStyle(typo.face("bold"), PLACEHOLDER_TITLE_SIZE, PLACEHOLDER_TEXT, leading=1.25)
+    blocks: list[tuple[str, SetText, float]] = [("placeholder", set_text(NO_COVER_TEXT, heading, inner.w), 0.0)]
+    explanation = note or (
+        "De kaft is een apart ontworpen beeld. Kies het bij Opmaak en export (Opmaak, De kaft). Een illustratie "
+        "uit het boek wordt nooit vanzelf de kaft."
+    )
+    style = TextStyle(typo.face(), PLACEHOLDER_NOTE_SIZE, PLACEHOLDER_TEXT, leading=1.4)
+    blocks.append(("placeholder", set_text(explanation, style, min(inner.w, 140.0)), 8.0))
+    return Page(
+        number=0,
+        kind="front",
+        side="cover",
+        width_mm=box.w,
+        height_mm=box.h,
+        background=PLACEHOLDER_COLOR,
+        texts=_stack(blocks, inner, valign="center"),
+    )
+
+
+def review_pages(
+    book: BookInput,
+    interior: InteriorLayout,
+    cover: Page,
+    *,
+    banners: Sequence[str] = (),
+    cover_note: str = "",
+) -> tuple[Page, ...]:
+    """De pagina's van een review-PDF of vrijgegeven boek: eerst de kaft, dan het binnenwerk, in leesvolgorde.
+
+    Elke pagina heeft het afgewerkte formaat van het boek (zonder afloop). De kaft is de voorkant van het
+    omslag (``front_cover_window``); zonder kaftbeeld komt er de plaatshouder "Nog geen kaft gekozen"
+    (``cover_placeholder_page``, met ``cover_note`` als de gekozen kaft niet bruikbaar is). ``banners`` komen
+    op elke pagina, in een eigen balk bovenaan, boven alles: "MOCK - geen echte productie" en meldingen zoals
+    "Gemaakt met voorlopige standaarden" (ontwerp N9, N11).
+    """
+    spec = book.spec
+    if book.cover_image is not None:
+        front = window_page(cover, front_cover_window(spec, len(interior.pages)), kind="front")
+        # Het omslag zelf heeft geen plaatshouder nodig: het beeld staat erop.
+        front = replace(front, image_missing=False)
+    else:
+        front = cover_placeholder_page(book, cover_note)
+    trim = Box(spec.bleed_x_mm, spec.bleed_y_mm, spec.trim_width_mm, spec.trim_height_mm)
+    pages = [front, *(window_page(page, trim) for page in interior.pages)]
+    return tuple(_with_banners(page, banners) for page in pages)
+
+
+def banner_text(width_mm: float, banners: Sequence[str]) -> SetText | None:
+    """De opschriften (MOCK, meldingen) gezet voor de balk over de hele breedte van een pagina, elk op een
+    eigen regel; ``None`` als er niets te zetten is. De balk is ``banner_height_mm`` hoog."""
+    lines = [print_text(banner) for banner in banners if print_text(banner)]
+    if not lines:
+        return None
+    style = TextStyle(fonts.face_key(fonts.DEFAULT_FAMILY, "bold"), BANNER_SIZE, BANNER_TEXT, leading=1.3)
+    return set_text("\n".join(lines), style, width_mm - 2 * BANNER_PADDING_MM)
+
+
+def banner_height_mm(set_: SetText) -> float:
+    """Hoe hoog de balk wordt met deze gezette opschriften (``banner_text``)."""
+    return set_.height_mm + 2 * BANNER_PADDING_MM
+
+
+def _with_banners(page: Page, banners: Sequence[str]) -> Page:
+    """Zet de opschriften in een gele balk bovenaan de pagina (over de hele breedte), boven alles."""
+    set_ = banner_text(page.width_mm, banners)
+    if set_ is None:
+        return page
+    width = page.width_mm - 2 * BANNER_PADDING_MM
+    frame = Box(BANNER_PADDING_MM, BANNER_PADDING_MM, width, set_.height_mm)
+    band = Panel(Box(0.0, 0.0, page.width_mm, banner_height_mm(set_)), BANNER_COLOR)
+    text = place_text(set_, frame, role="banner", valign="top")
+    return replace(page, overlay_panels=(*page.overlay_panels, band), overlay_texts=(*page.overlay_texts, text))
+
+
+def _shift_text(text: PlacedText, dx: float, dy: float) -> PlacedText:
+    def shift(box: Box) -> Box:
+        return Box(box.x - dx, box.y - dy, box.w, box.h)
+
+    lines = tuple(replace(line, x_mm=line.x_mm - dx, baseline_mm=line.baseline_mm - dy) for line in text.lines)
+    return replace(text, box=shift(text.box), frame=shift(text.frame), lines=lines)
 
 
 # ----------------------------------------------------------------------------

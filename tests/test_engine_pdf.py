@@ -15,6 +15,8 @@ from engine_helpers import (
     SPREAD_300,
     TEST_ACTOR,
     add_scene,
+    allow_small_books,
+    approve_book,
     codes,
     confirm_spec,
     encoded,
@@ -97,7 +99,9 @@ def test_interior_pdf_matches_the_spec(backend: Backend, project: Project) -> No
     report = inspect_pdf(pdf)
 
     assert pdf.startswith(b"%PDF-")
-    assert report.page_count == plan.page_count == 24
+    # Aangepast (pakket L2, ontwerp N4): het boek volgt de inhoud in plaats van 24 pagina's met opvulling:
+    # titelpagina, 2 + 2 + 1 scènepagina's, één lege pagina (een even aantal) en de slotpagina.
+    assert report.page_count == plan.page_count == 8
     assert all(size == pytest.approx((216, 216), abs=0.01) for size in report.page_sizes_mm)
     assert {name.split("+")[-1] for name, _embedded in report.fonts} == {"Andika", "Andika-Bold", "Andika-Italic"}
     assert all(embedded for _name, embedded in report.fonts)
@@ -106,12 +110,22 @@ def test_interior_pdf_matches_the_spec(backend: Backend, project: Project) -> No
     assert report.image_count == 3
     assert report.non_rgb_images == 0
     assert not (report.odd_boxes or report.has_layers or report.has_transparency or report.is_encrypted)
-    assert measured(pdf, expected_pages=24) == []
+    assert measured(pdf, expected_pages=8) == []
 
 
 @pytest.mark.parametrize(("page_count", "width"), [(24, 478), (38, 479), (80, 482)])
 def test_cover_pdf_grows_with_the_number_of_pages(backend: Backend, project: Project, page_count: int, width: float) -> None:
-    make_book(backend, project, ["spread"], page_count=page_count, back_text="Een verhaal voor het slapengaan.")
+    # Aangepast (pakket L2, ontwerp N4): het aantal pagina's volgt de inhoud, niet het werkdoel in de opmaak.
+    # Daarom hier zoveel scènes van één pagina (zonder beeld: dat doet voor de omslag niet ter zake) dat het
+    # boek precies op dit aantal uitkomt: titelpagina + scènes, aangevuld tot een even aantal.
+    scenes = [add_scene(backend, project, f"Scène {n}", size=None)[0] for n in range(page_count - 2)]
+    set_layout(
+        backend,
+        project,
+        {scene.id: {"template": "page"} for scene in scenes},
+        page_count=page_count,
+        back_text="Een verhaal voor het slapengaan.",
+    )
     plan = engine.build_plan(backend, project.id)
     interior, cover, findings = engine.measure(plan, engine.render_interior(backend, plan), engine.render_cover(backend, plan))
 
@@ -402,7 +416,10 @@ def test_unreadable_file_cannot_be_measured() -> None:
 # alle exports in deze tests een (fictieve) naam mee; zonder naam: zie tests/test_integrity_export.py.
 
 
-def test_export_is_refused_while_there_are_blocking_errors(backend: Backend, project: Project) -> None:
+def test_export_is_refused_while_there_are_blocking_errors(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allow_small_books(monkeypatch)
     make_book(backend, project, ["spread"], confirm=False)
     add_scene(backend, project, "Zonder beeld", size=None)
 
@@ -410,24 +427,31 @@ def test_export_is_refused_while_there_are_blocking_errors(backend: Backend, pro
         engine.export_final(backend, project.id, actor="Sanne")
 
     assert isinstance(blocked.value, ValidationError)  # het Production Lab toont de melding direct
-    assert "2 blokkerende fouten" in str(blocked.value)
-    assert set(codes(blocked.value.findings)) == {"spec_unconfirmed", "image_missing"}
+    # Aangescherpt (pakket L2, GEH-G-5): drukklaar vraagt ook een goedkeuring van precies deze versie.
+    assert "3 blokkerende fouten" in str(blocked.value)
+    assert set(codes(blocked.value.findings)) == {"spec_unconfirmed", "image_missing", "approval_missing"}
     assert backend.books.list_exports(project.id) == []
     assert list(backend.data_dir.rglob("*.pdf")) == []  # er is ook geen bestand achtergebleven
 
 
-def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend, project: Project) -> None:
-    scenes = make_book(backend, project, ["spread", "image_left"], dpi=300, closing_text="Einde.")
+def test_final_export_stores_both_files_and_how_they_were_made(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Aangepast (pakket L2): het boek volgt de inhoud (6 pagina's: titel, 2 + 2 scènepagina's, slottekst, met het
+    # werkdoel op 6) en drukklaar vraagt een goedkeuring van precies deze versie (approve_book).
+    allow_small_books(monkeypatch)
+    scenes = make_book(backend, project, ["spread", "image_left"], dpi=300, closing_text="Einde.", page_count=6)
     plan = engine.build_plan(backend, project.id)
-    assert codes(plan.findings) == ["blank_pages"]  # geen fouten; alleen de opmerking dat er pagina's leeg blijven
+    assert codes(plan.findings) == []  # geen fouten en geen waarschuwingen
+    review = approve_book(backend, project.id)
 
     export = engine.export_final(backend, project.id, note="eerste drukproef", actor="Sanne")
 
-    assert (export.page_count, export.note, export.created_by) == (24, "eerste drukproef", "Sanne")
-    assert export.fingerprint == plan.fingerprint
+    assert (export.kind, export.page_count, export.note, export.created_by) == ("final", 6, "eerste drukproef", "Sanne")
+    assert export.fingerprint == plan.fingerprint == review.fingerprint
     assert export.layout_version_id == backend.books.get_layout(project.id).id
     assert export.print_spec_version_id == backend.books.get_print_spec("boek_hc_21x21").id
-    for part, pages, size in (("interior", 24, (216, 216)), ("cover", 1, (478, 254))):
+    for part, pages, size in (("interior", 6, (216, 216)), ("cover", 1, (478, 254))):
         data = backend.books.export_path(export, part).read_bytes()
         report = inspect_pdf(data)
         assert len(data) == getattr(export, f"{part}_bytes")
@@ -439,14 +463,16 @@ def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend,
     assert manifest["print_spec"]["dimensions_confirmed"] is True
     assert manifest["interior_pdf"]["page_sizes_mm"] == [[216.0, 216.0]]
     assert manifest["cover"]["spine_mm"] == 6.0
-    assert [warning["code"] for warning in manifest["warnings"]] == ["blank_pages"]
+    assert manifest["warnings"] == []
+    assert (manifest["kind"], manifest["is_mock"], manifest["notices"]) == ("final", False, [])
+    assert manifest["page_plan"]["natural_page_count"] == manifest["page_plan"]["page_target"] == 6
     assert [(entry["scene_id"], entry["template"], entry["pages"]) for entry in manifest["scenes"]] == [
         (scenes[0].id, "spread", [2, 3]),
         (scenes[1].id, "image_left", [4, 5]),
     ]
     assert all(entry["image_sha256"] and entry["dpi"] == pytest.approx(300, abs=0.5) for entry in manifest["scenes"])
 
-    assert backend.books.list_exports(project.id) == [export]
+    assert backend.books.list_exports(project.id) == [export, review]
     assert "book.exported" in [event.action for event in backend.projects.events(project.id)]
     assert backend.check_integrity() == []
 
@@ -455,10 +481,14 @@ def test_final_export_stores_both_files_and_how_they_were_made(backend: Backend,
     assert again.id != export.id  # elke export wordt apart vastgelegd
 
 
-def test_export_measures_a_page_that_is_not_square_the_right_way_round(backend: Backend, project: Project) -> None:
+def test_export_measures_a_page_that_is_not_square_the_right_way_round(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Met bevestigde maten die niet vierkant zijn, komen breedte en hoogte goed in de PDF en in de nameting."""
+    allow_small_books(monkeypatch)  # pakket L2: het boek volgt de inhoud (4 pagina's)
     make_book(backend, project, ["spread", "page"], dpi=300)
     confirm_spec(backend, **NOT_SQUARE)
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
 
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)  # zou tegengehouden worden als het nameten x en y verwisselt
 
@@ -468,17 +498,26 @@ def test_export_measures_a_page_that_is_not_square_the_right_way_round(backend: 
     assert export.manifest["cover_pdf"]["page_sizes_mm"] == [[478.0, 254.0]]
 
 
-def test_export_keeps_the_warnings_it_was_made_with(backend: Backend, project: Project) -> None:
+def test_export_keeps_the_warnings_it_was_made_with(backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2: het boek volgt de inhoud (4 pagina's)
     make_book(backend, project, ["spread"])  # 150 DPI: mag, maar met een waarschuwing
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
     export = engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
-    assert {entry["code"] for entry in export.manifest["warnings"]} == {"blank_pages", "image_below_target_resolution"}
+    # Pakket L2: ook dat het boek niet op het werkdoel (24) uitkomt, is een waarschuwing (een gegeven, geen fout).
+    assert {entry["code"] for entry in export.manifest["warnings"]} == {
+        "blank_pages",
+        "image_below_target_resolution",
+        "page_target_missed",
+    }
 
 
 def test_export_is_refused_when_a_file_does_not_measure_up(
     backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    allow_small_books(monkeypatch)  # pakket L2: het boek volgt de inhoud (4 pagina's)
     make_book(backend, project, ["spread"])
+    approve_book(backend, project.id)  # pakket L2: drukklaar vraagt een goedkeuring van precies deze versie
     monkeypatch.setattr(book_module, "render_cover", lambda *args, **kwargs: plain_pdf(480, 255))
 
     with pytest.raises(engine.ExportBlocked) as blocked:
@@ -486,12 +525,16 @@ def test_export_is_refused_when_a_file_does_not_measure_up(
 
     assert codes(blocked.value.findings) == ["pdf_page_size"]
     assert "Omslag" in blocked.value.findings[0].message
-    assert backend.books.list_exports(project.id) == []
+    assert [export.kind for export in backend.books.list_exports(project.id)] == ["review"]
 
 
-def test_export_checks_every_source_file_against_its_recorded_hash(backend: Backend, project: Project) -> None:
+def test_export_checks_every_source_file_against_its_recorded_hash(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Een bestand dat na het importeren is veranderd (zelfde grootte, andere pixels) komt nooit in de drukklare PDF."""
+    allow_small_books(monkeypatch)  # pakket L2: het boek volgt de inhoud (4 pagina's)
     scenes = make_book(backend, project, ["spread", "page"])
+    review = approve_book(backend, project.id)  # pakket L2: goedgekeurd vóór het bestand veranderde
     image = engine.build_plan(backend, project.id).book.scenes[1].image
     path = backend.images.path(image)
     original = path.read_bytes()
@@ -506,15 +549,22 @@ def test_export_checks_every_source_file_against_its_recorded_hash(backend: Back
     assert codes(blocked.value.findings) == ["image_missing"]
     assert blocked.value.findings[0].scene_id == scenes[1].id
     assert "niet meer het bestand dat is geïmporteerd" in blocked.value.findings[0].message
-    assert backend.books.list_exports(project.id) == []
-    assert list(backend.data_dir.rglob("*.pdf")) == []
+    assert backend.books.list_exports(project.id) == [review]
+    # Er is geen bestand bij gekomen: alleen de twee van de review-PDF.
+    assert sorted(path.name for path in backend.data_dir.rglob("*.pdf")) == sorted(
+        f"{sha}.pdf" for sha in (review.interior_sha256, review.cover_sha256)
+    )
 
     path.write_bytes(original)
-    assert engine.export_final(backend, project.id, actor=TEST_ACTOR).page_count == 24
+    assert engine.export_final(backend, project.id, actor=TEST_ACTOR).page_count == 4
 
 
-def test_export_checks_the_cover_image_against_its_recorded_hash(backend: Backend, project: Project) -> None:
+def test_export_checks_the_cover_image_against_its_recorded_hash(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allow_small_books(monkeypatch)  # pakket L2: het boek volgt de inhoud (4 pagina's)
     make_book(backend, project, ["spread"])
+    approve_book(backend, project.id)  # pakket L2: goedgekeurd vóór het bestand veranderde
     cover = engine.build_plan(backend, project.id).book.cover_image
     data = bytearray(backend.images.path(cover).read_bytes())
     data[len(data) // 2] ^= 0xFF
@@ -524,7 +574,7 @@ def test_export_checks_the_cover_image_against_its_recorded_hash(backend: Backen
         engine.export_final(backend, project.id, actor=TEST_ACTOR)
 
     assert codes(blocked.value.findings) == ["cover_image_missing"]
-    assert backend.books.list_exports(project.id) == []
+    assert [export.kind for export in backend.books.list_exports(project.id)] == ["review"]
 
 
 def test_unreadable_source_gives_a_clear_error_instead_of_a_crash(backend: Backend, project: Project) -> None:
@@ -590,15 +640,17 @@ def test_preview_lays_the_pages_side_by_side_like_the_book(backend: Backend, pro
     make_book(backend, project, ["spread", "image_right"])
     plan = engine.build_plan(backend, project.id)
     rasters = preview.rasterize(engine.render_interior(backend, plan, quality="preview"), dpi=40)
-    assert len(rasters) == 24
+    # Aangepast (pakket L2, ontwerp N4): het boek volgt de inhoud: titelpagina, 2 + 2 scènepagina's en één lege
+    # pagina (een even aantal), in plaats van 24 pagina's met opvulling.
+    assert len(rasters) == plan.page_count == 6
 
     as_book = preview.book_view(plan.interior.pages, rasters)
-    assert [item.pages for item in as_book] == [(1,), *[(n, n + 1) for n in range(2, 24, 2)], (24,)]
+    assert [item.pages for item in as_book] == [(1,), (2, 3), (4, 5), (6,)]
     assert [item.label for item in as_book][:2] == ["Pagina 1", "Pagina 2–3"]
     width, height = as_book[1].image.size
     assert width == pytest.approx(2 * height, rel=0.02)  # twee vierkante bladzijden, afgesneden op de snijlijn
     assert {item.image.size for item in as_book} == {(width, height)}
-    # Pagina 1 ligt rechts; links ervan ligt niets (lichtgrijs). Pagina 24 ligt links.
+    # Pagina 1 ligt rechts; links ervan ligt niets (lichtgrijs). De laatste pagina (6) ligt links.
     assert as_book[0].image.getpixel((5, 5)) == (236, 236, 236)
     assert as_book[0].image.getpixel((width - 5, 5)) == (255, 255, 255)
     assert as_book[-1].image.getpixel((width - 5, 5)) == (236, 236, 236)
@@ -651,9 +703,13 @@ def test_complete_example_book_can_be_exported(backend: Backend) -> None:
     assert codes(plan.errors) == ["spec_unconfirmed"]  # het enige wat een mens nog moet doen
     assert set(codes(plan.warnings)) == {"image_below_target_resolution"}  # getekend op 150 DPI om de test snel te houden
 
+    # Pakket L2: drukklaar vraagt een goedkeuring van precies deze versie. Bevestigen van de maten verandert
+    # de versie niet (ontwerp N2): de goedkeuring van vóór het bevestigen blijft gelden.
+    review = approve_book(backend, project.id)
     confirm_spec(backend)
     export = engine.export_final(backend, project.id, actor="Test")
 
+    assert export.fingerprint == review.fingerprint
     assert export.page_count == 24
     assert len(export.manifest["scenes"]) == 12
     assert inspect_pdf(backend.books.export_path(export, "interior").read_bytes()).page_count == 24

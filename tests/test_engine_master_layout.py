@@ -29,6 +29,8 @@ from engine_helpers import (
     STORY,
     TEST_ACTOR,
     add_scene,
+    allow_small_books,
+    approve_book,
     codes,
     confirm_spec,
     insert_old_layout,
@@ -757,8 +759,9 @@ def test_own_text_zone_of_a_scene_without_the_master_layout_is_reported_not_igno
     assert frame.w == pytest.approx(0.22 * 420)
 
 
-def test_layout_saved_before_the_typography_existed_still_works(backend: Backend, project: Project) -> None:
+def test_layout_saved_before_the_typography_existed_still_works(backend: Backend, project: Project, monkeypatch) -> None:
     """Een opmaak van vroeger (zonder lettertype, kleur, uitlijning, regelafstand en tekstvak) blijft wat hij was."""
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     scenes = make_book(backend, project, ["spread", "image_left"], font_size=18)
     insert_old_layout(backend, project.id, backend.books.get_layout(project.id).data)
     new_keys = ("font_family", "text_color", "text_align", "line_spacing", "text_zone")
@@ -903,7 +906,8 @@ def millimetres_per_pixel(placed) -> tuple[float, float]:
 
 
 @pytest.mark.parametrize("change", [{}, NOT_SQUARE], ids=["portal", "niet-vierkant"])
-def test_master_spread_is_one_artwork_across_both_pages(backend: Backend, project: Project, change: dict) -> None:
+def test_master_spread_is_one_artwork_across_both_pages(backend: Backend, project: Project, change: dict, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     make_master_book(backend, project, [STORY], confirm=False)
     confirm_spec(backend, **change)
     plan = engine.build_plan(backend, project.id)
@@ -944,7 +948,9 @@ def test_master_spread_is_one_artwork_across_both_pages(backend: Backend, projec
     assert left_page.background is None
     assert (len(left_page.guides.text_zones), right_page.guides.text_zones) == (1, ())
     assert plan.errors == []
-    assert set(codes(plan.warnings)) == {"blank_pages", "image_below_target_resolution"}
+    # Aangepast (pakket L2, N4): het boekje volgt de inhoud (4 pagina's); het werkdoel van 24 is een gegeven,
+    # het verschil een waarschuwing (page_target_missed). Vroeger vulden lege pagina's het aan tot 24.
+    assert set(codes(plan.warnings)) == {"blank_pages", "image_below_target_resolution", "page_target_missed"}
 
 
 def test_pixels_for_a_master_artwork_come_from_the_print_spec(backend: Backend, project: Project) -> None:
@@ -955,8 +961,10 @@ def test_pixels_for_a_master_artwork_come_from_the_print_spec(backend: Backend, 
     plan = engine.build_plan(backend, project.id)
 
     (warning,) = [finding for finding in findings(plan, "image_below_target_resolution") if finding.page == 2]
-    needed = f"{pixels_for(spec.spread_width_mm, 300)} × {pixels_for(spec.page_height_mm, 300)} pixels"
-    assert needed == "5032 × 2552 pixels"
+    # Aangescherpt (pakket L2, INT2-SR2-06): het advies was 5032 × 2552, en dat is geen 2:1. Een beeld voor de
+    # Master is altijd 2:1 en wordt op de hoogte gepast: de hoogte van de pagina op 300 DPI, en tweemaal die breedte.
+    needed = f"{2 * pixels_for(spec.page_height_mm, 300)} × {pixels_for(spec.page_height_mm, 300)} pixels"
+    assert needed == "5104 × 2552 pixels"
     assert needed in warning.message
     assert "2552 × 1276 pixels" in warning.message  # het beeld zelf
 
@@ -969,7 +977,7 @@ def test_pixels_for_a_master_artwork_come_from_the_print_spec(backend: Backend, 
     (error,) = findings(plan, "image_low_resolution")
     assert (error.page, error.blocking) == (4, True)
     assert "141 DPI" in error.message
-    assert "minstens 2516 × 1276 pixels" in error.message
+    assert "minstens 2552 × 1276 pixels" in error.message  # pakket L2 (INT2-SR2-06): ook het minimum is 2:1 (was 2516 × 1276)
     small = plan.interior.pages[3].images[0]
     assert small.dpi == pytest.approx(1200 / (216 / 25.4))
     assert millimetres_per_pixel(small)[0] == pytest.approx(millimetres_per_pixel(small)[1])
@@ -1019,7 +1027,8 @@ def test_text_zone_can_lie_on_either_page_but_never_on_both() -> None:
     assert (index, frame.x) == (1, pytest.approx(spec.bleed_x_mm))
 
 
-def test_master_text_stands_in_the_text_zone_without_a_panel(backend: Backend, project: Project) -> None:
+def test_master_text_stands_in_the_text_zone_without_a_panel(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     text = (
         "Toen Vera wakker werd, was het al licht. Buiten zong een merel, hoog in de oude appelboom.\n\n"
         "“Wat fijn!” fluisterde ze. Vandaag ging ze met opa naar het bos."
@@ -1069,7 +1078,8 @@ def test_master_layout_follows_a_trim_that_is_not_square(backend: Backend, proje
     assert page.guides.safe[0].contains(text.box)
 
 
-def test_title_closing_and_cover_use_the_letter_and_ink_of_the_book(backend: Backend, project: Project) -> None:
+def test_title_closing_and_cover_use_the_letter_and_ink_of_the_book(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     make_master_book(
         backend,
         project,
@@ -1227,7 +1237,8 @@ def test_text_that_is_too_long_blocks_the_export_and_names_the_spread(backend: B
     assert len(backend.books.layout_history(project.id)) == 1
 
 
-def test_proposed_font_size_is_the_largest_at_which_every_spread_fits(backend: Backend, project: Project) -> None:
+def test_proposed_font_size_is_the_largest_at_which_every_spread_fits(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     make_master_book(backend, project, [STORY, TOO_LONG_AT_20, FITS_UP_TO_21])
     plan = engine.build_plan(backend, project.id)
     advice = engine.propose_font_size(plan.book)
@@ -1355,7 +1366,10 @@ def test_text_near_the_fold_or_the_trim_blocks_the_export(backend: Backend, proj
     assert not plan.can_export
 
 
-def test_text_zone_that_reaches_into_the_margin_is_a_warning_while_the_text_is_safe(backend: Backend, project: Project) -> None:
+def test_text_zone_that_reaches_into_the_margin_is_a_warning_while_the_text_is_safe(
+    backend: Backend, project: Project, monkeypatch
+) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     zone = {"left": 6, "right": 32, "top": 2, "bottom": 88}  # het vak begint 4,2 mm onder de snijlijn
     make_master_book(backend, project, [" ".join([SENTENCE] * 4)], zones={0: zone})
     plan = engine.build_plan(backend, project.id)
@@ -1369,8 +1383,9 @@ def test_text_zone_that_reaches_into_the_margin_is_a_warning_while_the_text_is_s
     assert plan.can_export
 
 
-def test_too_long_text_is_not_also_blamed_on_the_place_of_the_zone(backend: Backend, project: Project) -> None:
+def test_too_long_text_is_not_also_blamed_on_the_place_of_the_zone(backend: Backend, project: Project, monkeypatch) -> None:
     """Een veel te lange tekst steekt uit zijn vak tot over de rand van de pagina: dat is één fout, met één oplossing."""
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     make_master_book(backend, project, [FITS_NOWHERE])
     plan = engine.build_plan(backend, project.id)
     (text,) = plan.interior.pages[1].texts
@@ -1379,7 +1394,8 @@ def test_too_long_text_is_not_also_blamed_on_the_place_of_the_zone(backend: Back
     assert [finding.code for finding in plan.errors] == ["text_overflow"]
 
 
-def test_text_zone_beyond_the_quiet_zone_is_a_warning(backend: Backend, project: Project) -> None:
+def test_text_zone_beyond_the_quiet_zone_is_a_warning(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     wide = {"left": 6, "right": 40, "top": 12, "bottom": 88}
     right_page = {"left": 68, "right": 94, "top": 12, "bottom": 88}
     scenes = make_master_book(backend, project, [STORY, STORY, STORY], zones={1: wide, 2: right_page})
@@ -1463,7 +1479,7 @@ def test_painted_zone_under_the_text_is_measured_without_a_verdict(backend: Back
     light = make_master_book(backend, project, [STORY, STORY])
     light_plan = engine.build_plan(backend, project.id)
     dark_project = backend.projects.create("Donker proefbeeld", "Fictief")
-    make_master_book(backend, dark_project, [STORY, STORY], artwork=picture(MASTER_150, "#1B2A4E"), confirm=False)
+    dark_scenes = make_master_book(backend, dark_project, [STORY, STORY], artwork=picture(MASTER_150, "#1B2A4E"), confirm=False)
     dark_plan = engine.build_plan(backend, dark_project.id)
 
     measured = engine.measure_text_zones(light_plan.interior.pages, backend.images.path)
@@ -1478,8 +1494,14 @@ def test_painted_zone_under_the_text_is_measured_without_a_verdict(backend: Back
     for zone in engine.measure_text_zones(dark_plan.interior.pages, backend.images.path):
         assert zone.text.lightness == pytest.approx(17.6, abs=0.6)  # donkerblauw (#1B2A4E)
         assert zone.contrast == pytest.approx(1.36, abs=0.05)
-    # Geen oordeel: de meting voegt geen bevinding toe; het donkere boek krijgt precies dezelfde meldingen.
-    assert sorted(codes(dark_plan.findings)) == sorted(codes(light_plan.findings))
+    # De meting zelf oordeelt niet. Aangescherpt (pakket L2, INT2-SR2-02): het oordeel staat nu in de controle
+    # (engine/checks.py, contrast volgens WCAG, voorlopige grens 4,5 : 1): donkerbruine tekst op donkerblauw is per
+    # scène één fout text_low_contrast. Verder krijgt het donkere boek precies dezelfde meldingen als het lichte.
+    contrast = [finding for finding in dark_plan.findings if finding.code == "text_low_contrast"]
+    assert [(finding.scene_id, finding.blocking) for finding in contrast] == [(scene.id, True) for scene in dark_scenes]
+    assert "1,4 : 1" in contrast[0].message
+    assert findings(light_plan, "text_low_contrast") == []
+    assert sorted(code for code in codes(dark_plan.findings) if code != "text_low_contrast") == sorted(codes(light_plan.findings))
 
     # Een tekstvak dat tot in de geschilderde overgang loopt: onder het vak is het donkerder en onrustiger.
     wide = backend.projects.create("Breed tekstvak", "Fictief")
@@ -1489,7 +1511,8 @@ def test_painted_zone_under_the_text_is_measured_without_a_verdict(backend: Back
     assert zone.frame.lightness < zone.text.lightness - 3
 
 
-def test_typography_that_differs_from_the_master_is_a_warning(backend: Backend, project: Project) -> None:
+def test_typography_that_differs_from_the_master_is_a_warning(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     make_master_book(backend, project, [STORY])
     assert findings(engine.build_plan(backend, project.id), "master_typography") == []  # de Master zelf: niets te melden
 
@@ -1586,7 +1609,11 @@ def test_master_pdf_embeds_only_the_fonts_of_the_book(backend: Backend, project:
         "EBGaramond-Regular": True,
         "EBGaramond-SemiBold": True,
     }
-    assert measured(interior) == []  # maten, ingesloten lettertypen, RGB, geen transparantie of lagen
+    # Aangepast (pakket L2, N4): het boekje volgt de inhoud (titel, één dubbele pagina, slot: 4 pagina's) en
+    # wordt niet meer met lege pagina's tot 24 aangevuld.
+    assert plan.page_count == 4
+    # maten, ingesloten lettertypen, RGB, geen transparantie of lagen
+    assert measured(interior, expected_pages=plan.page_count) == []
     assert not (report.has_transparency or report.has_layers or report.non_rgb_images)
     # Dezelfde invoer geeft byte voor byte hetzelfde bestand, ook met de letterparen uit het lettertype.
     assert engine.render_interior(backend, engine.build_plan(backend, project.id)) == interior
@@ -1601,7 +1628,8 @@ def test_master_text_is_exact_searchable_text_in_the_ink_of_the_book(backend: Ba
     # geen ligaturen die "fijn" of "fluisterde" onvindbaar maken.
     assert page_text(pdf, 2) == " ".join(VERA.split())
     assert page_text(pdf, 1) == "Vera en de vos Voor Vera"
-    assert page_text(pdf, 24) == "Einde."
+    assert plan.page_count == 4  # pakket L2 (N4): het slot staat direct na de laatste scène, niet op pagina 24
+    assert page_text(pdf, 4) == "Einde."
     assert page_text(pdf, 3) == ""  # de rechterpagina is alleen beeld
     content = page_content(pdf, 2)
     assert 0 < content.index(b" Do") < content.index(b"BT")  # eerst het beeld, de tekst als aparte laag erbovenop
@@ -1670,11 +1698,15 @@ def test_master_artwork_is_placed_untouched_and_never_enlarged(backend: Backend,
     assert np.abs(pixels.reshape(-1, 3).mean(axis=0) - np.array(MASTER_IVORY)).max() > 40
 
 
-def test_final_export_of_a_master_book_records_how_it_was_made(backend: Backend, project: Project) -> None:
+def test_final_export_of_a_master_book_records_how_it_was_made(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     scenes = make_master_book(backend, project, [VERA, STORY], title="Vera en de vos", closing_text="Einde.")
     plan = engine.build_plan(backend, project.id)
     assert plan.errors == []
 
+    # Aangescherpt (pakket L2, ontwerp §3.4 en N1): drukklare bestanden alleen met een geldige goedkeuring van
+    # precies deze versie van het boek (een review-PDF en een beoordeling "goedgekeurd").
+    approve_book(backend, project.id)
     export = engine.export_final(backend, project.id, actor="Test")
 
     manifest = export.manifest
@@ -1693,7 +1725,7 @@ def test_final_export_of_a_master_book_records_how_it_was_made(backend: Backend,
     assert export.fingerprint == plan.fingerprint
     interior = backend.books.read_export(export, "interior")
     assert page_text(interior, 2) == " ".join(VERA.split())
-    assert measured(interior) == []
+    assert measured(interior, expected_pages=6) == []  # pakket L2 (N4): titel, 2 dubbele pagina's, slot
     assert backend.check_integrity() == []
 
 
@@ -1783,8 +1815,8 @@ def layout_digest(plan) -> str:
 @pytest.mark.parametrize(
     ("change", "digest"),
     [
-        ({}, "25b2f3d6ea94d0876c9278bf6e2ef2bb1f831ce60bf3c623aee2cda7261de0a4"),
-        (NOT_SQUARE, "4390c4e9cf7042393e2917b7a746700c16b15d4873422b80bd61ceda5121c9db"),
+        ({}, "4bc4bfbd1367ecc901f77f4ee56354a2a8dd6d6335da3ae90678aadf0a3a9e39"),
+        (NOT_SQUARE, "95718c4cd46a8b54adf72791295a3f5fcbb1c78794514403b36b8a3cb763f071"),
     ],
     ids=["portal", "niet-vierkant"],
 )
@@ -1795,6 +1827,11 @@ def test_existing_books_are_laid_out_exactly_as_before(backend: Backend, project
     ENGINE_VERSION 3) en daarna op de nieuwe code: gelijk. Faalt deze test, dan is de opmaak van bestaande
     boeken veranderd. Is dat de bedoeling, verhoog dan ``engine.ENGINE_VERSION`` en zet hier de nieuwe
     vingerafdruk neer; is het niet de bedoeling, dan is het een fout.
+
+    ENGINE_VERSION 5 (pakket L2, ronde 4; nieuwe vingerafdrukken): het boek volgt de inhoud (ontwerp N4,
+    INT2-SR2-04). De twaalf lege pagina's (12-23) die dit boek tot het werkdoel van 24 aanvulden, zijn weg; de
+    slotpagina is nu pagina 12 in plaats van 24. Nagemeten tegen commit 641e87d (ENGINE_VERSION 4), beide
+    varianten: pagina 1-11, de slotpagina (op haar nummer na) en het omslag zijn per vlak en per regel gelijk.
     """
     scenes = make_book(
         backend,
