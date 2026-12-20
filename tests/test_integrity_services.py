@@ -462,6 +462,32 @@ def test_absurd_numbers_are_refused_at_once_without_writing_them_out() -> None:
 
 
 @pytest.mark.parametrize(
+    "age",
+    [
+        Fraction(10**5000 + 1, 10**5000),  # bijna 1: binnen de grenzen, maar teller en noemer van 5001 cijfers
+        Fraction(1, 10**4400),  # bijna 0: een noemer van 4401 cijfers
+        Fraction(-(10**4400) - 1, 10**4400),  # bijna -1
+    ],
+)
+def test_a_fraction_with_thousands_of_digits_gets_a_dutch_message(
+    backend: Backend, project: Project, age: Fraction
+) -> None:
+    # Regressie (bevinding N1): de melding schreef teller en noemer uit. Python weigert een int van meer
+    # dan 4300 cijfers als tekst ("Exceeds the limit (4300 digits) for integer string conversion"), dus
+    # kwam er een kale ValueError in het Engels in plaats van een Nederlandse ValidationError. Zo'n getal
+    # noemt de melding toch niet (te lang); de melding is dezelfde als bij elk ander te lang getal.
+    no_digits = r"^'Leeftijd' moet een heel getal zijn, zonder cijfers achter de komma\.$"
+    with pytest.raises(ValidationError, match=no_digits):
+        taxonomy.clean_field_value(taxonomy.PERSONALIZATION.field("child_age"), age)
+    with pytest.raises(ValidationError, match=no_digits):
+        backend.bible.save_singleton(project.id, "personalization", {"child_first_name": "Noor", "child_age": age})
+    assert backend.bible.get_singleton(project.id, "personalization") is None
+    # Een korte breuk noemt de melding nog steeds precies.
+    with pytest.raises(ValidationError, match=r"zonder cijfers achter de komma \(niet 1/3\)\.$"):
+        backend.bible.save_singleton(project.id, "personalization", {"child_age": Fraction(1, 3)})
+
+
+@pytest.mark.parametrize(
     ("typed", "read_as"),
     [
         ("5", 5),
