@@ -8,6 +8,8 @@
 > `0005_export_attempts.sql` nog niet gecommit in de werkboom). Wat over ronde 1 is aangenomen staat in §14; de
 > eindcontrole van deze versie staat in §16 punt 4.
 > Proza Nederlands; namen van tabellen, kolommen, functies en klassen Engels. Sleutels veranderen nooit.
+> Bouwstand (20-12-2026): ronde 3 en 4 zijn gebouwd. Waar de code afwijkt of meer heeft, gaat de code voor; de bewuste
+> afwijkingen staan aan het eind van §16 (ronde 3, over bijlage A) en aan het eind van §15 (ronde 4).
 
 ## 0. Leeswijzer, basis en bewijslabels
 
@@ -3383,6 +3385,39 @@ vak (de template heeft geen eigen correctievak); de kaftkeuze volgt de regel voo
 | exactly-once via de providers | spec 04: geen idempotentiesleutel of statusopvraag |
 | S0 nu al nummeren (0005) | ronde 1 en de stresstestanalyse voegen mogelijk eerst migraties toe (A2) |
 | in deel 8 de goedkeuring voor `final` bij elk project | breekt bestaande projecten en tests (D18) |
+
+**Stand na de bouw, ronde 4 (20-12-2026).** Ronde 4 is gebouwd, samengevoegd en op samenhang gecontroleerd
+(`f8f4a63`). Waar de code afwijkt van §4 of er meer heeft, gaat de code voor:
+
+- §4.4 (L2): `final` houdt de logregel `book.exported`; `review` en `released` schrijven `book.output_exported`. Het
+  label van `final` is "Definitieve drukbestanden" (niet "Drukklaar bestand"; besluit van de lead).
+  `UNFINGERPRINTED_SPEC_KEYS` laat naast `dimensions_confirmed` en `source_note` ook `version_id` en `version_no`
+  buiten de vingerafdruk (N2). Extra in `engine/book.py`: `output_blockers`, `latest_output`, `page_plan`,
+  `reading_pages`, `output_banners`, `render_reading`, `measure_reading`, `mock_images` en `comparable_text`; in
+  `engine/layout.py`: `BANNER_MAX_SHARE`.
+- §4.5 (SV1): `ScriptedGateway` heeft ook `call_id_for` en `error_types` (per `block_reason`), en er is
+  `ScriptedGatewayError`; het `error` van `ProviderError` kan ook `retry_after` hebben; `Fault` en `FaultScript` hebben
+  ook `to_config`, `FaultScript` ook `matches`. `PriceTable.from_dict` neemt het hele standaardbestand
+  (`{key, version, status, source, data}`) of `{version, prices}`; `{'version': ..., **data}` wordt geweigerd.
+- §4.6 (CTX): `GatewayError.block_reason` is standaard `internal_error`. `tests/step_helpers.py`: `make_context` gebruikt
+  standaard de echte standaarden (`load_set(default_pins())`) en zet fouten van de nep-gateway om naar de fouten van de
+  engine (`ENGINE_GATEWAY_ERRORS`, `with_engine_errors`); verder `sibling_context`, `finish_run`, `make_book_review` en
+  `NoGateway`.
+- §4.10 (CTX): `orchestrator.pipeline` heeft ook `dependencies_met`. Zolang er geen `scene_art`-stappen bestaan, noemt
+  die `comparative_qa` al uitvoerbaar; de regel van §6.2 ("De runner neemt de eerste in `PIPELINE`") voorkomt dat
+  het misgaat, maar O1 moet het afvangen en testen (SR4-m2). `taxonomy.STEP_KEYS` volgt nu de volgorde van
+  `PIPELINE` (`feedback` vóór `release`).
+- §4.2 (C1): extra `ProductionService.project_follows`, `get_run` en `model_switches`, de functies `skip_step_in` en
+  `model_switches_in`; `db.SQLITE_INTEGERS`, `is_sqlite_integer` en `FENCE_LOST_MESSAGE`;
+  `projects.JOB_PROJECT_STATUS` en `project_status_for_job`.
+- §4.3 (C2): extra `QAService.get_result`, de functies `*_from_row`, en de woordenlijsten `INTAKE_SOURCES`,
+  `BLOCKING_QA_SEVERITIES`, `QA_RESULT_BASES`, `APPROVAL_WITHHELD`, `REFERENCE_DECIDERS`, `KNOWN_MASTER_ROLES` en
+  `ISSUE_SEVERITY_RANK`.
+- Nieuw bestand `.gitattributes`: de standaarden, de profielen en de migraties altijd met LF-regeleinden en
+  lettertypen als binair, zodat een inhoudshash op elk systeem gelijk blijft.
+- Nog open (zie `docs/IMPLEMENTATIELOGBOEK.md`, 20-12-2026, ochtend): de regel van
+  `images.rejected_file_problem` en EXP-F4 ook in de database (een latere migratie), en `Standard.data` is na het
+  laden nog in het geheugen te wijzigen.
 
 ## 16. Proef van het schema
 

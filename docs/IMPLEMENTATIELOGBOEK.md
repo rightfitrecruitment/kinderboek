@@ -59,8 +59,8 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 | 1 | Kern beveiligen (§4): database (`3794989`), statusregels en strenge velden (`514ce39`), exportpoort (`2c74e4e`), herstel na de eindcontrole van de hele laag (`c07b12e`); specificaties `docs/specs/01..04`; documentatie van de modellen | klaar: elke eenheid en daarna de hele laag onafhankelijk goedgekeurd en vastgelegd |
 | 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | klaar: ontwerp vastgelegd; opmaak deel 1 samengevoegd (`70b3d05`); stresstestanalyse samengevoegd (`e7091fd`) |
 | 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | klaar: S0 (`53a8b2b`) en S0-herstel (`34baa94`) elk onafhankelijk goedgekeurd; samengevoegd (`641e87d`) en de samenhang goedgekeurd (`e7ac5a6`) |
-| 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | loopt: alle zes tegelijk gestart op 20-12 vanaf `641e87d`, elk in een eigen werkkopie |
-| 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | nog niet |
+| 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | klaar: C1 (`2125457`), C2 (`6d5517d`), CTX (`de7c533`), SV1 (`43f25ab`), ST (`26c1ce3`) en L2 (`e1a41cb`) elk onafhankelijk goedgekeurd (C2, CTX en L2 na één herstelronde); samengevoegd (`6c1ea60` t/m `ef3310a`) en de samenhang goedgekeurd (`f8f4a63`) |
+| 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | volgende ronde, vanaf de documentatie na ronde 4 |
 | 6 | E-BRIEF Story Brief en Story Bible; E-STORY2 schrijven, beoordelen, herzien; E-REF referenties; E-ART illustraties, kaft, gerichte correctie; E-BOOK opmaak, integrale controle, reviewpakket; E-FB feedback en verbeterkandidaten. Eerste volledige mock-productie tot "wacht op beoordeling" | nog niet |
 | 7 | SV2 echte adapters; LAB productieoverzicht en beoordelen; T14 scenario's, CLI en demo | nog niet |
 | 8 | DOC documentatie en dekkingsmatrix; eindrapport | nog niet |
@@ -79,6 +79,10 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 - Sleutels voor de modellen en een goedgekeurd budget voor de eerste echte proefboeken.
 - De originele masterbestanden VIS-S01 en VIS-L01.
 - Bevestiging van de maten van de drukker (voor het drukklare bestand).
+- Goedkeuring van de voorlopige standaarden (intakecontract 1.1, rollen van referenties, paginaplan, prijzen) en van
+  de voorlopige drempels, zoals het contrast van tekst op een illustratie (4,5 : 1 en 3 : 1).
+- Controle van de prijzen en voorwaarden van de diensten vóór de eerste betaalde aanroep (van het beeldmodel
+  ontbreekt nog de invoerprijs; zonder prijs weigert de kostenraming).
 - Besluiten over drie bewuste keuzes die nu met tests vastliggen:
   - een back-up schrijft geen regel in het logboek (`events`), zodat hij ook werkt terwijl een ander schrijft;
     het bestand `manifest.json` in de back-up is de verantwoording;
@@ -330,3 +334,62 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
   een eigen werkkopie met een eigen bouwer en daarna een eigen onafhankelijke controleur. L2 neemt de open punten
   uit ronde 1 en 2 mee, plus de kale databasefout bij een review- of vrijgave-export (F4); C1 de
   integriteitscontrole en back-up van de nieuwe tabellen (F7).
+
+### 20-12-2026 (ochtend) — ronde 4 af en samengevoegd
+
+- **Zes pakketten**, elk gebouwd door één agent en daarna door een andere agent onafhankelijk gecontroleerd, elk in
+  een eigen werkkopie vanaf `641e87d`:
+  - C1 (`2125457`, in één keer goedgekeurd): producties met versies van de instellingen (betaalde aanroepen alleen
+    met een mens als goedkeurder), budget per project, stappen en uitvoeringen, de reservering (lease), herstel na een
+    onderbreking en de afscherming (`Fence`, `ConflictError`). De integriteitscontrole en de back-up kennen nu ook de
+    nieuwe tabellen en bestanden (F7).
+  - C2 (`6d5517d`, na één herstelronde): de intake (precies één keer per inzending), merkmasters en referenties
+    (vrijgeven alleen door een mens), de opslag van QA-uitkomsten met het oordeel van een mens erover.
+  - CTX (`de7c533`, na één herstelronde): de documentenservice, de stapcontext, de lijst van de 17 stappen (20
+    knopen: per stap één per soort scope) met hun afhankelijkheden, en de bouwregels als tests (`test_layers`,
+    `test_interfaces`).
+  - SV1 (`43f25ab`, in één keer goedgekeurd): de dienstenlaag, alleen nagebootst: mocks, de mockschilder, ingebouwde
+    storingen, prijzen per aanroep en het netwerkslot voor tests.
+  - ST (`26c1ce3`, in één keer goedgekeurd): vier standaarden met een vaste inhoudshash (alle voorlopig), de
+    vormcontrole van de intake en zes fictieve testprofielen.
+  - L2 (`e1a41cb`, na één herstelronde): de kaft, de drie soorten uitvoer (review, vrijgegeven, drukklaar), de
+    beoordeling van het boek per versie, het paginaplan zonder opvulpagina's, de contrastcontrole, de MOCK-balk,
+    de controle van de exacte tekst in de PDF en knoppen voor de typografie in het Lab. `ENGINE_VERSION` is 5.
+- **Samengevoegd** in de volgorde C1, C2, CTX, SV1, ST, L2, zonder conflicten (`6c1ea60` t/m `ef3310a`). Daarna zijn
+  de pakketten op elkaar aangesloten en heeft een onafhankelijke controleur de samenhang in één keer goedgekeurd
+  (`f8f4a63`): een ontbrekend label in het logboek, de volgorde van de stappen, de tests van C1 op de echte services
+  van C2 en L2 in plaats van losse SQL, de echte standaarden in de testhulp, en 14 tests voor de samenhang.
+  - Gemeten: 1435 tests geslaagd; de geparkeerde stresstests 284 geslaagd, 80 verwacht-falend, 0 mislukt (gelijk
+    aan vóór ronde 4).
+  - De keten zo ver als hij nu gaat, met de echte services (*aantoonbaar werkend*): een fictieve inzending (Sophie)
+    wordt een project met een productie en 13 stappen. De runner bestaat nog niet; de controleur deed zijn regel
+    (§6.1/§6.2) met de hand na (*gesimuleerd*), en de productie ging bij de eerste stap naar `blocked` met "stap nog
+    niet gebouwd" (juist: de stappen komen in ronde 5 en 6). Herstel na een onderbreking, dezelfde inzending twee keer,
+    twee bestellingen met gelijke inhoud, twee versies van één bestelling, back-up en terugzetten werken. Een
+    nagespeelde runner die zijn reservering kwijt is, krijgt midden in een export `ConflictError`; er komt dan geen
+    export.
+  - Het voorbeeldboek: review-PDF (kaft en 24 pagina's), goedkeuring, vrijgegeven boek; de drukklare bestanden
+    wachten dan alleen op bevestigde maten. Verandert het boek, dan is de goedkeuring niet meer geldig.
+  - *Gesimuleerd*: een productie met mockinhoud is met de hand tot "afgerond" gebracht, omdat de stappen nog niet
+    bestaan. Elke pagina draagt "MOCK - geen echte productie" en drukklare bestanden worden geweigerd. De pagina's
+    en het scherm *Opmaak en export* zijn als beeld bekeken.
+- **Besluiten van de lead:** een drukklare export houdt de logregel `book.exported`; het label "Definitieve
+  drukbestanden" blijft; L2 mocht `tests/test_integrity_export.py` aanpassen. De afwijkingen van het ontwerp staan
+  in het ontwerp bij §15 ("Stand na de bouw, ronde 4").
+- **Kleine punten:**
+  - O1 (ronde 5): `pipeline.dependencies_met` noemt de vergelijkende beeldcontrole al uitvoerbaar zolang er nog geen
+    beeldstappen bestaan. Onschuldig zolang de runner de eerste uitvoerbare stap in volgorde neemt, maar O1 moet het
+    afvangen en testen.
+  - EF en O1 (ronde 5), E-FB (ronde 6): een paar tests maken nog rijen met losse SQL, gemarkeerd met
+    "INTEGRATIE (ronde N, pakket)"; die gaan naar de echte services zodra die er zijn.
+  - Een latere migratie: de regel tegen een kopie van een afgekeurd beeld (`images.rejected_file_problem`) en EXP-F4
+    ook in de database.
+  - Een geladen standaard is in het geheugen nog te wijzigen (de hash wordt alleen bij het laden gecontroleerd).
+  - LAB (ronde 7): de voorbeeldnaam in het naamveld van het Lab.
+  - De tests van C1 duren samen ongeveer 15 seconden langer, omdat ze nu echte PDF's maken.
+- **Niet te bewijzen zonder externe toegang:** echte diensten en een echte terugval naar een ander model; de echte
+  maten van de drukker (in de proef bevestigde een fictieve testpersoon ze); de kwaliteit van verhaal, beelden en
+  boek; de echte prijzen; `.gitattributes` op Windows.
+- **Nog niet gedaan:** "Review-PDF maken" en "Drukklare PDF's maken" in de nieuwe volgorde in een browser klikken
+  (wel rooktests). "Beoordeling vastleggen" en "Boek vrijgeven" zijn bij de controle van L2 in een browser geklikt
+  (Chrome zonder venster), met een review-PDF uit een script.

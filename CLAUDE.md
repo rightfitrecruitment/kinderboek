@@ -7,16 +7,17 @@ De eigenaar leert tijdens het bouwen: leg belangrijke beslissingen kort en begri
 ## Centrale architectuur
 
 Het systeem bestaat uit vijf samenhangende onderdelen. Alleen wat **nu** bestaat is gebouwd. Van het ontwerp
-(`docs/ONTWERP-PRODUCTIE-ENGINE.md`) is ronde 3 gebouwd (schema 0006, nog zonder services); ronde 4-8 is gepland,
-niet gebouwd: beschrijf dat nooit als bestaand.
+(`docs/ONTWERP-PRODUCTIE-ENGINE.md`) zijn ronde 3 (schema 0006) en ronde 4 gebouwd (kernservices, stapcontext,
+nagebootste diensten, standaarden, opmaak deel 2); ronde 5-8 is gepland, niet gebouwd: beschrijf dat nooit als bestaand.
+Er is nog geen uitvoerder (runner) en geen enkele stap: `pipeline.resolve` geeft voor elke stap `None`.
 
 | # | Onderdeel | Status | Plek in de code |
 |---|-----------|--------|-----------------|
 | 1 | Interface: intern Production Lab (later ook webshop) | Lab bestaat | `src/kinderboek/lab/` |
-| 2 | Orchestrator: aansturing van productieprocessen | nog niet | later `src/kinderboek/orchestrator/` |
-| 3 | Production Engine: personalisatie, verhaal, storyboard, generatie, QC, opmaak, PDF | alleen opmaak (ook Master) + PDF-export | `src/kinderboek/engine/` |
-| 4 | Centrale gegevensopslag: versieerbare Story Bible per project | bestaat (met databasebewaking, exportpoort, back-up; schema van de productie-engine zonder services) | `src/kinderboek/core/` |
-| 5 | Externe diensten: taalmodellen, beeldmodellen, betalingen, print-on-demand | nog niet (alleen specificatie) | later `src/kinderboek/services/` |
+| 2 | Orchestrator: aansturing van productieprocessen | alleen de stappenlijst (`pipeline.py`); geen runner | `src/kinderboek/orchestrator/` |
+| 3 | Production Engine: personalisatie, verhaal, storyboard, generatie, QC, opmaak, PDF | opmaak (ook Master), PDF, drie soorten uitvoer, stapcontext, standaarden; nog geen stappen | `src/kinderboek/engine/` |
+| 4 | Centrale gegevensopslag: versieerbare Story Bible per project | bestaat (bewaking, exportpoort, back-up; services voor producties, intake, referenties, QA, documenten) | `src/kinderboek/core/` |
+| 5 | Externe diensten: taalmodellen, beeldmodellen, betalingen, print-on-demand | alleen mocks (plus prijsberekening en netwerkslot); geen echte koppeling | `src/kinderboek/services/` |
 
 **Harde regel:** elke interface gebruikt dezelfde backend (`kinderboek.core.Backend`) en dezelfde
 engine (`kinderboek.engine`). Het Production Lab mag nooit een eigen opslag of eigen productielogica krijgen.
@@ -59,6 +60,7 @@ src/kinderboek/
   config.py                    waar staat de datamap (KINDERBOEK_DATA_DIR)
   demo.py                      fictief voorbeeldproject, onaf (gebruikt alleen de publieke core-API)
   demo_book.py                 fictief voorbeeldboek dat compleet is: 12 scènes, 24 pagina's, omslag (oudere indelingen)
+  profiles/                    zes fictieve testprofielen (data/*.json: origineel + bevestigde aanvullingen)
   core/                        DE BACKEND - importeert nooit streamlit, de engine, ReportLab of pypdf
     backend.py                 Backend: bundelt alle services; check_integrity, volledige back-up en terugzetten
     db.py                      verbindingen (foreign_keys en recursive_triggers aan), transacties, migratie-runner
@@ -71,19 +73,26 @@ src/kinderboek/
     taxonomy.py                woordenlijsten: onderdelen + velden, statussen + overgangen, QC-categorieen, opmaak
     models.py                  onveranderlijke dataclasses die de services teruggeven
     projects.py bible.py scenes.py prompts.py images.py reviews.py snapshots.py   de services
-    books.py                   opmaak per boek (versies), maten van de drukker (versies), exportpoort en exports
+    books.py                   opmaak per boek (versies), maten van de drukker (versies), exportpoort en exports,
+                               beoordeling van het boek (record_review, valid_approval)
+    production.py              producties: instellingen (versies), budget, stappen, uitvoeringen, lease, herstel
+    intake.py references.py qa.py artifacts.py   inzendingen, merkmasters + referenties, QA-uitkomsten, documenten
     diffing.py                 versies als tekst + verschillen
     errors.py                  KinderboekError, NotFoundError, ValidationError (NL-boodschappen)
-  engine/                      DE PRODUCTION ENGINE (nu: opmaak + PDF) - importeert nooit streamlit
-    book.py                    de ingang: build_plan, render_interior/cover, export_final; ENGINE_VERSION
+  engine/                      DE PRODUCTION ENGINE (nu: opmaak, PDF, stapcontext, standaarden) - importeert nooit streamlit
+    book.py                    de ingang: build_plan, render_*, export_output, output_blockers, export_final; ENGINE_VERSION
     printspec.py               aanleverspecificatie van de drukker: geverifieerd / uit de portal (bevestigen) / eigen keuze
     layout.py                  paginering en plaatsing in millimeters; typografie, master_layout, propose_font_size
     typeset.py                 regels afbreken en tekstblokken plaatsen
     imaging.py                 bijsnijden, naar sRGB, verkleinen (nooit vergroten); measure_text_zones (meet alleen)
+    context.py                 StepContext, JobConfig, de GatewayError-klassen (ontwerp §4.6)
+    standards/                 standaarden met vaste inhoudshash (data/*.json, alle provisional); check_intake_shape
     checks.py                  de controle voor het drukken: blokkerende fouten en waarschuwingen
     pdf.py                     pagina's tekenen als PDF en het resultaat nameten
     preview.py                 PDF-pagina's als plaatjes naast elkaar leggen
     fonts.py + fonts/          Andika en EB Garamond, elk met licentie (SIL OFL 1.1), altijd ingesloten in de PDF
+  services/                    EXTERNE DIENSTEN - alleen nagebootst (mock, painter, faults); base, types, pricing, settings, testing
+  orchestrator/pipeline.py     PIPELINE (17 stappen; 20 knopen: per stap één per soort scope), dependencies_met, resolve (handler of None)
   lab/                         HET PRODUCTION LAB - alleen schermen, roept core en engine aan
     app.py                     menu, zijbalk, actief project
     nav.py                     wisselen van scherm; actief project in de URL
@@ -93,7 +102,9 @@ tests/                         pytest; elke test een eigen lege datamap; adversa
   engine_helpers.py            make_book, make_master_book (met PROEFBEELD), NOT_SQUARE, TEST_ACTOR, confirm_spec
   schema_rows.py               testrijen voor 0006 met gewone SQL, zonder logregel; statussen zoals de services dat gaan doen
   test_schema_production.py    elke trigger van 0006 met zijn eigen melding geraakt; CHECK's, overgangen, begintoestand
-docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3 gebouwd, 4-8 gepland), IMPLEMENTATIELOGBOEK.md,
+  step_helpers.py              make_context, finish_run, with_engine_errors: een stap testen zonder runner of gateway
+  test_layers.py               wie mag wat importeren (ontwerp §1.2); test_interfaces.py: publieke signaturen (§4)
+docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3-4 gebouwd, 5-8 gepland), IMPLEMENTATIELOGBOEK.md,
                                specs/ (01-03 uit Notion, dat de bron blijft; 04 externe diensten), audit-2026-12-18/
 data/                          database + bestanden (niet in git); back-ups in data/backups/
 ```
@@ -146,11 +157,27 @@ data/                          database + bestanden (niet in git); back-ups in d
 - **Exports** (`book_exports`) zijn onveranderlijk: twee PDF-bestanden (sha256) plus een verantwoording
   (`manifest`) van waarmee het boek is gemaakt. Een nieuwe export vervangt nooit een oude. Een bestand
   uitleveren gaat via `backend.books.read_export`: die rekent de hash na.
-- **Exportpoort:** alleen `books.begin_export(project_id, actor=naam)`, dan `complete_export` (controleert zelf opnieuw;
-  de inhoud van de pagina's meet alleen `engine/pdf.py`), `block_export` of `fail_export`, zoals `engine.export_final`;
-  `record_export` weigert altijd. Elke poging blijft in `export_attempts` (ook `blocked`/`failed`, met redenen); de
-  database weigert een export zonder open poging van hetzelfde project, soort en persoon (0005). Ook blokkerend: geen
-  scène met verhaaltekst, en wat `core.books.review_findings` blokkerend noemt voor een gedrukt beeld (ook het omslag).
+- **Exportpoort:** alleen `books.begin_export(project_id, actor=naam, kind=...)`, dan `complete_export` (controleert zelf
+  opnieuw; de inhoud van de pagina's meet alleen `engine/pdf.py`), `block_export` of `fail_export`, zoals
+  `engine.export_output(backend, project_id, kind, is_mock=...)`; `record_export` weigert altijd. Soorten
+  (`taxonomy.EXPORT_KINDS`): `review` (leesversie), `released`, `final` (= `engine.export_final`); wat elke soort
+  tegenhoudt: `checks.blocks_output` (`REVIEW_BLOCKING`, `FINAL_ONLY`). `released` en `final` vragen
+  `books.valid_approval(project_id, plan.fingerprint)`: alleen de nieuwste beoordeling telt, en `books.record_review`
+  vraagt een review-PDF van precies die vingerafdruk. Mockinhoud: `is_mock=True` (MOCK-balk op elke pagina), nooit
+  `final`. Elke poging blijft in `export_attempts` (ook `blocked`/`failed`, met redenen); de database weigert een export
+  zonder open poging van hetzelfde project, soort en persoon (0005). Ook blokkerend: geen scène met verhaaltekst, en (niet
+  bij `review`) wat `core.books.review_findings` blokkerend noemt voor een gedrukt beeld (ook het omslag).
+- **Producties** (`core/production.py`): status alleen via `ProductionService` of de `*_in`-functies daar; de
+  projectstatus volgt (`projects.apply_job_status`). Een runner schrijft binnen `db.fenced(Fence(run_id, owner))`;
+  is zijn lease kwijt, dan `ConflictError` en is er niets opgeslagen. `acquire_lease` op een verlopen lease herstelt
+  eerst, in dezelfde transactie (zoals `recover_interrupted`).
+- **Intake, masters, QA, documenten:** `intake.receive`: identiteit = (`source`, `external_id`), `intake_version` telt de
+  versies. Precies dezelfde inzending nog eens maakt niets nieuws; dezelfde versie met andere inhoud wordt geweigerd; een
+  hogere versie komt bij hetzelfde project; gelijke inhoud met een ander nummer = apart project. Merkmasters VIS-S01 en
+  VIS-L01 (`core/references.py`) geeft alleen een mens vrij; geef nooit een vervanger uit als VIS-S01 of VIS-L01. Een
+  goedkeuring van de engine (`core/qa.py`) gaat nooit over een besluit van een mens heen. Een document
+  (`core/artifacts.py`) met basis `simulated` of `model_judgement` (`taxonomy.EVIDENCE_BASES`) komt alleen uit een
+  lopende uitvoering (`step_run_id`); `simulated` alleen met `is_mock`.
 - **Back-up:** `backend.create_backup()` (database + elk bestand waar die naar verwijst, nagerekend, `manifest.json`;
   bewust geen logregel); `Backend.verify_backup(map)`; `Backend.restore_backup(map, nieuwe_map)` alleen naar een nieuwe,
   lege map, daarna `check_integrity()` (SQLite, schema = migraties, bestanden, projectgrenzen, resten van afgebroken werk).
@@ -179,7 +206,7 @@ data/                          database + bestanden (niet in git); back-ups in d
 - Niets wordt stilletjes vervangen. Wat een mens kiest (een omslagbeeld, een illustratie) komt in het boek, of
   er komt een blokkerende fout met de reden. Hetzelfde geldt voor bestanden: bij de definitieve export moet
   elk beeld nog precies het geïmporteerde bestand zijn (hash), anders gaat de export niet door.
-- Verandert een opmaakregel zo dat een bestaand boek er anders uit gaat zien: verhoog `engine.ENGINE_VERSION` (nu 4)
+- Verandert een opmaakregel zo dat een bestaand boek er anders uit gaat zien: verhoog `engine.ENGINE_VERSION` (nu 5)
   en zet de nieuwe vingerafdruk in `test_existing_books_are_laid_out_exactly_as_before`.
 - Hoeveel pixels een vlak nodig heeft, rekent altijd `printspec.pixels_for` (naar boven afgerond). Zo geven de
   controle, het voorbeeldboek en het verkleinen bij de export dezelfde maat.
@@ -189,6 +216,8 @@ data/                          database + bestanden (niet in git); back-ups in d
 - Schemawijziging = nieuw migratiebestand, doorlopend genummerd (`db.load_migrations` weigert een gat). Een
   toegepaste migratie wordt nooit aangepast.
 - Invoerfouten melden met `ValidationError` (Nederlandse tekst die de UI direct toont).
+- Een nieuwe naam van een logregel krijgt een label in `taxonomy.EVENT_LABELS` (`tests/test_coherence_round4.py` scant
+  elke `record_event`). Een test die een dienst kan raken, gebruikt de mocks en `services.testing.no_network()`.
 - Nieuwe core- en engine-functionaliteit krijgt tests. Schermen krijgen minimaal een rooktest in `tests/test_ui.py`.
 - Wijzigingen aan de opmaak ook **bekijken**: maak het voorbeeldboek of een Master-boek (`engine_helpers.make_master_book`)
   en bekijk de pagina's (`engine.preview.rasterize`). Een geslaagde test zegt niet dat een pagina er goed uitziet.
