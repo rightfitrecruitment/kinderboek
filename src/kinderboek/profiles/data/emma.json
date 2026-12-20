@@ -1,0 +1,48 @@
+{
+ "name": "emma",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.4",
+ "original": {
+  "contract_version": "1.1",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Emma", "source_text": "Emma"},
+   "child_age": {"state": "answered", "value": 4},
+   "child_address_form": {"state": "answered", "value": "she", "source_text": "Emma (4, zij)"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "broertje op komst"},
+   "child_informed": {"state": "answered", "value": "yes", "source_text": "op de hoogte ja"},
+   "sibling_kind": {"state": "answered", "value": "brother", "source_text": "broertje"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "role": "papa", "called_by_child": "papa"}], "source_text": "gezin mama/papa"},
+   "birth_care_persons": {"state": "unknown", "source_text": "opvang en ontmoeting onbekend"},
+   "first_meeting_place": {"state": "unknown", "source_text": "opvang en ontmoeting onbekend"},
+   "child_feelings": {"state": "answered", "value": ["happy"], "source_text": "heel enthousiast"},
+   "feelings_observation": {"state": "answered", "value": "Praat er eigenlijk iedere dag over.", "source_text": "Praat er eigenlijk iedere dag over."},
+   "child_expectation": {"state": "answered", "value": "Dat ze samen kunnen spelen.", "source_text": "Dat ze samen kunnen spelen."},
+   "baby_knowledge": {"state": "unknown", "source_text": "Weet ik niet precies."},
+   "child_concerns": {"state": "answered", "value": ["nothing_noticed"], "source_text": "geen"},
+   "parent_goals": {"state": "answered", "value": ["other"], "source_text": "voorbereiden op de baby"},
+   "interests": {"state": "answered", "value": [{"source_text": "dansen"}, {"source_text": "poppen"}], "source_text": "dansen, poppen"},
+   "special_moment": {"state": "answered", "value": "samen boekjes lezen", "source_text": "samen boekjes lezen"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "favourite_toy.description": {"state": "answered", "value": "een konijntje", "source_text": "een konijntje"},
+   "favourite_color": {"state": "answered", "value": "roze", "source_text": "roze"},
+   "appearance.hair_color": {"state": "answered", "value": "blond", "source_text": "lang blond haar"},
+   "appearance.hair_style": {"state": "answered", "value": "lang", "source_text": "lang blond haar"},
+   "appearance.skin_tone": {"state": "answered", "value": "licht", "source_text": "lichte huid"},
+   "appearance.eye_color": {"state": "answered", "value": "bruin", "source_text": "bruine ogen"},
+   "must_include": {"state": "answered", "value": "Gewoon een leuk en vrolijk verhaal.", "source_text": "Gewoon een leuk en vrolijk verhaal."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "usage_moment": {"state": "answered", "value": "after_news_preparation"},
+   "illustrative_design_consent": {"state": "answered", "value": [{"subject": "mama", "consent": "yes"}, {"subject": "papa", "consent": "yes"}, {"subject": "favourite_toy", "consent": "yes"}]}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-18T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "expected": {
+  "original": {"outcome": "needs_input", "reason": "Het gebruiksmoment ontbreekt; uiterlijk en toestemming voor het gezin en het konijntje ontbreken en de samenvatting is niet bevestigd.", "rules": ["IV-07", "IV-13", "IV-15"], "questions": ["het gebruiksmoment; de veilige route ter bevestiging"], "notes": "De wens \"Gewoon een leuk en vrolijk verhaal.\" gaat over de toon: geen uitleg nodig, IV-11 gaat niet af."},
+  "confirmed": {"outcome": "pass", "reason": "De bevestigde testvariant lost elk open punt van het oorspronkelijke profiel op; de samenvatting is bevestigd en de hash hoort bij deze antwoorden.", "rules": [], "questions": [], "notes": "Opvang en ontmoeting blijven unknown; de geboorte komt niet als feit in het verhaal (testaanname: de ouder bevestigt de veilige route van voorbereiding)."}
+ }
+}

@@ -1,0 +1,1372 @@
+{
+ "key": "intake_contract",
+ "version": "1.1",
+ "status": "provisional",
+ "source": "docs/specs/01-intake-en-personalisatie.md §2 (vragenlijst V1.1), §8.1 (GAP-01, 02, 05, 06, 10-13, 15, 19, 29, 30, 33); docs/ONTWERP-PRODUCTIE-ENGINE.md §7.2 en §7.4",
+ "data": {
+  "contract_version": "1.1",
+  "language": "nl",
+  "notes": [
+   "Alle veldsleutels zijn een voorstel van spec 01 (GAP-01): Engels, snake_case; een sleutel die in opgeslagen gegevens voorkomt, verandert nooit meer.",
+   "Een inzending: {contract_version, answers, summary_confirmed, summary_confirmed_at, summary_content_hash} (ontwerp §7.4). Een ontbrekende sleutel in answers betekent not_answered.",
+   "Een antwoord: {state, value, source_text, markers}. value alleen bij een toestand met has_value; answered vraagt een waarde die niet leeg is (een leeg antwoord heet not_answered).",
+   "Bij een enkelvoudige vraag komen 'onbekend' en 'weet nog niet' als toestand, niet als waarde. Bij een meervoudige vraag mag zo'n optie ook in de lijst staan; same_as_state zegt welke optie, als enige gekozen, gelijk is aan welke toestand.",
+   "De tekst bij 'anders' staat in source_text van het antwoord (other_text), behalve bij de aanspreekvorm (eigen veld child_address_form_other).",
+   "Verwijzingen wijzen naar het id van een kaart (family_members, pet) of naar een vaste naam (references.special_subjects); een verwijzing die nergens heen wijst, weigert de inzending (GAP-30).",
+   "Lengtes en aantallen (voorstel GAP-12): korte tekst hooguit 80 tekens, vrije tekst en source_text hooguit 500, hooguit 3 interesses en 3 must-have details. Te lang wordt geweigerd, nooit afgekapt.",
+   "De vormcontrole (check_intake_shape) weigert alleen de vorm. Inhoudelijke regels (IV-01 t/m IV-17), ook de bevestiging en de hash van de samenvatting (IV-15), zijn voor de stap intake_validate.",
+   "Taal: Nederlands, niet gevraagd (GAP-29)."
+  ],
+  "answer_states": {
+   "answered": {
+    "has_value": true,
+    "label": "beantwoord",
+    "meaning": "De ouder gaf een inhoudelijk antwoord."
+   },
+   "unknown": {
+    "has_value": false,
+    "label": "onbekend",
+    "meaning": "De ouder zegt uitdrukkelijk het niet te weten. Geen 'nee' en geen 'afwezig'."
+   },
+   "not_answered": {
+    "has_value": false,
+    "label": "niet ingevuld",
+    "meaning": "Leeg gelaten of overgeslagen; geen bewijs dat iets er niet is."
+   },
+   "not_applicable": {
+    "has_value": false,
+    "label": "niet van toepassing",
+    "meaning": "De vraag is niet gesteld, omdat de voorwaarde niet gold."
+   },
+   "no_preference": {
+    "has_value": false,
+    "label": "geen voorkeur",
+    "meaning": "Uitdrukkelijk 'geen voorkeur' (vraaggroep 12); een geldig antwoord."
+   },
+   "not_decided": {
+    "has_value": false,
+    "label": "weet nog niet",
+    "meaning": "Uitdrukkelijk 'weet nog niet' (vraaggroep 5); geen toestemming om zelf een onthullende route te kiezen."
+   },
+   "design_freely": {
+    "has_value": false,
+    "label": "zelf laten ontwerpen",
+    "meaning": "Alleen bij uiterlijk: de ouder laat de illustratie aan ons over; geen belofte van gelijkenis."
+   }
+  },
+  "markers": {
+   "vague": {
+    "label": "vaag",
+    "meaning": "Het antwoord is er, maar is vaag ('Een beetje', 'beer'): letterlijk bewaren, niets preciezer maken."
+   },
+   "conflict": {
+    "label": "tegenstrijdig",
+    "meaning": "Antwoorden spreken elkaar tegen ('zorg + geen zorg'): niet stilzwijgend één kiezen."
+   }
+  },
+  "fact_classes": {
+   "parent_stated_fact": {
+    "label": "door de ouder opgegeven feit",
+    "from": "intake"
+   },
+   "parent_observation": {
+    "label": "observatie of uitspraak van het kind",
+    "from": "intake"
+   },
+   "parent_interpretation": {
+    "label": "interpretatie of inschatting van de ouder",
+    "from": "intake"
+   },
+   "parent_expectation": {
+    "label": "voorspelling van de ouder",
+    "from": "intake"
+   },
+   "expected_plan": {
+    "label": "verwacht plan of verwachte gebeurtenis",
+    "from": "intake"
+   },
+   "wish_or_goal": {
+    "label": "wens of doel van de ouder",
+    "from": "intake"
+   },
+   "explicit_exclusion": {
+    "label": "uitdrukkelijke uitsluiting",
+    "from": "intake"
+   },
+   "visual_characteristic": {
+    "label": "uiterlijk kenmerk",
+    "from": "intake"
+   },
+   "creative_fiction": {
+    "label": "verzonnen verhaalgebeurtenis",
+    "from": "engine"
+   }
+  },
+  "limits": {
+   "text_max_length": 80,
+   "long_max_length": 500
+  },
+  "references": {
+   "card_sources": [
+    "family_members",
+    "pet"
+   ],
+   "card_id_pattern": "[a-z0-9][a-z0-9_-]{0,39}",
+   "special_subjects": [
+    "baby",
+    "child",
+    "favourite_toy"
+   ],
+   "note": "child = de hoofdpersoon; baby = de baby (geen kaart, GAP-10); favourite_toy = de knuffel of het speelgoed van vraaggroep 15."
+  },
+  "payload_fields": {
+   "contract_version": {
+    "type": "text",
+    "required": true,
+    "note": "Gelijk aan de versie van dit contract (ontwerp D28; spec 01 noemt het questionnaire_version)."
+   },
+   "answers": {
+    "type": "answers",
+    "required": true
+   },
+   "summary_confirmed": {
+    "group": 18,
+    "type": "bool",
+    "note": "Ontbreekt = niet bevestigd."
+   },
+   "summary_confirmed_at": {
+    "group": 18,
+    "type": "timestamp",
+    "note": "ISO 8601 met tijdzone."
+   },
+   "summary_content_hash": {
+    "group": 18,
+    "type": "sha256",
+    "note": "sha256_json(answers): wat de samenvatting toonde (GAP-19)."
+   }
+  },
+  "screens": [
+   {
+    "screen": 1,
+    "title": "Hoofdpersoon en gebeurtenis"
+   },
+   {
+    "screen": 2,
+    "title": "Gezin"
+   },
+   {
+    "screen": 3,
+    "title": "Beleving en doel"
+   },
+   {
+    "screen": 4,
+    "title": "Leefwereld"
+   },
+   {
+    "screen": 5,
+    "title": "Illustraties en bevestiging"
+   }
+  ],
+  "question_groups": [
+   {
+    "group": 1,
+    "screen": 1,
+    "title": "Roepnaam",
+    "code": "R",
+    "fields": [
+     "child_name"
+    ]
+   },
+   {
+    "group": 2,
+    "screen": 1,
+    "title": "Leeftijd en aanspreekvorm",
+    "code": "R",
+    "fields": [
+     "child_age",
+     "child_age_note",
+     "child_address_form",
+     "child_address_form_other"
+    ]
+   },
+   {
+    "group": 3,
+    "screen": 1,
+    "title": "Babyfase en of het kind het weet",
+    "code": "R; vervolgvraag C,R",
+    "fields": [
+     "baby_phase",
+     "child_informed"
+    ]
+   },
+   {
+    "group": 4,
+    "screen": 1,
+    "title": "Broertje of zusje",
+    "code": "R",
+    "fields": [
+     "sibling_kind"
+    ]
+   },
+   {
+    "group": 5,
+    "screen": 1,
+    "title": "Gebruiksmoment",
+    "code": "R; 'weet nog niet' is geldig",
+    "fields": [
+     "usage_moment"
+    ]
+   },
+   {
+    "group": 6,
+    "screen": 2,
+    "title": "Wie mogen in het boek voorkomen",
+    "code": "R voor relevante relaties",
+    "fields": [
+     "family_members"
+    ]
+   },
+   {
+    "group": 7,
+    "screen": 2,
+    "title": "Opvang rond de geboorte en eerste ontmoeting",
+    "code": "C,O",
+    "fields": [
+     "birth_care_persons",
+     "first_meeting_place"
+    ]
+   },
+   {
+    "group": 8,
+    "screen": 3,
+    "title": "Hoe het kind het nu lijkt te beleven",
+    "code": "C,O",
+    "fields": [
+     "child_feelings",
+     "feelings_observation",
+     "parent_expected_reaction"
+    ]
+   },
+   {
+    "group": 9,
+    "screen": 3,
+    "title": "Wat het kind verwacht",
+    "code": "C,O",
+    "fields": [
+     "child_expectation"
+    ]
+   },
+   {
+    "group": 10,
+    "screen": 3,
+    "title": "Wat het kind al weet over baby's",
+    "code": "O",
+    "fields": [
+     "baby_knowledge"
+    ]
+   },
+   {
+    "group": 11,
+    "screen": 3,
+    "title": "Waar het kind tegenop ziet of wat het lastig vindt",
+    "code": "C,O",
+    "fields": [
+     "child_concerns",
+     "concerns_basis",
+     "concerns_example"
+    ]
+   },
+   {
+    "group": 12,
+    "screen": 3,
+    "title": "Wat de ouder hoopt dat het boek doet",
+    "code": "R, hooguit 2",
+    "fields": [
+     "parent_goals"
+    ]
+   },
+   {
+    "group": 13,
+    "screen": 4,
+    "title": "Interesses",
+    "code": "O",
+    "fields": [
+     "interests"
+    ]
+   },
+   {
+    "group": 14,
+    "screen": 4,
+    "title": "Bijzonder moment samen",
+    "code": "O",
+    "fields": [
+     "special_moment",
+     "special_moment_with"
+    ]
+   },
+   {
+    "group": 15,
+    "screen": 4,
+    "title": "Optionele extra's",
+    "code": "O",
+    "fields": [
+     "favourite_toy.name",
+     "favourite_toy.description",
+     "favourite_color",
+     "favourite_food",
+     "pet",
+     "must_have_details"
+    ]
+   },
+   {
+    "group": 16,
+    "screen": 5,
+    "title": "Uiterlijk",
+    "code": "geen code in V1.1 (GAP-06)",
+    "fields": [
+     "appearance.hair_color",
+     "appearance.hair_style",
+     "appearance.skin_tone",
+     "appearance.eye_color",
+     "appearance.distinguishing_features",
+     "illustrative_design_consent"
+    ]
+   },
+   {
+    "group": 17,
+    "screen": 5,
+    "title": "Zeker meenemen en juist niet noemen",
+    "code": "O",
+    "fields": [
+     "must_include",
+     "must_avoid",
+     "wish_interpretations"
+    ]
+   },
+   {
+    "group": 18,
+    "screen": 5,
+    "title": "Samenvatting en bevestiging",
+    "code": "bevestig vóór productie",
+    "fields": [],
+    "payload_fields": [
+     "summary_confirmed",
+     "summary_confirmed_at",
+     "summary_content_hash"
+    ]
+   }
+  ],
+  "fields": {
+   "child_name": {
+    "group": 1,
+    "label": "Roepnaam",
+    "type": "text",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact"
+   },
+   "child_age": {
+    "group": 2,
+    "label": "Leeftijd",
+    "type": "choice",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     2,
+     3,
+     4,
+     5,
+     "other"
+    ],
+    "choice_labels": {
+     "2": "2 jaar",
+     "3": "3 jaar",
+     "4": "4 jaar",
+     "5": "5 jaar",
+     "other": "anders (buiten de pilot)"
+    },
+    "note": "Een geheel getal 2-5 of 'other' (buiten de pilot: IV-02). 5 is niet \"5\", niet 5.0 en niet true."
+   },
+   "child_age_note": {
+    "group": 2,
+    "label": "Opmerking bij de leeftijd (bijv. 'bijna 4')",
+    "type": "text",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "note": "Voorstel GAP-11: legt de leeftijd niet uit; het taalniveau volgt alleen uit child_age."
+   },
+   "child_address_form": {
+    "group": 2,
+    "label": "Aanspreekvorm",
+    "type": "choice",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "he",
+     "she",
+     "die",
+     "by_name",
+     "other"
+    ],
+    "choice_labels": {
+     "he": "hij",
+     "she": "zij",
+     "die": "die",
+     "by_name": "bij naam",
+     "other": "anders"
+    },
+    "other_text_field": "child_address_form_other",
+    "note": "Nooit afleiden uit naam, uiterlijk of foto."
+   },
+   "child_address_form_other": {
+    "group": 2,
+    "label": "Aanspreekvorm: anders, namelijk",
+    "type": "text",
+    "code": "C,R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "condition": "child_address_form = other"
+   },
+   "baby_phase": {
+    "group": 3,
+    "label": "Babyfase",
+    "type": "choice",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "expected",
+     "born"
+    ],
+    "choice_labels": {
+     "expected": "op komst",
+     "born": "al geboren"
+    }
+   },
+   "child_informed": {
+    "group": 3,
+    "label": "Weet het kind het al?",
+    "type": "choice",
+    "code": "C,R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "yes",
+     "no",
+     "unclear"
+    ],
+    "choice_labels": {
+     "yes": "ja",
+     "no": "nee",
+     "unclear": "niet duidelijk"
+    },
+    "condition": "baby_phase = expected (bij born: not_applicable)",
+    "note": "'unclear' is een antwoord en betekent niet 'nee'."
+   },
+   "sibling_kind": {
+    "group": 4,
+    "label": "Broertje of zusje",
+    "type": "choice",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "brother",
+     "sister",
+     "neutral",
+     "multiple_or_other"
+    ],
+    "choice_labels": {
+     "brother": "broertje",
+     "sister": "zusje",
+     "neutral": "neutraal",
+     "multiple_or_other": "meerling of andere situatie"
+    },
+    "state_labels": {
+     "unknown": "onbekend"
+    },
+    "note": "De keuze 'onbekend' komt als toestand unknown. multiple_or_other = handmatige scopebeoordeling (IV-06)."
+   },
+   "usage_moment": {
+    "group": 5,
+    "label": "Gebruiksmoment",
+    "type": "choice",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "not_decided"
+    ],
+    "fact_class": "wish_or_goal",
+    "choices": [
+     "tell_news",
+     "after_news_preparation",
+     "around_birth",
+     "whole_transition",
+     "daily_life",
+     "look_back_meeting",
+     "no_specific_period"
+    ],
+    "choice_labels": {
+     "tell_news": "om het nieuws te vertellen",
+     "after_news_preparation": "nadat het nieuws verteld is, ter voorbereiding",
+     "around_birth": "rond de geboorte",
+     "whole_transition": "de hele overgang",
+     "daily_life": "wennen aan het dagelijks leven",
+     "look_back_meeting": "terugblikken op de kennismaking",
+     "no_specific_period": "persoonlijk verhaal zonder specifieke periode"
+    },
+    "state_labels": {
+     "not_decided": "weet nog niet"
+    },
+    "choices_by_phase": {
+     "expected": [
+      "tell_news",
+      "after_news_preparation",
+      "around_birth",
+      "whole_transition"
+     ],
+     "born": [
+      "daily_life",
+      "look_back_meeting",
+      "no_specific_period"
+     ]
+    },
+    "birth_or_meeting_moments": [
+     "around_birth",
+     "whole_transition",
+     "look_back_meeting"
+    ],
+    "note": "De keuze 'weet nog niet' komt als toestand not_decided (een geldig antwoord, IV-10). Of de keuze bij de babyfase past, is een inhoudelijke regel (IV-17). birth_or_meeting_moments: voorstel GAP-05."
+   },
+   "family_members": {
+    "group": 6,
+    "label": "Wie mogen in het boek voorkomen",
+    "type": "list",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "card",
+    "note": "Herhaalbare kaarten; geen voorkeuze mama en papa; nooit zelf iemand toevoegen. Rol en aanspreeknaam zijn vrije tekst; een kaart zonder rol of aanspreeknaam is een inhoudelijke regel (IV-08)."
+   },
+   "birth_care_persons": {
+    "group": 7,
+    "label": "Wie is er bij het kind tijdens de geboorte",
+    "type": "object",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "expected_plan",
+    "shape": "care",
+    "condition": "het gebruiksmoment bevat geboorte of kennismaking (GAP-05) en baby_phase = expected",
+    "note": "Een plan blijft een plan: 'Oma misschien' is plan_certainty uncertain, geen feit."
+   },
+   "first_meeting_place": {
+    "group": 7,
+    "label": "Waar ontmoet het kind de baby",
+    "type": "object",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "expected_plan",
+    "shape": "meeting",
+    "condition": "het gebruiksmoment bevat geboorte of kennismaking (GAP-05)",
+    "fact_class_rule": "bij baby_phase = born: parent_stated_fact (werkelijk gebeurd, plan_certainty happened)"
+   },
+   "child_feelings": {
+    "group": 8,
+    "label": "Hoe het kind het nu lijkt te beleven",
+    "type": "multi_choice",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_interpretation",
+    "choices": [
+     "happy",
+     "curious",
+     "insecure_or_afraid",
+     "angry_or_frustrated",
+     "sad",
+     "changeable",
+     "no_clear_reaction",
+     "other",
+     "unknown"
+    ],
+    "choice_labels": {
+     "happy": "blij",
+     "curious": "nieuwsgierig",
+     "insecure_or_afraid": "onzeker/bang",
+     "angry_or_frustrated": "boos/gefrustreerd",
+     "sad": "verdrietig",
+     "changeable": "wisselend",
+     "no_clear_reaction": "geen duidelijke reactie",
+     "other": "anders",
+     "unknown": "onbekend"
+    },
+    "same_as_state": {
+     "unknown": "unknown"
+    },
+    "other_text": "source_text",
+    "condition": "baby_phase = born of child_informed = yes"
+   },
+   "feelings_observation": {
+    "group": 8,
+    "label": "Wat zegt of doet het kind waardoor je dat merkt",
+    "type": "long",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_observation",
+    "condition": "baby_phase = born of child_informed = yes",
+    "note": "Letterlijk bewaren, apart van de interpretatie."
+   },
+   "parent_expected_reaction": {
+    "group": 8,
+    "label": "Wat verwachten de ouders van de reactie",
+    "type": "long",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_expectation",
+    "condition": "child_informed = no of unclear",
+    "note": "Voorstel: een voorspelling, geen ervaren gevoel."
+   },
+   "child_expectation": {
+    "group": 9,
+    "label": "Wat het kind verwacht",
+    "type": "long",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_interpretation",
+    "condition": "child_informed = yes; bij born alleen als terugblik nodig",
+    "fact_class_rule": "parent_observation als het een letterlijke uitspraak van het kind is"
+   },
+   "baby_knowledge": {
+    "group": 10,
+    "label": "Wat het kind al weet over baby's",
+    "type": "multi_choice",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_interpretation",
+    "choices": [
+     "sleeps_drinks_cries",
+     "cannot_play_yet",
+     "needs_help",
+     "joins_family",
+     "little",
+     "unknown",
+     "other"
+    ],
+    "choice_labels": {
+     "sleeps_drinks_cries": "baby slaapt/drinkt/huilt veel",
+     "cannot_play_yet": "baby kan nog niet spelen zoals grotere kinderen",
+     "needs_help": "baby heeft hulp nodig",
+     "joins_family": "baby komt bij het gezin",
+     "little": "weinig",
+     "unknown": "weet niet",
+     "other": "anders"
+    },
+    "same_as_state": {
+     "unknown": "unknown"
+    },
+    "other_text": "source_text",
+    "note": "joins_family alleen als het kind op de hoogte is (inhoudelijke regel). 'een beetje' blijft other + vague."
+   },
+   "child_concerns": {
+    "group": 11,
+    "label": "Waar het kind tegenop ziet of wat het lastig vindt",
+    "type": "multi_choice",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_interpretation",
+    "choices": [
+     "sharing_attention",
+     "routine_change",
+     "temporary_absence",
+     "baby_crying",
+     "sharing_toys_or_space",
+     "other",
+     "nothing_noticed",
+     "unknown"
+    ],
+    "choice_labels": {
+     "sharing_attention": "aandacht",
+     "routine_change": "routine",
+     "temporary_absence": "tijdelijke afwezigheid",
+     "baby_crying": "huilen",
+     "sharing_toys_or_space": "speelgoed/ruimte delen",
+     "other": "anders",
+     "nothing_noticed": "niets opgemerkt",
+     "unknown": "onbekend"
+    },
+    "same_as_state": {
+     "unknown": "unknown"
+    },
+    "other_text": "source_text",
+    "fact_class_rule": "volgt concerns_basis: observed -> parent_interpretation, parent_expectation -> parent_expectation",
+    "note": "'niets opgemerkt' en 'onbekend' samen met een zorg is een inhoudelijke regel (IV-12), geen vormfout."
+   },
+   "concerns_basis": {
+    "group": 11,
+    "label": "Waarop de zorgen berusten",
+    "type": "choice",
+    "code": "afgeleid",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": null,
+    "choices": [
+     "observed",
+     "parent_expectation"
+    ],
+    "derived": true,
+    "note": "Afgeleid door de engine (observed als de baby geboren is of het kind het weet, anders parent_expectation); de ouder vult dit niet in en de inzending mag het niet bevatten."
+   },
+   "concerns_example": {
+    "group": 11,
+    "label": "Voorbeeld",
+    "type": "long",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_observation"
+   },
+   "parent_goals": {
+    "group": 12,
+    "label": "Wat de ouder hoopt dat het boek doet",
+    "type": "multi_choice",
+    "code": "R",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "no_preference"
+    ],
+    "fact_class": "wish_or_goal",
+    "choices": [
+     "discover_news",
+     "talk_together",
+     "understand_changes",
+     "know_what_baby_can_do",
+     "feel_loved",
+     "get_used_to_daily_life",
+     "enjoyment",
+     "other",
+     "no_preference"
+    ],
+    "choice_labels": {
+     "discover_news": "nieuws ontdekken",
+     "talk_together": "samen praten",
+     "understand_changes": "begrijpen wat verandert",
+     "know_what_baby_can_do": "weten wat een baby kan",
+     "feel_loved": "zich geliefd voelen",
+     "get_used_to_daily_life": "wennen aan het dagelijks leven",
+     "enjoyment": "plezier",
+     "other": "anders",
+     "no_preference": "geen voorkeur"
+    },
+    "same_as_state": {
+     "no_preference": "no_preference"
+    },
+    "other_text": "source_text",
+    "note": "Hooguit twee en 'geen voorkeur' alleen: inhoudelijke regels (IV-09, IV-12), geen vormfout."
+   },
+   "interests": {
+    "group": 13,
+    "label": "Waar wordt het kind blij van",
+    "type": "list",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "interest",
+    "max_items": 3,
+    "note": "Hooguit drie (Notion: 1-3). Bouwen en LEGO mogen samen één genormaliseerde interesse zijn; de brontekst blijft."
+   },
+   "special_moment": {
+    "group": 14,
+    "label": "Bijzonder moment samen",
+    "type": "text",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact"
+   },
+   "special_moment_with": {
+    "group": 14,
+    "label": "Met wie",
+    "type": "object",
+    "code": "C,O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "with",
+    "condition": "special_moment is ingevuld",
+    "note": "Onbekend blijft onbekend; geen frequentie verzinnen."
+   },
+   "favourite_toy.name": {
+    "group": 15,
+    "label": "Lievelingsknuffel of -speelgoed: naam",
+    "type": "text",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact"
+   },
+   "favourite_toy.description": {
+    "group": 15,
+    "label": "Lievelingsknuffel of -speelgoed: beschrijving",
+    "type": "text",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic"
+   },
+   "favourite_color": {
+    "group": 15,
+    "label": "Lievelingskleur",
+    "type": "text",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact"
+   },
+   "favourite_food": {
+    "group": 15,
+    "label": "Lievelingseten",
+    "type": "text",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact"
+   },
+   "pet": {
+    "group": 15,
+    "label": "Huisdier",
+    "type": "object",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "pet_card",
+    "condition": "het huisdier staat nog niet bij vraaggroep 6"
+   },
+   "must_have_details": {
+    "group": 15,
+    "label": "Details die er zeker in moeten",
+    "type": "list",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "wish_or_goal",
+    "shape": "detail",
+    "max_items": 3,
+    "note": "Verwijst naar de sleutel van een vraag of naar een kaart-id; hooguit drie (voorstel GAP-12)."
+   },
+   "appearance.hair_color": {
+    "group": 16,
+    "label": "Uiterlijk: haarkleur",
+    "type": "text",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "state_labels": {
+     "design_freely": "zelf laten ontwerpen",
+     "unknown": "onbekend"
+    },
+    "note": "V1.1 geeft hier geen code R, O of C (GAP-06). Geen waardenlijst: korte vrije tekst (GAP-13)."
+   },
+   "appearance.hair_style": {
+    "group": 16,
+    "label": "Uiterlijk: kapsel",
+    "type": "text",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "state_labels": {
+     "design_freely": "zelf laten ontwerpen",
+     "unknown": "onbekend"
+    },
+    "note": "V1.1 geeft hier geen code R, O of C (GAP-06). Geen waardenlijst: korte vrije tekst (GAP-13)."
+   },
+   "appearance.skin_tone": {
+    "group": 16,
+    "label": "Uiterlijk: huidtint",
+    "type": "text",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "state_labels": {
+     "design_freely": "zelf laten ontwerpen",
+     "unknown": "onbekend"
+    },
+    "note": "V1.1 geeft hier geen code R, O of C (GAP-06). Geen waardenlijst: korte vrije tekst (GAP-13)."
+   },
+   "appearance.eye_color": {
+    "group": 16,
+    "label": "Uiterlijk: oogkleur",
+    "type": "text",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "state_labels": {
+     "design_freely": "zelf laten ontwerpen",
+     "unknown": "onbekend"
+    },
+    "note": "V1.1 geeft hier geen code R, O of C (GAP-06). Geen waardenlijst: korte vrije tekst (GAP-13)."
+   },
+   "appearance.distinguishing_features": {
+    "group": 16,
+    "label": "Uiterlijk: bijzondere kenmerken",
+    "type": "long",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "note": "Links en rechts gezien vanuit het kind."
+   },
+   "illustrative_design_consent": {
+    "group": 16,
+    "label": "Toestemming voor een illustratieve invulling",
+    "type": "list",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": null,
+    "shape": "consent",
+    "note": "Per personage: ja, nee of niet gevraagd. subject = 'child', 'baby', 'favourite_toy' of een kaart-id (GAP-33). Een toestemming, geen persoonlijk feit; nodig waar kenmerken ontbreken (IV-13)."
+   },
+   "must_include": {
+    "group": 17,
+    "label": "Wat moeten we zeker meenemen",
+    "type": "long",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "wish_or_goal"
+   },
+   "must_avoid": {
+    "group": 17,
+    "label": "Wat moeten we juist niet noemen",
+    "type": "long",
+    "code": "O",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "explicit_exclusion"
+   },
+   "wish_interpretations": {
+    "group": 17,
+    "label": "Uitleg van een wens, bevestigd in de samenvatting",
+    "type": "list",
+    "code": "",
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": null,
+    "shape": "interpretation",
+    "note": "Nodig bij een ambigue of tegenstrijdige wens (IV-11). Geen persoonlijk feit."
+   }
+  },
+  "shapes": {
+   "card": {
+    "properties": {
+     "id": {
+      "type": "card_id"
+     },
+     "kind": {
+      "type": "choice",
+      "choices": [
+       "person",
+       "pet"
+      ],
+      "required": true,
+      "choice_labels": {
+       "person": "persoon",
+       "pet": "huisdier"
+      }
+     },
+     "role": {
+      "type": "text"
+     },
+     "called_by_child": {
+      "type": "text"
+     },
+     "name": {
+      "type": "text"
+     },
+     "appearance": {
+      "type": "answers",
+      "fields": {
+       "hair_color": "appearance.hair_color",
+       "hair_style": "appearance.hair_style",
+       "skin_tone": "appearance.skin_tone",
+       "eye_color": "appearance.eye_color",
+       "distinguishing_features": "appearance.distinguishing_features"
+      }
+     }
+    },
+    "note": "Een kaart: rol en aanspreeknaam in de woorden van de ouder, een optionele naam (geen volledige naam), het uiterlijk als antwoorden. 'id' is nodig als iets naar de kaart verwijst."
+   },
+   "pet_card": {
+    "properties": {
+     "id": {
+      "type": "card_id"
+     },
+     "kind": {
+      "type": "choice",
+      "choices": [
+       "pet"
+      ],
+      "required": true,
+      "choice_labels": {
+       "person": "persoon",
+       "pet": "huisdier"
+      }
+     },
+     "role": {
+      "type": "text"
+     },
+     "called_by_child": {
+      "type": "text"
+     },
+     "name": {
+      "type": "text"
+     },
+     "appearance": {
+      "type": "answers",
+      "fields": {
+       "hair_color": "appearance.hair_color",
+       "hair_style": "appearance.hair_style",
+       "skin_tone": "appearance.skin_tone",
+       "eye_color": "appearance.eye_color",
+       "distinguishing_features": "appearance.distinguishing_features"
+      }
+     }
+    },
+    "note": "Een kaart: rol en aanspreeknaam in de woorden van de ouder, een optionele naam (geen volledige naam), het uiterlijk als antwoorden. 'id' is nodig als iets naar de kaart verwijst."
+   },
+   "care": {
+    "properties": {
+     "refs": {
+      "type": "refs",
+      "ref": "card"
+     },
+     "other_text": {
+      "type": "text"
+     },
+     "plan_certainty": {
+      "type": "choice",
+      "choices": [
+       "expected",
+       "uncertain",
+       "happened"
+      ],
+      "choice_labels": {
+       "expected": "verwacht plan",
+       "uncertain": "onzeker ('misschien', 'en/of')",
+       "happened": "werkelijk gebeurd (alleen bij een geboren baby)"
+      }
+     }
+    },
+    "note": "Kaarten uit family_members, of 'anders' met tekst; onbekend = toestand unknown."
+   },
+   "meeting": {
+    "properties": {
+     "place": {
+      "type": "text"
+     },
+     "plan_certainty": {
+      "type": "choice",
+      "choices": [
+       "expected",
+       "uncertain",
+       "happened"
+      ],
+      "choice_labels": {
+       "expected": "verwacht plan",
+       "uncertain": "onzeker ('misschien', 'en/of')",
+       "happened": "werkelijk gebeurd (alleen bij een geboren baby)"
+      }
+     }
+    },
+    "note": "Een plaats in de woorden van de ouder; onbekend = toestand unknown."
+   },
+   "with": {
+    "properties": {
+     "refs": {
+      "type": "refs",
+      "ref": "card"
+     },
+     "other_text": {
+      "type": "text"
+     }
+    },
+    "note": "Kaarten uit family_members, of 'anders' met tekst; onbekend = toestand unknown."
+   },
+   "interest": {
+    "properties": {
+     "source_text": {
+      "type": "text",
+      "required": true,
+      "min_length": 1
+     },
+     "normalized": {
+      "type": "text"
+     }
+    },
+    "note": "source_text = de letterlijke invoer; normalized = de samengevoegde, specifieke interesse."
+   },
+   "detail": {
+    "properties": {
+     "ref": {
+      "type": "ref",
+      "ref": "detail",
+      "required": true
+     }
+    }
+   },
+   "consent": {
+    "properties": {
+     "subject": {
+      "type": "ref",
+      "ref": "subject",
+      "required": true
+     },
+     "consent": {
+      "type": "choice",
+      "choices": [
+       "yes",
+       "no",
+       "not_asked"
+      ],
+      "required": true,
+      "choice_labels": {
+       "yes": "ja",
+       "no": "nee",
+       "not_asked": "niet gevraagd"
+      }
+     }
+    }
+   },
+   "interpretation": {
+    "properties": {
+     "field": {
+      "type": "choice",
+      "choices": [
+       "must_include",
+       "must_avoid"
+      ]
+     },
+     "source_text": {
+      "type": "long",
+      "required": true,
+      "min_length": 1
+     },
+     "interpretation": {
+      "type": "long",
+      "required": true,
+      "min_length": 1
+     },
+     "confirmed": {
+      "type": "bool",
+      "required": true
+     }
+    }
+   }
+  },
+  "not_in_contract": [
+   {
+    "key": "reference_photo",
+    "reason": "Geen foto's in deze fase, niet van kinderen en niet van voorwerpen (GAP-15)."
+   },
+   {
+    "key": "declined",
+    "reason": "'Zeg ik liever niet' bestaat niet in V1.1 (GAP-02)."
+   },
+   {
+    "key": "questionnaire_version",
+    "reason": "Heet hier contract_version (ontwerp D28)."
+   },
+   {
+    "key": "baby_name",
+    "reason": "Naam en leeftijd van de baby worden niet gevraagd (GAP-10)."
+   },
+   {
+    "key": "personality",
+    "reason": "V1.1 vraagt niet naar karakter; het wordt ook niet afgeleid (GAP-24)."
+   }
+  ]
+ }
+}

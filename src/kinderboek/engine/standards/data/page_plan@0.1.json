@@ -1,0 +1,39 @@
+{
+ "key": "page_plan",
+ "version": "0.1",
+ "status": "provisional",
+ "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 11 punt 10 en §6.7; docs/specs/02-verhaal-en-redactie.md §6.5, VR-16 en VR-17; docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md §3 (Boekomvang); docs/ONTWERP-PRODUCTIE-ENGINE.md O-4 en N4",
+ "data": {
+  "page_target": 24,
+  "page_target_basis": "Werkdoel van de opdracht: \"Boekomvang: configureerbaar, 24 fysieke pagina’s als eerste werkdoel.\" Een omkeerbare werkdefault, geen besluit; per productie in te stellen (JobConfig.book.page_target).",
+  "below_target": "signal",
+  "fill_to_target": false,
+  "fill_to_printer_minimum": false,
+  "fill_rule": "Voeg geen geforceerde verhaaltekst of betekenisloze pagina’s toe om een drukformaat te vullen.",
+  "printer_minimum": {
+   "from": "kinderboek.engine.printspec.PrintSpec.min_pages",
+   "blocks": ["final"],
+   "allows": ["review", "released"]
+  },
+  "page_kinds": ["title", "scene", "blank", "closing"],
+  "sequence": [
+   {"kind": "title", "pages": 1, "side": "right", "text": "titel en eventuele ondertitel uit het vastgelegde manuscript"},
+   {"kind": "scene", "pages": "per sjabloon (Master: 2, één dubbele pagina die links begint)", "text": "de verhaaltekst van de spread, exact"},
+   {"kind": "closing", "pages": 1, "text": "de slottekst van de opmaak; leeg zolang een mens hem niet invult"}
+  ],
+  "even_page_count": true,
+  "empty_pages": {
+   "only_for": ["even_page_count", "spread_alignment"],
+   "reported_in": "empty_pages",
+   "silently_filled": false
+  },
+  "engine_writes_text_outside_story": false,
+  "texts_outside_story": ["dedication", "closing_text", "back_text"],
+  "story_stretched_to_fill": false,
+  "difference_reported_as": "gegeven, geen fout: het aantal pagina's dat het verhaal vult naast het werkdoel en naast het minimum van de drukker",
+  "open_decisions": [
+   "Wat er vóór en na het verhaal staat (opdracht, colofon, slotpagina, achterkant) en wie het schrijft, beslist de eigenaar (spec 03 deel 11 punt 10; spec 02 VR-16, vraag 5 in 10.2).",
+   "Hoe een boek onder het minimum van de drukker toch drukklaar wordt (meer spreads, voorwerk of nawerk), beslist de eigenaar; tot dan blokkeert alleen de definitieve export (ontwerp N4, O-4)."
+  ]
+ }
+}

@@ -1,0 +1,58 @@
+{
+ "name": "levi",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.6",
+ "original": {
+  "contract_version": "1.1",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Levi", "source_text": "Levi"},
+   "child_age": {"state": "answered", "value": 4},
+   "child_address_form": {"state": "answered", "value": "he", "source_text": "hij"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "zusje op komst"},
+   "child_informed": {"state": "answered", "value": "no", "source_text": "nog niet op de hoogte"},
+   "sibling_kind": {"state": "answered", "value": "sister", "source_text": "zusje"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "role": "papa", "called_by_child": "papa"}, {"id": "opa", "kind": "person", "role": "opa", "called_by_child": "opa"}, {"id": "oma", "kind": "person", "role": "oma", "called_by_child": "oma"}], "source_text": "mama, papa, opa, oma"},
+   "birth_care_persons": {"state": "answered", "value": {"refs": ["opa", "oma"], "plan_certainty": "uncertain"}, "source_text": "Opa en/of oma"},
+   "first_meeting_place": {"state": "answered", "value": {"place": "thuis", "plan_certainty": "expected"}, "source_text": "thuis"},
+   "child_feelings": {"state": "not_applicable"},
+   "feelings_observation": {"state": "not_applicable"},
+   "child_expectation": {"state": "not_applicable"},
+   "baby_knowledge": {"state": "answered", "value": ["other"], "source_text": "een beetje", "markers": ["vague"]},
+   "child_concerns": {"state": "answered", "value": ["sharing_attention", "routine_change", "temporary_absence"], "source_text": "aandacht van mama en papa delen, veranderingen in dagelijkse rituelen, dat mama tijdelijk van huis is."},
+   "parent_goals": {"state": "answered", "value": ["feel_loved", "know_what_baby_can_do"], "source_text": "zich geliefd en belangrijk blijven voelen, weten wat hij van een baby kan verwachten"},
+   "interests": {"state": "answered", "value": [{"source_text": "buiten spelen", "normalized": "buiten spelen"}, {"source_text": "bouwen", "normalized": "bouwen met LEGO"}, {"source_text": "met lego spelen", "normalized": "bouwen met LEGO"}], "source_text": "buiten spelen, bouwen; eigen interesse: met lego spelen"},
+   "special_moment": {"state": "answered", "value": "S avonds samen kijken naar het klokhuis", "source_text": "S avonds samen kijken naar het klokhuis"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "appearance.hair_style": {"state": "answered", "value": "kort krullend", "source_text": "Kort krullend."},
+   "appearance.skin_tone": {"state": "answered", "value": "licht", "source_text": "lichte huid"},
+   "appearance.eye_color": {"state": "answered", "value": "blauw", "source_text": "blauwe ogen"},
+   "appearance.distinguishing_features": {"state": "answered", "value": "Heeft een moedervlekje links bovenin zijn lip", "source_text": "Heeft een moedervlekje links bovenin zijn lip"},
+   "must_include": {"state": "answered", "value": "dat Levi altijd geliefd zal blijven en dat hij zich geen zorgen hoeft te maken daarover", "source_text": "dat Levi altijd geliefd zal blijven en dat hij zich geen zorgen hoeft te maken daarover"},
+   "must_avoid": {"state": "answered", "value": "Dat een nieuw zusje niet altijd even leuk is, maar dat we het samen fijn maken. Wel realistische verwachtingen dus.", "source_text": "Dat een nieuw zusje niet altijd even leuk is, maar dat we het samen fijn maken. Wel realistische verwachtingen dus."}
+  },
+  "summary_confirmed": true
+ },
+ "confirmed_additions": {
+  "answers": {
+   "usage_moment": {"state": "answered", "value": "tell_news"},
+   "wish_interpretations": {"state": "answered", "value": [{"field": "must_avoid", "source_text": "Dat een nieuw zusje niet altijd even leuk is, maar dat we het samen fijn maken. Wel realistische verwachtingen dus.", "interpretation": "Warm en positief, met realistische babybehoeften (huilen, slapen en drinken mogen eerlijk voorkomen); geen nadruk op lastige momenten en geen verzonnen jaloezie.", "confirmed": true}]},
+   "appearance.hair_color": {"state": "design_freely"},
+   "illustrative_design_consent": {"state": "answered", "value": [{"subject": "child", "consent": "yes"}, {"subject": "mama", "consent": "yes"}, {"subject": "papa", "consent": "yes"}, {"subject": "opa", "consent": "yes"}, {"subject": "oma", "consent": "yes"}]}
+  },
+  "summary_confirmed_at": "2026-12-18T10:00:00Z"
+ },
+ "earlier_submissions": [
+  {
+   "intake_version": 1,
+   "drop_answers": ["special_moment", "special_moment_with"],
+   "replace_answers": {
+    "interests": {"state": "answered", "value": [{"source_text": "buiten spelen", "normalized": "buiten spelen"}, {"source_text": "bouwen", "normalized": "bouwen"}], "source_text": "buiten spelen, bouwen"}
+   },
+   "note": "Testaanname (spec 01 §7.6): versie 1 = versie 2 zonder de eigen interesse \"met lego spelen\" en zonder het bijzondere moment; nooit bevestigd, dus zonder samenvatting."
+  }
+ ],
+ "counterexamples": [],
+ "expected": {
+  "original": {"outcome": "needs_input", "reason": "Levi weet het nog niet en er is geen gebruiksmoment (onthullingspoort); de wens onder \"vermijden\" is ambigu; haarkleur en het uiterlijk van het gezin ontbreken; de bevestiging uit het prototype dekt de uitleg, de visuele keuzes en het gebruiksmoment niet (geen hash, WR-12).", "rules": ["IV-10", "IV-07", "IV-11", "IV-13", "IV-15"], "questions": ["aankondigen met het boek of pas daarna", "de uitleg van de wens"], "notes": "IV-11 geldt de wens bij must_avoid; de wens bij must_include heeft geen uitleg nodig (spec 01 §7.9). summary_confirmed is true zonder summary_content_hash: telt niet als bevestiging van contract 1.1. Versie 1 van de inzending staat in earlier_submissions."},
+  "confirmed": {"outcome": "pass", "reason": "De bevestigde testvariant lost elk open punt van het oorspronkelijke profiel op; de samenvatting is bevestigd en de hash hoort bij deze antwoorden.", "rules": [], "questions": [], "notes": "De zijde van de moedervlek is bevestigd: links, gezien vanuit Levi zelf (het contract heeft daar geen eigen veld voor; links en rechts gelden altijd vanuit het kind). \"Opa en/of oma\" en de ontmoeting thuis blijven plannen; de zorgen blijven verwachtingen van de ouders."}
+ }
+}

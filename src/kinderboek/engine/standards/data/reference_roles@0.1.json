@@ -1,0 +1,35 @@
+{
+ "key": "reference_roles",
+ "version": "0.1",
+ "status": "provisional",
+ "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 11 punt 18 en §10.8; docs/specs/04-externe-diensten.md §2.2 (Referentiebeelden); docs/ONTWERP-PRODUCTIE-ENGINE.md §5.4",
+ "data": {
+  "order": ["STYLE_MASTER", "LAYOUT_MASTER", "CHARACTER", "LOCATION", "OBJECT", "PREVIOUS_SPREAD"],
+  "max_per_request": 14,
+  "max_per_role": {"CHARACTER": 4, "OBJECT": 10},
+  "object_limit_includes": ["STYLE_MASTER", "LAYOUT_MASTER", "LOCATION", "OBJECT", "PREVIOUS_SPREAD"],
+  "drop_order": ["PREVIOUS_SPREAD", "OBJECT"],
+  "never_drop": ["STYLE_MASTER", "LAYOUT_MASTER", "CHARACTER"],
+  "when_still_too_many": "stop_for_human",
+  "scene_subjects_only": true,
+  "record_omitted": true,
+  "list_in_prompt": "per beeld een volgnummer, de rol en de versie, in dezelfde volgorde als waarin de beelden meegaan",
+  "limits_basis": {
+   "status": "VERIFIED",
+   "models": ["gemini-nano-banana-3", "gemini-nano-banana-2.1"],
+   "fact": "Tot 14 referentiebeelden per verzoek; daarvan tot 10 voorwerpen en tot 4 \"consistent characters\", bij Nano Banana 3 en 2.1",
+   "source": "docs/specs/04-externe-diensten.md §2.2, tabel Referentiebeelden (gelezen 18-12-2026)"
+  },
+  "object_limit_basis": {
+   "status": "HYPOTHESE",
+   "reading": "10 + 4 = 14: alles wat geen personage is (masters, locatie, voorwerpen, eerdere spreads) telt bij de grens van 10. Een voorzichtige lezing: zo gaat er nooit meer mee dan het model aanneemt.",
+   "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 11 punt 18 ('Onzeker: of de twee masters meetellen bij de grens van 10 voor voorwerpen')"
+  },
+  "rules": [
+   "Per spread gaan alleen de referenties mee van wie en wat in die scène voorkomt.",
+   "Passen ze dan nog niet, dan vallen eerst de eerdere spreads af en daarna de voorwerpen (drop_order); de engine legt vast wat is weggelaten.",
+   "Masters en personages vallen nooit af. Past het daarna nog niet (bijvoorbeeld meer dan 4 personages in één scène), dan stopt de generatie met een melding en beslist een mens (when_still_too_many).",
+   "De adapter legt per verzoek vast hoeveel beelden in welke rol zijn meegegaan."
+  ]
+ }
+}
