@@ -500,7 +500,13 @@ def history_tables(conn: sqlite3.Connection) -> list[str]:
 #: Sinds migratie 0006 hoort daar bij de documenten (``artifacts``) ook ``artifacts_version_sequence`` bij:
 #: een nieuwe versie krijgt het volgende nummer, dus ook die trigger weigert een kopie van een bestaande
 #: versie (en gaat zelfs eerder af). Zonder hem weg te halen zou de aanval op de tweeling nooit slagen.
-REPLACE_GUARDS = ("_no_replace", "_id_ascending", "_version_sequence")
+#: Sinds de herstelronde van S0 gaan ook de triggers ``<tabel>_initial_status`` weg. Die horen niet bij de
+#: bewaking tegen vervangen, maar een kopie van een rij in een latere toestand (een lopende productie, een
+#: afgeronde aanroep, een vrijgegeven master) is ook een nieuwe rij in een latere toestand, en die weigert de
+#: begintoestand al, wat er ook vervangen wordt. Op de echte database gaat de bewaking tegen vervangen als
+#: eerste af (migratie 0006 maakt de begintoestand eerder aan, en SQLite laat de laatst aangemaakte trigger
+#: als eerste afgaan); de tests controleren dat aan de melding.
+REPLACE_GUARDS = ("_no_replace", "_id_ascending", "_version_sequence", "_initial_status")
 
 #: Wie een rij van migratie 0006 vervangt via een van deze unieke sleutels, krijgt een eigen melding (zonder
 #: "kan niet worden vervangen"): de regels "hooguit één" (een partiële unieke index) zeggen wat er al is, en
@@ -876,12 +882,17 @@ def test_new_rows_cannot_get_an_id_below_one(world: SimpleNamespace) -> None:
             shape = shape_of(conn, table)
             changed, where, complete = sidestep(shape, None)
             rowid, values = rows_of(conn, shape, " AND ".join(where) or "1")[0]
+            # Een nieuwe rij begint in de begintoestand van zijn statusmachine (migratie 0006); de kopie dus ook.
+            values = rows.as_new(conn, table, values)
             data = tuple(changed.get(column, values[column]) for column in shape.data_columns)
-            for new_id in (0, -1, -5):
-                for verb in ("INSERT INTO", "INSERT OR REPLACE INTO"):
-                    message = refused(conn, insert_sql(verb, table, ["rowid", *shape.data_columns]), (new_id, *data))
-                    if complete:
-                        assert message == f"{table}: een id moet 1 of hoger zijn", message
+            with undone(conn):
+                make_room(conn, world, table)
+                for new_id in (0, -1, -5):
+                    for verb in ("INSERT INTO", "INSERT OR REPLACE INTO"):
+                        sql = insert_sql(verb, table, ["rowid", *shape.data_columns])
+                        message = refused(conn, sql, (new_id, *data))
+                        if complete:
+                            assert message == f"{table}: een id moet 1 of hoger zijn", message
         # De koppeltabel zonder id-kolom: een nieuwe, geldige koppeling met een rowid onder de 1.
         message = refused(
             conn,
@@ -986,6 +997,26 @@ class Flip:
         return first if self.calls % 2 else second
 
 
+def make_room(conn: sqlite3.Connection, world: SimpleNamespace, table: str) -> None:
+    """Plaats voor een nieuwe rij in de begintoestand, zoals de keten die maakt; gebruik binnen ``undone``.
+
+    Een nieuwe productie begint in de wachtrij, en een project heeft hooguit één productie die niet is
+    afgerond of geannuleerd. Een nieuwe uitvoering begint als 'running', bij een lopende stap zonder lopende
+    uitvoering. In deze wereld heeft elk project een lopende productie met een lopende uitvoering. Hier gaat
+    het werk aan het boek van Mila daarom eerst opzij, langs de toegestane overgangen: de uitvoering wordt
+    onderbroken, en voor een nieuwe productie gaat de stap terug naar 'pending' en wordt de productie
+    geannuleerd. Andere tabellen hebben geen plaats nodig.
+    """
+    if table not in ("production_jobs", "step_runs"):
+        return
+    production = world.mila.production
+    (step_id,) = conn.execute("SELECT step_id FROM step_runs WHERE id = ?", (production.run,)).fetchone()
+    rows.advance(conn, "step_runs", production.run, "interrupted")
+    if table == "production_jobs":
+        rows.advance(conn, "production_steps", step_id, "pending")
+        rows.advance(conn, "production_jobs", production.job, "cancelled")
+
+
 def valid_new_row(conn: sqlite3.Connection, shape: Shape, world: SimpleNamespace) -> tuple:
     """De waarden (zonder id) van een rij die gewoon toegevoegd mag worden: nergens een botsing."""
     changed, where, complete = sidestep(shape, None)
@@ -1000,6 +1031,9 @@ def valid_new_row(conn: sqlite3.Connection, shape: Shape, world: SimpleNamespace
         return tuple(world.mila.stopped.id if column == "attempt_id" else values[column] for column in shape.data_columns)
     if complete:
         _rowid, values = rows_of(conn, shape, " AND ".join(where) or "1")[0]
+        # Sinds de herstelronde van S0 begint een nieuwe rij met een status in de begintoestand van zijn
+        # statusmachine; voor een productie en een uitvoering moet er dan ook plaats zijn (``make_room``).
+        values = rows.as_new(conn, shape.name, values)
         return tuple(changed.get(column, values[column]) for column in shape.data_columns)
     # De enige tabel waar een kopie van een rij niet volstaat: de sleutel bestaat uit alleen verwijzingen.
     assert shape.name == "scene_version_entities", shape.name
@@ -1026,37 +1060,43 @@ def test_id_that_changes_between_two_evaluations_cannot_replace_a_row(world: Sim
             data = valid_new_row(conn, shape, world)
             rowids = [row[0] for row in before[table]]
             assert len(rowids) >= 2, table
-            for victim in (min(rowids), max(rowids)):  # de oudste rij en de rij met het hoogste id
-                expected = dict(zip(shape.data_columns, data, strict=True))
-                if shape.id_column:
-                    expected[shape.id_column] = victim
-                for name in ([shape.id_column] if shape.id_column else []) + list(ROWID_NAMES):
-                    for verb in ("INSERT OR REPLACE INTO", "REPLACE INTO"):
-                        for seen_by_the_trigger in (max(rowids) + 1000, None):  # een vrij id, of nog geen id
-                            columns = ", ".join(shape.data_columns)
-                            marks = ", ".join("?" * len(shape.data_columns))
-                            sql = f"{verb} {table} ({name}, {columns}) VALUES (flip(?, ?), {marks})"
-                            params = (seen_by_the_trigger, victim, *data)
+            with undone(conn), undone(twin):
+                # Plaats voor een nieuwe productie of uitvoering, op beide databases hetzelfde (zie make_room).
+                make_room(conn, world, table)
+                make_room(twin, world, table)
+                for victim in (min(rowids), max(rowids)):  # de oudste rij en de rij met het hoogste id
+                    expected = dict(zip(shape.data_columns, data, strict=True))
+                    if shape.id_column:
+                        expected[shape.id_column] = victim
+                    for name in ([shape.id_column] if shape.id_column else []) + list(ROWID_NAMES):
+                        for verb in ("INSERT OR REPLACE INTO", "REPLACE INTO"):
+                            for seen_by_the_trigger in (max(rowids) + 1000, None):  # een vrij id, of nog geen id
+                                columns = ", ".join(shape.data_columns)
+                                marks = ", ".join("?" * len(shape.data_columns))
+                                sql = f"{verb} {table} ({name}, {columns}) VALUES (flip(?, ?), {marks})"
+                                params = (seen_by_the_trigger, victim, *data)
 
-                            # Zonder de controle achteraf: de bestaande rij is vervangen (er is geen rij bijgekomen).
-                            twin_flip.calls = 0
-                            with undone(twin):
-                                twin.execute(sql, params)
-                                assert twin_flip.calls == 2
-                                assert rows_of(twin, shape, f"rowid = {victim}") == [(victim, expected)], (table, sql)
-                                assert len(rows_of(twin, shape)) == len(rowids)
+                                # Zonder de controle achteraf: de bestaande rij is vervangen (er is geen rij
+                                # bijgekomen).
+                                twin_flip.calls = 0
+                                with undone(twin):
+                                    twin.execute(sql, params)
+                                    assert twin_flip.calls == 2
+                                    replaced = rows_of(twin, shape, f"rowid = {victim}")
+                                    assert replaced == [(victim, expected)], (table, sql)
+                                    assert len(rows_of(twin, shape)) == len(rowids)
 
-                            # Met de controle achteraf: geweigerd, en om de goede reden.
-                            flip.calls = 0
-                            message = refused(conn, sql, params)
-                            assert flip.calls == 2
-                            # "een bestaande?": sinds migratie 0006 ook "een bestaand oordeel" (qa_labels).
-                            assert re.fullmatch(
-                                rf"{table}: een nieuw (id|rowid) moet hoger zijn dan elk bestaand (id|rowid);"
-                                r" een bestaande? \w+ kan niet worden vervangen",
-                                message,
-                            ), (sql, message)
-                            attempts += 1
+                                # Met de controle achteraf: geweigerd, en om de goede reden.
+                                flip.calls = 0
+                                message = refused(conn, sql, params)
+                                assert flip.calls == 2
+                                # "een bestaande?": sinds migratie 0006 ook "een bestaand oordeel" (qa_labels).
+                                assert re.fullmatch(
+                                    rf"{table}: een nieuw (id|rowid) moet hoger zijn dan elk bestaand (id|rowid);"
+                                    r" een bestaande? \w+ kan niet worden vervangen",
+                                    message,
+                                ), (sql, message)
+                                attempts += 1
         assert dump(conn) == before
     assert attempts > 400
     assert backend.check_integrity() == []
@@ -1135,11 +1175,13 @@ def test_sqlite_evaluates_the_id_of_a_new_row_twice_and_everything_else_once(wor
             columns = ", ".join(shape.data_columns)
             marks = ", ".join(["tick(?, ?)"] * (len(shape.data_columns) + 1))
             params = [part for pair in zip(["id", *shape.data_columns], [new_id, *data], strict=True) for part in pair]
-            for verb in ("INSERT INTO", "INSERT OR REPLACE INTO"):
-                counts.clear()
-                with undone(conn):
-                    conn.execute(f"{verb} {table} (rowid, {columns}) VALUES ({marks})", params)
-                assert counts == {"id": 2, **dict.fromkeys(shape.data_columns, 1)}, (table, verb, counts)
+            with undone(conn):
+                make_room(conn, world, table)  # plaats voor een nieuwe productie of uitvoering
+                for verb in ("INSERT INTO", "INSERT OR REPLACE INTO"):
+                    counts.clear()
+                    with undone(conn):
+                        conn.execute(f"{verb} {table} (rowid, {columns}) VALUES ({marks})", params)
+                    assert counts == {"id": 2, **dict.fromkeys(shape.data_columns, 1)}, (table, verb, counts)
 
         # UPDATE: alleen te meten waar niet elke wijziging al wordt geweigerd.
         guarded = [row[0] for row in conn.execute("SELECT tbl_name FROM sqlite_master WHERE name LIKE '%id_immutable'")]

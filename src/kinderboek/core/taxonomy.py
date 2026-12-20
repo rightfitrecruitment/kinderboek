@@ -1345,6 +1345,21 @@ IMPROVEMENT_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "rejected": (),
 }
 
+# --- De begintoestand ----------------------------------------------------------------------------
+
+#: Per tabel met een status: de toestand waarin een nieuwe rij altijd begint (ontwerp §3). Elke andere
+#: toestand loopt via de overgangen hierboven, met hun voorwaarden. De database weigert een nieuwe rij in
+#: een andere toestand (triggers ``<tabel>_initial_status`` van migratie 0006).
+INITIAL_STATUSES: dict[str, str] = {
+    "production_jobs": "queued",
+    "production_steps": "pending",
+    "step_runs": "running",
+    "provider_calls": "started",
+    "brand_masters": "imported",
+    "project_references": "candidate",
+    "improvement_candidates": "proposed",
+}
+
 # ----------------------------------------------------------------------------
 # Logboek
 # ----------------------------------------------------------------------------

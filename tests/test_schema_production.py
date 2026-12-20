@@ -2,16 +2,25 @@
 
 Wat deze tests bewijzen, op een database met de echte migraties en fictieve gegevens:
 
-1. **Elke trigger van 0006 weigert met zijn eigen melding** (105 triggers, samen 181 meldingen). Per
+1. **Elke trigger van 0006 weigert met zijn eigen melding** (115 triggers, samen 206 meldingen). Per
    melding een proef: eerst een geldige uitgangssituatie, dan één opdracht die precies die regel
    overtreedt. Daarna gaat de trigger binnen de proef weg en volgt dezelfde opdracht nog eens: dan komt
-   die melding niet meer. Zo is zeker dat juist deze trigger weigerde.
+   die melding niet meer. Zo is zeker dat juist deze trigger weigerde. Elke regel van deel 7 die het doel
+   van een verwijzing opzoekt, weigert ook een verwijzing naar iets dat niet bestaat (op een kale
+   verbinding, ``foreign_keys`` uit).
 2. **De CHECK-regels** van de nieuwe tabellen weigeren wat ze moeten weigeren.
-3. **De sleutels in de database zijn die van ``core/taxonomy.py``**: elke CHECK-lijst en elke tabel met
-   statusovergangen, gelezen uit het schema zoals SQLite het bewaart. Daarnaast lukt elke toegestane
-   statusovergang en weigert elke andere.
+3. **De sleutels in de database zijn die van ``core/taxonomy.py``**: elke CHECK-lijst, elke tabel met
+   statusovergangen en de begintoestand per tabel, gelezen uit het schema zoals SQLite het bewaart.
+   Daarnaast lukt elke toegestane statusovergang en weigert elke andere, en begint een nieuwe rij altijd
+   in de begintoestand: een latere status bereikt een rij alleen langs de overgangen.
 4. **Geschiedenis** (geen DELETE, geen REPLACE, een id dat stijgt), **het budget van het project**
    (opgeteld over producties) en **schrijven alleen binnen een lopende uitvoering**.
+   **Wat een trigger ziet, is wat er wordt geschreven**: NULL in een kolom met een standaardwaarde (die
+   SQLite bij INSERT OR REPLACE en UPDATE OR REPLACE pas ná de triggers door die standaardwaarde vervangt)
+   wordt in een nieuwe rij, in de status van een tabel met statusovergangen en bij drie regels van ronde 1
+   (deel 10) geweigerd, zodat een rij zo niet alsnog wordt vervangen en geen regel wordt overgeslagen. Elke
+   andere kolom met een standaardwaarde leest geen trigger vóór het schrijven, of NULL laat daar niets door
+   wat de standaardwaarde zelf niet doorlaat (in alle tabellen, ook die van ronde 1).
 5. **De database blijft heel**: ``integrity_check``, ``foreign_key_check`` en ``Backend.check_integrity``,
    op een nieuwe database, op een gevulde database en na de migratie van een database van ronde 1.
 
@@ -23,20 +32,28 @@ op een kale verbinding beproefd. Alle gegevens zijn fictief.
 
 from __future__ import annotations
 
+import doctest
+import enum
+import json
 import re
 import sqlite3
+import sys
+from collections import OrderedDict, namedtuple
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import schema_rows as rows
-from engine_helpers import core_export, make_book
+from engine_helpers import confirm_spec, core_export, make_book
 from helpers import png_bytes
 
-from kinderboek.core import Backend, ValidationError, taxonomy
+from kinderboek.core import Backend, ValidationError, canonical, taxonomy
 from kinderboek.core import db as db_module
 from kinderboek.core.canonical import canonical_json, sha256_bytes, sha256_json, sha256_text
 from kinderboek.core.db import utc_now
@@ -131,6 +148,14 @@ ID_IMMUTABLE = (
 )
 
 _RAISE_RE = re.compile(r"RAISE\(ABORT, '([^']*)'\)")
+
+#: De melding (na "<tabel>: ") waarmee ``<tabel>_no_replace`` NULL weigert in een kolom met NOT NULL en een
+#: standaardwaarde (migratie 0006, deel 3; bevinding N1 van de controle van de herstelronde van S0).
+NULL_IN_A_DEFAULT = "een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde"
+#: Hetzelfde voor de soort en de versie van een export, in ``book_exports_kind_rules`` (deel 8).
+EXPORT_NULL = (
+    "book_exports: de soort en de versie van het boek kunnen niet NULL zijn; laat de kolom weg of geef een waarde"
+)
 
 
 # ----------------------------------------------------------------------------
@@ -401,16 +426,26 @@ def set_job_status(conn: sqlite3.Connection, job_id: int, status: str) -> None:
 
 # --- Een nieuwe, geldige rij per tabel, en een bestaande ------------------------------------------
 
+def free_running_step(c: sqlite3.Connection, w: SimpleNamespace) -> int:
+    """Een nieuwe lopende stap in de lopende productie van A, nog zonder uitvoering (een eigen referentie)."""
+    scope = f"ref:VRIJ-{rows.next_number(c, 'production_steps', 'id')}"
+    return rows.step(c, w.a.job, "references", scope=scope, status="running")
+
+
 #: Een nieuwe rij die elke regel van 0006 doorlaat. Extra kolommen (zoals ``id``) gaan mee.
+#: Een nieuwe productie begint in de wachtrij (migratie 0006); A heeft al een lopende, dus komt hij in C.
+#: Een nieuwe uitvoering begint als 'running' bij een stap zonder lopende uitvoering: een eigen, nieuwe stap.
 FRESH: dict[str, Callable[..., int]] = {
     "intake_submissions": lambda c, w, **k: rows.submission(c, w.a.project, external_id=w.a.external_id, **k),
-    "production_jobs": lambda c, w, **k: rows.job(c, w.a.project, w.a.submission, status="cancelled", **k),
+    "production_jobs": lambda c, w, **k: rows.job(
+        c, w.c.project, _submission_of(c, w.c.project), status="cancelled", **k
+    ),
     "production_job_configs": lambda c, w, **k: rows.job_config(c, w.a.job, **k),
     "project_budgets": lambda c, w, **k: rows.project_budget(c, w.a.project, **k),
     "production_steps": lambda c, w, **k: rows.step(
         c, w.a.job, "references", scope=f"ref:PROEF-{rows.next_number(c, 'production_steps', 'id')}", **k
     ),
-    "step_runs": lambda c, w, **k: rows.run(c, w.a.step, status="interrupted", **k),
+    "step_runs": lambda c, w, **k: rows.run(c, free_running_step(c, w), status="interrupted", **k),
     "provider_calls": lambda c, w, **k: rows.call(c, w.a.run, **k),
     "artifacts": lambda c, w, **k: rows.artifact(c, w.a.project, "story_brief", **k),
     "qa_results": lambda c, w, **k: rows.qa_result(c, w.a.run, **k),
@@ -421,6 +456,25 @@ FRESH: dict[str, Callable[..., int]] = {
         c, w.a.project, "PROEF-NIEUW", "character", w.a.ref_image, **k
     ),
     "improvement_candidates": lambda c, w, **k: rows.improvement(c, w.a.project, **k),
+}
+
+#: Per tabel een kolom met een standaardwaarde die de bouwer van ``FRESH`` in de eerste INSERT zet (bij een
+#: stap: de stand van een nieuwe stap, die in één INSERT gaat). NULL daarin weigert ``<tabel>_no_replace``.
+NULL_PROBE_COLUMN = {
+    "intake_submissions": "received_by",
+    "production_jobs": "created_by",
+    "production_job_configs": "change_note",
+    "project_budgets": "note",
+    "production_steps": "outputs",
+    "step_runs": "inputs",
+    "provider_calls": "endpoint",
+    "artifacts": "sources",
+    "qa_results": "expected",
+    "qa_labels": "rule_id",
+    "book_reviews": "note",
+    "brand_masters": "rights_note",
+    "project_references": "created_by",
+    "improvement_candidates": "target_ref",
 }
 
 #: Een bestaande rij per tabel. Waar de stand nog mag wijzigen, is het een open rij (een lopende
@@ -474,6 +528,13 @@ def _id_exists(table: str):
     return lambda c, w: lambda: FRESH[table](c, w, id=EXISTING[table](w))
 
 
+def _null_in_a_column_with_a_default(table: str):
+    # Een gewone INSERT: de trigger gaat vóór de NOT NULL-regel van SQLite. Zonder de trigger komt dus
+    # "NOT NULL constraint failed", en bij INSERT OR REPLACE de standaardwaarde (zie
+    # test_null_in_a_column_with_a_default_is_refused).
+    return lambda c, w: lambda: FRESH[table](c, w, **{NULL_PROBE_COLUMN[table]: None})
+
+
 def _helper_row_missing(table: str):
     def build(c, w):
         # Een beschadigde database nabootsen: de regel van deze tabel in de hulptabel is weg.
@@ -517,6 +578,7 @@ for _table in PRODUCTION_TABLES:
             f"{_table}: dit id bestaat al; {_noun} kan niet worden vervangen",
             _id_exists(_table),
         ),
+        Probe(f"{_table}_no_replace", f"{_table}: {NULL_IN_A_DEFAULT}", _null_in_a_column_with_a_default(_table)),
         Probe(
             f"{_table}_id_ascending",
             f"{_table}: de hulptabel id_watermarks mist de regel voor deze tabel; er kan niets worden toegevoegd",
@@ -637,7 +699,9 @@ def same_master_version_again(c, w):
 
 @probe("brand_masters_no_replace", "brand_masters: deze master heeft al een vrijgegeven versie")
 def second_released_version_of_a_master(c, w):
-    return lambda: rows.brand_master(c, "PROEF-STIJL", "style_master", status="released", **w.masters.file)
+    # Een kale INSERT van een vrijgegeven versie (de weg van deel 3). Langs de overgangen zou de
+    # vrijgave een UPDATE zijn, en dan weigert brand_masters_one_released_on_update (zie hieronder).
+    return lambda: rows.brand_master(c, "PROEF-STIJL", "style_master", status="released", direct=True, **w.masters.file)
 
 
 @probe(
@@ -646,6 +710,78 @@ def second_released_version_of_a_master(c, w):
 )
 def same_reference_version_again(c, w):
     return lambda: rows.project_reference(c, w.a.project, "CHILD-MAIN", "character", w.a.ref_image, version_no=1)
+
+
+# --- deel 3: de begintoestand (bevindingen F1 en F2 van de controle van S0) -------------------------
+# Een kale INSERT in een latere toestand, die verder elke regel doorstaat. Vóór de herstelronde nam de
+# database zo'n rij aan: een stap die al liep in een geannuleerde productie (F1), een productie die meteen
+# was afgerond (F2). Zie ook test_every_new_row_starts_in_the_initial_state.
+
+
+@probe(
+    "production_jobs_initial_status",
+    "production_jobs: een nieuwe productie begint altijd in de wachtrij; elke volgende status loopt via een"
+    " toegestane overgang",
+)
+def production_that_is_finished_from_the_start(c, w):
+    return lambda: rows.job(c, w.c.project, _submission_of(c, w.c.project), status="completed", direct=True)
+
+
+@probe(
+    "production_steps_initial_status",
+    "production_steps: een nieuwe stap begint altijd als nog niet begonnen; starten kan alleen binnen een lopende"
+    " productie",
+)
+def step_that_runs_in_a_cancelled_production(c, w):
+    return lambda: rows.step(c, w.a.old_job, "story_brief", status="running", direct=True)
+
+
+@probe(
+    "step_runs_initial_status",
+    "step_runs: een nieuwe uitvoering begint altijd als bezig; afronden is een aparte wijziging",
+)
+def run_that_is_finished_from_the_start(c, w):
+    step = free_running_step(c, w)
+    return lambda: rows.run(c, step, status="succeeded", direct=True)
+
+
+@probe(
+    "provider_calls_initial_status",
+    "provider_calls: een aanroep wordt vastgelegd vóór het versturen, als verstuurd; afronden is een aparte"
+    " wijziging",
+)
+def call_booked_after_the_fact(c, w):
+    return lambda: rows.call(c, w.a.run, role="achteraf", status="succeeded", direct=True)
+
+
+@probe(
+    "brand_masters_initial_status",
+    "brand_masters: een nieuwe master begint altijd als geïmporteerd; vrijgeven of intrekken is een aparte"
+    " wijziging",
+)
+def master_released_on_import(c, w):
+    return lambda: rows.brand_master(
+        c, "PROEF-METEEN-VRIJ", "style_master", status="released", direct=True, **w.masters.file
+    )
+
+
+@probe(
+    "project_references_initial_status",
+    "project_references: een nieuwe referentie begint altijd als kandidaat; een besluit is een aparte wijziging",
+)
+def reference_approved_on_arrival(c, w):
+    return lambda: rows.project_reference(
+        c, w.a.project, "PROEF-METEEN", "character", w.a.ref_image, status="approved", direct=True
+    )
+
+
+@probe(
+    "improvement_candidates_initial_status",
+    "improvement_candidates: een nieuwe verbeterkandidaat begint altijd als voorgesteld; een besluit is een"
+    " aparte wijziging",
+)
+def improvement_released_without_a_trial(c, w):
+    return lambda: rows.improvement(c, w.a.project, status="released", direct=True)
 
 
 # --- deel 3 en 4: wat vastligt ---------------------------------------------------------------------
@@ -768,7 +904,7 @@ def proposal_released_without_a_trial(c, w):
     return lambda: c.execute(
         "UPDATE improvement_candidates SET status = 'released', decided_by = ?, decided_at = ?, test_evidence = ?"
         " WHERE id = ?",
-        (rows.TESTER, utc_now(), canonical_json([{"test": "fictieve proef"}]), w.a.improvement),
+        (rows.TESTER, utc_now(), canonical_json(rows.TEST_EVIDENCE), w.a.improvement),
     )
 
 
@@ -802,12 +938,26 @@ def production_back_to_the_queue_while_a_step_runs(c, w):
     return lambda: set_job_status(c, w.a.job, "queued")
 
 
+def awaiting_job(c: sqlite3.Connection, w: SimpleNamespace, *decisions: str) -> int:
+    """Een productie in C die wacht op beoordeling, zoals de keten hem daar brengt (migratie 0006: een nieuwe
+    productie begint in de wachtrij): lopend, dan een review-PDF van deze productie en de gegeven
+    beoordelingen (in deze volgorde), dan de overgang naar "wacht op beoordeling"."""
+    job = running_job(c, w.c.project)
+    side = SimpleNamespace(**{**vars(w.a), "project": w.c.project})
+    version = sha256_text("het boek van project C")
+    export(c, side, "review", version)
+    for decision in decisions:
+        rows.book_review(c, w.c.project, decision, version)
+    rows.advance(c, "production_jobs", job, "awaiting_human_review")
+    return job
+
+
 @probe(
     "production_jobs_status_requirements",
     "production_jobs: goedgekeurd kan alleen als de laatste beoordeling van het boek een goedkeuring is",
 )
 def approved_without_an_approval(c, w):
-    job = rows.job(c, w.c.project, _submission_of(c, w.c.project), status="awaiting_human_review")
+    job = awaiting_job(c, w)
     return lambda: set_job_status(c, job, "approved")
 
 
@@ -818,12 +968,7 @@ def approved_without_an_approval(c, w):
 def approved_after_the_approval_was_overtaken(c, w):
     # Project C: eerst goedgekeurd, daarna vraagt een nieuwere beoordeling om wijzigingen. De laatste
     # beoordeling telt, niet of er ooit een goedkeuring was.
-    side = SimpleNamespace(**{**vars(w.a), "project": w.c.project})
-    version = sha256_text("het boek van project C")
-    export(c, side, "review", version)
-    rows.book_review(c, w.c.project, "approved", version)
-    rows.book_review(c, w.c.project, "changes_requested", version)
-    job = rows.job(c, w.c.project, _submission_of(c, w.c.project), status="awaiting_human_review")
+    job = awaiting_job(c, w, "approved", "changes_requested")
     return lambda: set_job_status(c, job, "approved")
 
 
@@ -832,7 +977,7 @@ def approved_after_the_approval_was_overtaken(c, w):
     "production_jobs: herzien kan alleen als de laatste beoordeling van het boek om wijzigingen vraagt",
 )
 def revision_without_a_request(c, w):
-    job = rows.job(c, w.c.project, _submission_of(c, w.c.project), status="awaiting_human_review")
+    job = awaiting_job(c, w)
     return lambda: set_job_status(c, job, "revision_requested")
 
 
@@ -1227,6 +1372,11 @@ def export_of_an_unknown_kind(c, w):
     return lambda: rows.insert(c, "export_attempts", attempt)
 
 
+@probe("book_exports_kind_rules", EXPORT_NULL)
+def review_pdf_with_a_version_of_null(c, w):
+    return lambda: export(c, w.a, "review", None)
+
+
 VERSION_OF_THE_BOOK = (
     "book_exports: een review-PDF en een vrijgegeven boek dragen de versie van het boek (sha256 in kleine letters)"
 )
@@ -1374,6 +1524,62 @@ def archive_a_reference_in_a_completed_project(c, w):
     return lambda: c.execute("UPDATE project_references SET is_archived = 1 WHERE id = ?", (w.a.ref,))
 
 
+# --- deel 10: ronde 1, geen NULL waar een regel van 0004 of 0005 kijkt (bevinding N3) ----------------
+
+PROJECT_STATUS_NULL = "projects: een status kan niet NULL zijn; deze statusovergang is niet toegestaan"
+PROMPT_STATUS_NULL = "prompt_versions: een status kan niet NULL zijn; deze statusovergang is niet toegestaan"
+SPEC_NULL = (
+    "print_spec_versions: de bevestiging en de naam van wie bevestigde kunnen niet NULL zijn; laat de kolom weg"
+    " of geef een waarde"
+)
+
+
+def prompt_version(conn: sqlite3.Connection, project_id: int, status: str) -> int:
+    """Een nieuwe prompt met versie 1 in ``status``, langs de overgangen van migratie 0004."""
+    now = utc_now()
+    prompt = rows.insert(conn, "prompts", {"project_id": project_id, "name": "Fictieve prompt", "created_at": now})
+    version = rows.insert(
+        conn,
+        "prompt_versions",
+        {"prompt_id": prompt, "version_no": 1, "text": "Een fictieve prompttekst", "created_at": now},
+    )
+    path = {"experimental": [], "approved": ["approved"], "superseded": ["approved", "superseded"]}
+    for step in path.get(status, [status]):
+        conn.execute("UPDATE prompt_versions SET status = ? WHERE id = ?", (step, version))
+    return version
+
+
+def print_spec(**columns: object) -> dict[str, object]:
+    """De waarden van versie 1 van fictieve, door een mens bevestigde maten van een fictief product."""
+    values: dict[str, object] = {
+        "product_id": "PROEF-PRODUCT",
+        "version_no": 1,
+        "data": "{}",
+        "is_confirmed": 1,
+        "source_note": "fictieve proef",
+        "created_by": rows.TESTER,
+        "created_at": utc_now(),
+    }
+    return {**values, **columns}
+
+
+@probe("projects_status_not_null", PROJECT_STATUS_NULL)
+def completed_project_back_to_draft_through_null(c, w):
+    complete_project(c, w.c.project)
+    return lambda: c.execute("UPDATE OR REPLACE projects SET status = NULL WHERE id = ?", (w.c.project,))
+
+
+@probe("prompt_versions_status_not_null", PROMPT_STATUS_NULL)
+def approved_prompt_back_to_experimental_through_null(c, w):
+    version = prompt_version(c, w.c.project, "approved")
+    return lambda: c.execute("UPDATE OR REPLACE prompt_versions SET status = NULL WHERE id = ?", (version,))
+
+
+@probe("print_spec_versions_no_null", SPEC_NULL)
+def confirmed_print_spec_without_a_name_through_null(c, w):
+    return lambda: write_row(c, "INSERT OR REPLACE", "print_spec_versions", print_spec(created_by=None))
+
+
 def test_every_trigger_hit_with_own_message(world: SimpleNamespace) -> None:
     """Elke trigger van 0006 weigert met zijn eigen melding, en zonder die trigger komt die melding niet."""
     problems: list[str] = []
@@ -1397,15 +1603,281 @@ def test_every_trigger_hit_with_own_message(world: SimpleNamespace) -> None:
                         problems.append(f"{label}: dezelfde melding ook zonder deze trigger")
             hit.add((item.trigger, item.message))
     assert problems == []
-    assert len(triggers_of_0006()) == len(set(triggers_of_0006())) == 105
+    # Bijlage A van het ontwerp telt 105 triggers met 181 meldingen. De herstelronde van S0 (bevindingen F1
+    # en F2) voegde de 7 triggers <tabel>_initial_status toe, elk met één eigen melding: 112 en 188. De
+    # tweede herstelronde (bevinding N1) gaf de 14 triggers <tabel>_no_replace en book_exports_kind_rules elk
+    # één melding erbij, voor NULL in een kolom met een standaardwaarde, en (bevinding N3) deel 10 drie nieuwe
+    # triggers met elk één melding, voor NULL bij een regel van ronde 1: 115 triggers en 206 meldingen. Dat het
+    # er precies zoveel zijn als sqlite_master bevat, en dat elke melding hieronder is geraakt, blijft gelden.
+    assert len(triggers_of_0006()) == len(set(triggers_of_0006())) == 115
     assert {trigger for trigger, _ in expected} == set(triggers_of_0006())
-    assert len(expected) == 181
+    assert len(expected) == 206
+    assert sorted(trigger for trigger, message in expected if "NULL" in message) == sorted(
+        [f"{table}_no_replace" for table in PRODUCTION_TABLES]
+        + ["book_exports_kind_rules"]
+        + [trigger for trigger, _ in ROUND_1_NULL_GUARDS.values()]
+    )
+    assert sorted(name for name in triggers_of_0006() if name.endswith("_initial_status")) == sorted(
+        f"{table}_initial_status" for table in taxonomy.INITIAL_STATUSES
+    )
     assert sorted(expected - hit) == []  # elke melding van elke trigger is geraakt
     assert sorted(hit - expected) == []  # en geen proef rekent op een melding die niet bestaat
     # Alleen deze melding is met alle triggers erbij niet te bereiken (zie de proef zelf).
     assert [(item.trigger, item.without) for item in PROBES if item.without] == [
         ("artifacts_no_replace", ("artifacts_version_sequence",))
     ]
+
+
+# ----------------------------------------------------------------------------
+# Deel 7: het doel van een verwijzing moet bestaan (bevinding F3 van de controle van S0)
+# ----------------------------------------------------------------------------
+
+#: Een id dat in geen van de tabellen van ``LINK_TARGETS`` bestaat.
+NOTHING = 987_654
+
+#: De tabellen waar een verwijzing van deel 7 naar wijst.
+LINK_TARGETS = (
+    "intake_submissions",
+    "production_jobs",
+    "production_job_configs",
+    "production_steps",
+    "step_runs",
+    "provider_calls",
+    "artifacts",
+    "qa_results",
+    "book_reviews",
+    "images",
+    "scenes",
+    "issues",
+    "bible_entities",
+)
+
+#: Twee meldingen van deel 7 zoeken geen doel op dat kan ontbreken; zij hebben hun eigen proeven hierboven.
+NOT_A_LOOKUP = {
+    # Zoekt een nieuwere intakeversie (EXISTS); een inzending die niet bestaat, weigert de eerste melding al.
+    ("production_jobs_same_project", "production_jobs: er is een nieuwere intakeversie van deze inzending"),
+    # Vergelijkt twee verwijzingen van dezelfde rij: of de uitvoering en de productie bestaan, toetsen de
+    # eerste twee meldingen al. Hier telt de COALESCE als de productie leeg is (zie de proef
+    # document_of_a_run_without_a_production).
+    ("artifacts_same_project", "artifacts: de uitvoering hoort niet bij de productie van dit document"),
+}
+
+DANGLING: list[Probe] = []
+
+
+def dangling(trigger: str, message: str):
+    """Een proef: een nieuwe rij die naar ``NOTHING`` wijst, precies waar deze melding het doel opzoekt."""
+
+    def register(build):
+        DANGLING.append(Probe(trigger, message, build))
+        return build
+
+    return register
+
+
+@dangling("production_jobs_same_project", "production_jobs: de inzending hoort niet bij het project van deze productie")
+def production_for_an_order_that_does_not_exist(c, w):
+    return lambda: rows.job(c, w.c.project, NOTHING)
+
+
+@dangling("production_jobs_same_project", "production_jobs: de vervangen productie hoort niet bij hetzelfde project")
+def production_that_replaces_one_that_does_not_exist(c, w):
+    submission = _submission_of(c, w.c.project)
+    return lambda: rows.job(c, w.c.project, submission, supersedes_job_id=NOTHING)
+
+
+@dangling("production_steps_same_project", "production_steps: de productie hoort niet bij het project van deze stap")
+def step_of_a_production_that_does_not_exist(c, w):
+    return lambda: rows.step(c, w.a.job, "story_brief", job_id=NOTHING)
+
+
+@dangling("production_steps_same_project", "production_steps: de scène hoort niet bij het project van deze stap")
+def step_for_a_scene_that_does_not_exist(c, w):
+    return lambda: rows.step(c, w.a.job, "scene_art", scope=f"scene:{NOTHING}")
+
+
+@dangling("production_steps_same_project", "production_steps: de beoordeling hoort niet bij het project van deze stap")
+def step_for_a_review_that_does_not_exist(c, w):
+    return lambda: rows.step(c, w.a.job, "feedback", scope=f"review:{NOTHING}")
+
+
+@dangling(
+    "step_runs_same_project", "step_runs: de stap hoort niet bij de productie en het project van deze uitvoering"
+)
+def run_of_a_step_that_does_not_exist(c, w):
+    return lambda: rows.run(c, w.a.step, step_id=NOTHING)
+
+
+@dangling("step_runs_same_project", "step_runs: de instellingen horen niet bij de productie van deze uitvoering")
+def run_with_settings_that_do_not_exist(c, w):
+    step = free_running_step(c, w)
+    return lambda: rows.run(c, step, job_config_id=NOTHING)
+
+
+@dangling("provider_calls_same_project", "provider_calls: de productie hoort niet bij het project van deze aanroep")
+def call_booked_on_a_production_that_does_not_exist(c, w):
+    return lambda: rows.call(c, w.a.run, role="verwijzing", job_id=NOTHING)
+
+
+@dangling("provider_calls_same_project", "provider_calls: de uitvoering hoort niet bij de productie van deze aanroep")
+def call_in_a_run_that_does_not_exist(c, w):
+    return lambda: rows.call(c, w.a.run, role="verwijzing", step_run_id=NOTHING)
+
+
+@dangling("provider_calls_same_project", "provider_calls: de instellingen horen niet bij de productie van deze aanroep")
+def call_with_settings_that_do_not_exist(c, w):
+    return lambda: rows.call(c, w.a.run, role="verwijzing", job_config_id=NOTHING)
+
+
+@dangling("artifacts_same_project", "artifacts: de uitvoering hoort niet bij het project van dit document")
+def document_from_a_run_that_does_not_exist(c, w):
+    return lambda: rows.artifact(c, w.a.project, "story_brief", step_run_id=NOTHING, job_id=w.a.job)
+
+
+@dangling("artifacts_same_project", "artifacts: de productie hoort niet bij het project van dit document")
+def decision_about_a_production_that_does_not_exist(c, w):
+    return lambda: rows.artifact(c, w.a.project, "human_decision", job_id=NOTHING)
+
+
+@dangling("artifacts_same_project", "artifacts: de scène hoort niet bij het project van dit document")
+def document_about_a_scene_that_does_not_exist(c, w):
+    return lambda: rows.artifact(c, w.a.project, "scene_brief", scope=f"scene:{NOTHING}")
+
+
+@dangling("artifacts_same_project", "artifacts: het beeld hoort niet bij het project van dit document")
+def document_about_an_image_that_does_not_exist(c, w):
+    return lambda: rows.artifact(c, w.a.project, "image_qa_report", scope=f"image:{NOTHING}")
+
+
+@dangling("artifacts_same_project", "artifacts: de beoordeling hoort niet bij het project van dit document")
+def document_about_a_review_that_does_not_exist(c, w):
+    return lambda: rows.artifact(c, w.a.project, "feedback_analysis", scope=f"review:{NOTHING}")
+
+
+@dangling("qa_results_same_project", "qa_results: de uitvoering hoort niet bij het project van deze uitkomst")
+def outcome_from_a_run_that_does_not_exist(c, w):
+    return lambda: rows.qa_result(c, w.a.run, step_run_id=NOTHING)
+
+
+@dangling("qa_results_same_project", "qa_results: de aanroep hoort niet bij het project van deze uitkomst")
+def outcome_of_a_call_that_does_not_exist(c, w):
+    return lambda: rows.qa_result(c, w.a.run, provider_call_id=NOTHING)
+
+
+@dangling("qa_results_same_project", "qa_results: het beeld hoort niet bij het project van deze uitkomst")
+def outcome_about_an_image_that_does_not_exist(c, w):
+    return lambda: rows.qa_result(c, w.a.run, target_type="image", image_id=NOTHING)
+
+
+@dangling("qa_results_same_project", "qa_results: de scène hoort niet bij het project van deze uitkomst")
+def outcome_about_a_scene_that_does_not_exist(c, w):
+    return lambda: rows.qa_result(c, w.a.run, target_type="scene", scene_id=NOTHING)
+
+
+@dangling("qa_results_same_project", "qa_results: het document hoort niet bij het project van deze uitkomst")
+def outcome_about_a_document_that_does_not_exist(c, w):
+    return lambda: rows.qa_result(c, w.a.run, artifact_id=NOTHING)
+
+
+@dangling("qa_results_same_project", "qa_results: de fout hoort niet bij het beeld van deze uitkomst")
+def outcome_with_an_issue_that_does_not_exist(c, w):
+    return lambda: rows.qa_result(
+        c, w.a.run, target_type="image", image_id=w.a.image, outcome="finding", issue_id=NOTHING
+    )
+
+
+@dangling("qa_labels_same_project", "qa_labels: de uitkomst hoort niet bij het project van dit oordeel")
+def label_for_an_outcome_that_does_not_exist(c, w):
+    return lambda: rows.qa_label(c, w.a.project, "confirmed", qa_result_id=NOTHING)
+
+
+@dangling("qa_labels_same_project", "qa_labels: het beeld hoort niet bij het project van dit oordeel")
+def label_about_an_image_that_does_not_exist(c, w):
+    return lambda: rows.qa_label(c, w.a.project, "missed", image_id=NOTHING)
+
+
+@dangling("qa_labels_same_project", "qa_labels: de scène hoort niet bij het project van dit oordeel")
+def label_about_a_scene_that_does_not_exist(c, w):
+    return lambda: rows.qa_label(c, w.a.project, "missed", scene_id=NOTHING)
+
+
+@dangling("qa_labels_same_project", "qa_labels: de fout hoort niet bij het project van dit oordeel")
+def label_about_an_issue_that_does_not_exist(c, w):
+    return lambda: rows.qa_label(c, w.a.project, "missed", issue_id=NOTHING)
+
+
+@dangling("book_reviews_same_project", "book_reviews: de productie hoort niet bij het project van deze beoordeling")
+def review_that_names_a_production_that_does_not_exist(c, w):
+    return lambda: rows.book_review(c, w.a.project, "approved", w.a.fingerprint, job_id=NOTHING)
+
+
+@dangling(
+    "project_references_same_project",
+    "project_references: het beeld hoort niet bij het project van deze referentie",
+)
+def reference_with_an_image_that_does_not_exist(c, w):
+    return lambda: rows.project_reference(c, w.a.project, "PROEF-NIETS", "character", NOTHING)
+
+
+@dangling(
+    "project_references_same_project",
+    "project_references: het onderdeel hoort niet bij het project van deze referentie",
+)
+def reference_for_a_character_that_does_not_exist(c, w):
+    return lambda: rows.project_reference(
+        c, w.a.project, "PROEF-NIETS", "character", w.a.ref_image, entity_id=NOTHING
+    )
+
+
+@dangling(
+    "improvement_candidates_same_project",
+    "improvement_candidates: de beoordeling hoort niet bij het project van deze kandidaat",
+)
+def improvement_from_a_review_that_does_not_exist(c, w):
+    return lambda: rows.improvement(c, w.a.project, book_review_id=NOTHING)
+
+
+def test_link_to_something_that_does_not_exist_is_refused(world: SimpleNamespace) -> None:
+    """Deel 7: het doel van een verwijzing moet bestaan, ook op een kale verbinding (bevinding F3).
+
+    Een kale verbinding (zoals een los script) controleert geen verwijzingen: ``foreign_keys`` staat uit.
+    Zonder deze eis kon een nieuwe rij naar een id wijzen dat (nog) niet bestaat; krijgt later iets van
+    een ander project dat id, dan is de koppeling tussen twee projecten er alsnog. Elke melding van deel 7
+    die het doel van een verwijzing opzoekt, weigert een verwijzing naar niets met haar eigen tekst, en
+    zonder die trigger komt die melding niet. De proeven over projecten heen (hierboven) gebruiken alleen
+    bestaande rijen; een regel die een ontbrekend doel doorliet (``COALESCE(..., 1)``), viel daar niet op.
+    """
+    problems: list[str] = []
+    with bare(world.backend) as conn:
+        for table in LINK_TARGETS:
+            assert conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (NOTHING,)).fetchone() is None, table
+        for item in DANGLING:
+            label = f"{item.trigger} / {item.build.__name__}"
+            with undone(conn, "proef"):
+                act = item.build(conn, world)
+                message = refusal(act)
+                if message != item.message:
+                    problems.append(f"{label}: verwacht {item.message!r}, kreeg {message!r}")
+                    continue
+                # Zonder deze trigger komt de melding niet meer: hij weigerde zelf.
+                with undone(conn, "zonder"):
+                    conn.execute(f"DROP TRIGGER {item.trigger}")
+                    if refusal(act) == item.message:
+                        problems.append(f"{label}: dezelfde melding ook zonder deze trigger")
+        same_project = {(trigger, message) for trigger, message in trigger_messages(conn)
+                        if trigger.endswith("_same_project")}
+    assert problems == []
+    assert NOT_A_LOOKUP <= same_project
+    # Elke melding van elke trigger van deel 7 die een doel opzoekt, is met een verwijzing naar niets geraakt.
+    assert sorted({(item.trigger, item.message) for item in DANGLING}) == sorted(same_project - NOT_A_LOOKUP)
+    assert len(DANGLING) == len(same_project - NOT_A_LOOKUP) == 29
+    assert {trigger for trigger, _ in same_project} == {
+        f"{table}_same_project"
+        for table in (
+            "production_jobs", "production_steps", "step_runs", "provider_calls", "artifacts", "qa_results",
+            "qa_labels", "book_reviews", "project_references", "improvement_candidates",
+        )
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -1529,17 +2001,21 @@ def step_succeeded_without_a_fingerprint(c, w):
 
 @check("status NOT IN ('failed', 'blocked', 'interrupted') OR length(trim(error_kind)) > 0")
 def run_failed_without_a_cause(c, w):
-    return lambda: rows.run(c, w.a.step, status="failed", error_kind="")
+    # Een afgeronde uitvoering is een lopende die is afgerond (migratie 0006): een stap zonder lopende uitvoering.
+    step = free_running_step(c, w)
+    return lambda: rows.run(c, step, status="failed", error_kind="")
 
 
 @check("status <> 'succeeded' OR error_kind = ''")
 def run_succeeded_with_an_error(c, w):
-    return lambda: rows.run(c, w.a.step, status="succeeded", error_kind="timeout")
+    step = free_running_step(c, w)
+    return lambda: rows.run(c, step, status="succeeded", error_kind="timeout")
 
 
 @check("(status = 'running') = (finished_at IS NULL)")
 def run_interrupted_without_an_end(c, w):
-    return lambda: rows.run(c, w.a.step, status="interrupted", finished_at=None)
+    step = free_running_step(c, w)
+    return lambda: rows.run(c, step, status="interrupted", finished_at=None)
 
 
 @check("kind IN ('text', 'image', 'vision')")
@@ -1900,6 +2376,35 @@ def test_taxonomy_mirrors_checks(backend: Backend) -> None:
             assert {old: set(new) for old, new in transitions.items() if new} == in_database, trigger
             assert all(set(new) <= set(statuses) for new in transitions.values()), trigger
 
+        # De begintoestand per tabel (deel 3, herstel F1/F2): de trigger weigert elke andere status, de
+        # standaardwaarde van de kolom is die toestand, en die toestand hoort bij de statussen van de tabel.
+        statuses_of = {
+            "production_jobs": t.JOB_STATUSES,
+            "production_steps": t.STEP_STATUSES,
+            "step_runs": t.STEP_RUN_STATUSES,
+            "provider_calls": t.CALL_STATUSES,
+            "brand_masters": t.MASTER_STATUSES,
+            "project_references": t.REFERENCE_STATUSES,
+            "improvement_candidates": t.IMPROVEMENT_STATUSES,
+        }
+        assert list(t.INITIAL_STATUSES) == list(statuses_of)
+        for table, initial in t.INITIAL_STATUSES.items():
+            assert initial in statuses_of[table], table
+            trigger = schema_sql(conn, "trigger", f"{table}_initial_status")
+            assert re.findall(r"WHEN NEW\.status <> '(\w+)'", trigger) == [initial], table
+            (default,) = [row[4] for row in conn.execute(f"PRAGMA table_info({table})") if row[1] == "status"]
+            assert default == f"'{initial}'", table
+        # Elke tabel met een statuskolom heeft een begintoestand, behalve de tabellen van 0001 tot en met 0005:
+        # die blijven zoals ronde 1 ze maakte (de herstelronde van S0 gaat alleen over 0006).
+        with_status = {
+            name
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            if any(row[1] == "status" for row in conn.execute(f"PRAGMA table_info({name})"))
+        }
+        assert sorted(with_status - set(t.INITIAL_STATUSES)) == [
+            "export_attempts", "images", "issues", "projects", "prompt_versions"
+        ]
+
 
 def test_taxonomy_has_the_keys_of_the_design() -> None:
     """De sleutels van ontwerp §2.5 die alleen in Python bestaan (de database kent ze niet)."""
@@ -2072,7 +2577,11 @@ def test_status_transitions_follow_the_taxonomy(world: SimpleNamespace) -> None:
                 if new == old:
                     continue
                 with undone(conn):
-                    job = rows.job(conn, w.c.project, submission, status=old)
+                    # Een nieuwe productie begint in de wachtrij (migratie 0006); "old" bereikt hij langs de
+                    # overgangen, met wat die vragen (bijvoorbeeld een review-PDF die ná de productie kwam).
+                    job = rows.job(conn, w.c.project, submission)
+                    _prepare_job_target(conn, w, old)
+                    rows.advance(conn, "production_jobs", job, old)
                     _prepare_job_target(conn, w, new)
                     attempt(
                         "production_jobs",
@@ -2143,7 +2652,7 @@ def test_status_transitions_follow_the_taxonomy(world: SimpleNamespace) -> None:
                         "UPDATE improvement_candidates SET status = ?, decided_by = ?, decided_at = ?,"
                         " test_evidence = ? WHERE id = ?"
                     )
-                    evidence = canonical_json([{"test": "fictieve gecontroleerde proef", "passed": True}])
+                    evidence = canonical_json(rows.TEST_EVIDENCE)
                     attempt(
                         "improvement_candidates",
                         old,
@@ -2164,6 +2673,150 @@ def test_status_transitions_follow_the_taxonomy(world: SimpleNamespace) -> None:
     pairs = sum(len(statuses) * (len(statuses) - 1) for statuses, _ in machines)
     # 20 + 21 + 3 + 6 + 5 toegestane overgangen (productie, stap, master, referentie, verbetering).
     assert (len(outcome["lukte"]), len(outcome["geweigerd"])) == (allowed, pairs - allowed) == (55, 103)
+
+
+# ----------------------------------------------------------------------------
+# De begintoestand (bevindingen F1 en F2 van de onafhankelijke controle van S0, en de veegronde erna)
+# ----------------------------------------------------------------------------
+
+#: De statussen per tabel met een statusmachine.
+STATUSES: dict[str, dict[str, str]] = {
+    "production_jobs": taxonomy.JOB_STATUSES,
+    "production_steps": taxonomy.STEP_STATUSES,
+    "step_runs": taxonomy.STEP_RUN_STATUSES,
+    "provider_calls": taxonomy.CALL_STATUSES,
+    "brand_masters": taxonomy.MASTER_STATUSES,
+    "project_references": taxonomy.REFERENCE_STATUSES,
+    "improvement_candidates": taxonomy.IMPROVEMENT_STATUSES,
+}
+
+
+def inserted_as(c: sqlite3.Connection, w: SimpleNamespace, table: str, status: str) -> int:
+    """Een kale INSERT van een nieuwe rij in ``status`` die verder elke regel doorstaat (ook de CHECK's).
+
+    Een productie in C (daar loopt niets), een stap in de geannuleerde productie van A (zoals in F1), een
+    uitvoering bij een lopende stap zonder lopende uitvoering, een aanroep in de lopende uitvoering van A,
+    en een master, referentie en verbeterkandidaat met een eigen, nieuwe sleutel.
+    """
+    if table == "production_jobs":
+        return rows.job(c, w.c.project, _submission_of(c, w.c.project), status=status, direct=True)
+    if table == "production_steps":
+        return rows.step(c, w.a.old_job, "story_brief", status=status, direct=True)
+    if table == "step_runs":
+        return rows.run(c, free_running_step(c, w), status=status, direct=True)
+    if table == "provider_calls":
+        return rows.call(c, w.a.run, role="achteraf", status=status, direct=True)
+    if table == "brand_masters":
+        return rows.brand_master(c, "PROEF-BEGIN", "style_master", status=status, direct=True, **w.masters.file)
+    if table == "project_references":
+        return rows.project_reference(
+            c, w.a.project, "PROEF-BEGIN", "character", w.a.ref_image, status=status, direct=True
+        )
+    assert table == "improvement_candidates", table
+    return rows.improvement(c, w.a.project, status=status, direct=True)
+
+
+def test_every_new_row_starts_in_the_initial_state(world: SimpleNamespace) -> None:
+    """Een nieuwe rij met een status begint altijd in de begintoestand van zijn statusmachine (ontwerp §3).
+
+    Per tabel en per latere status een kale INSERT die verder elke regel doorstaat: de database weigert hem
+    met de eigen melding van de begintoestand. Haal je die ene trigger binnen de proef weg, dan neemt de
+    database precies dezelfde rij wél aan: alleen de begintoestand hield hem tegen. Zo lag het vóór de
+    herstelronde (53a8b2b) bij alle zeven tabellen. In de begintoestand lukt dezelfde INSERT gewoon.
+    """
+    w = world
+    problems: list[str] = []
+    refused_count = 0
+    with probing(w.backend) as conn:
+        messages = trigger_messages(conn)
+        assert set(STATUSES) == set(taxonomy.INITIAL_STATUSES)
+        for table, statuses in STATUSES.items():
+            initial = taxonomy.INITIAL_STATUSES[table]
+            assert initial in statuses, table
+            trigger = f"{table}_initial_status"
+            (message,) = [text for name, text in messages if name == trigger]
+            assert message.startswith(f"{table}: "), message
+            with undone(conn):
+                assert refusal(lambda table=table, initial=initial: inserted_as(conn, w, table, initial)) is None
+            for status in statuses:
+                if status == initial:
+                    continue
+                with undone(conn):
+                    got = refusal(lambda table=table, status=status: inserted_as(conn, w, table, status))
+                    if got != message:
+                        problems.append(f"{table} als {status}: verwacht {message!r}, kreeg {got!r}")
+                    refused_count += 1
+                with undone(conn):
+                    conn.execute(f"DROP TRIGGER {trigger}")
+                    got = refusal(lambda table=table, status=status: inserted_as(conn, w, table, status))
+                    if got is not None:
+                        problems.append(f"{table} als {status}: ook zonder {trigger} geweigerd ({got})")
+    assert problems == []
+    assert refused_count == sum(len(statuses) - 1 for statuses in STATUSES.values()) == 32
+
+
+def test_no_work_in_a_production_that_does_not_run(world: SimpleNamespace) -> None:
+    """Bevinding F1: een stap die al loopt in een productie die niet loopt, en daarmee een uitvoering, een
+    document en een betaalde aanroep. Vóór de herstelronde (53a8b2b) nam de database die hele keten aan.
+
+    Nu weigert de eerste schakel: een stap begint als 'pending', en 'running' wordt hij alleen binnen een
+    lopende productie. Zonder lopende stap geen uitvoering, en zonder lopende uitvoering geen document van
+    een stap en geen aanroep.
+    """
+    a = world.a
+    with probing(world.backend) as conn:
+        stopped = a.old_job  # geannuleerd
+        assert refusal(lambda: rows.step(conn, stopped, "layout", status="running", direct=True)) == (
+            "production_steps: een nieuwe stap begint altijd als nog niet begonnen; starten kan alleen binnen een"
+            " lopende productie"
+        )
+        with undone(conn):  # langs de overgangen: toegevoegd als 'pending', de overgang naar 'running' weigert
+            assert refusal(lambda: rows.step(conn, stopped, "layout", status="running")) == (
+                "production_steps: een stap kan alleen lopen binnen een lopende productie"
+            )
+        waiting = rows.step(conn, stopped, "layout")  # een stap die nooit begon, mag er wel zijn
+        assert refusal(lambda: rows.run(conn, waiting, direct=True)) == (
+            "step_runs: een uitvoering kan alleen beginnen bij een stap die loopt"
+        )
+        # Hetzelfde in een productie die nog in de wachtrij staat of wacht op een mens.
+        for status in ("queued", "needs_input", "blocked"):
+            with undone(conn):
+                job = rows.job(conn, world.c.project, _submission_of(conn, world.c.project), status=status)
+                rows.job_config(conn, job)
+                assert refusal(lambda job=job: rows.step(conn, job, "layout", status="running", direct=True)) == (
+                    "production_steps: een nieuwe stap begint altijd als nog niet begonnen; starten kan alleen"
+                    " binnen een lopende productie"
+                ), status
+                step = rows.step(conn, job, "layout")
+                assert refusal(lambda step=step: rows.advance(conn, "production_steps", step, "running")) == (
+                    "production_steps: een stap kan alleen lopen binnen een lopende productie"
+                ), status
+
+
+def test_no_production_that_skips_its_requirements(world: SimpleNamespace) -> None:
+    """Bevinding F2: een productie die meteen goedgekeurd, wachtend, in herziening of afgerond is, zonder
+    review-PDF, beoordeling of vrijgegeven boek. Vóór de herstelronde (53a8b2b) nam de database die aan.
+
+    Nu begint een productie in de wachtrij, en langs de overgangen vraagt de database wat de status belooft.
+    """
+    w = world
+    begin = (
+        "production_jobs: een nieuwe productie begint altijd in de wachtrij; elke volgende status loopt via een"
+        " toegestane overgang"
+    )
+    requirement = {
+        "awaiting_human_review": AWAIT_NEEDS_PDF,
+        "approved": AWAIT_NEEDS_PDF,  # de weg naar 'goedgekeurd' loopt via 'wacht op beoordeling'
+        "revision_requested": AWAIT_NEEDS_PDF,
+        "completed": COMPLETE_NEEDS_RELEASE,
+    }
+    with probing(w.backend) as conn:
+        submission = _submission_of(conn, w.c.project)
+        for status, message in requirement.items():
+            with undone(conn):
+                new_job = partial(rows.job, conn, w.c.project, submission, status=status)
+                assert refusal(partial(new_job, direct=True)) == begin, status  # één kale INSERT
+                assert refusal(new_job) == message, status  # langs de overgangen
 
 
 # ----------------------------------------------------------------------------
@@ -2336,6 +2989,862 @@ def test_history_tables_guarded(world: SimpleNamespace) -> None:
 
 
 # ----------------------------------------------------------------------------
+# NULL in een kolom met een standaardwaarde (bevindingen N1 en N2 van de controle van de herstelronde)
+# ----------------------------------------------------------------------------
+# Bij INSERT OR REPLACE en UPDATE OR REPLACE zet SQLite op een NULL in een kolom met NOT NULL en een
+# standaardwaarde die standaardwaarde, maar pas NA de triggers vóór het schrijven. Een trigger die NEW.<kolom>
+# leest, zag dan NULL, en elke vergelijking met NULL viel weg. Vóór deze herstelronde verving zo'n INSERT een
+# bestaande rij alsnog (ook een afgeronde aanroep met kosten), glipte zo'n INSERT langs vier regels van de
+# keten, en sloeg zo'n UPDATE de statusovergangen over. Nu weigert de database die NULL overal waar een trigger
+# de kolom leest (in elke nieuwe rij, en in de status van een tabel met statusovergangen): wat een trigger ziet,
+# is wat er wordt geschreven.
+
+
+def defaulted_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    """De kolommen met NOT NULL en een standaardwaarde, volgens SQLite zelf (in de volgorde van de tabel)."""
+    return [row[1] for row in conn.execute(f"PRAGMA table_info({table})") if row[3] and row[4] is not None]
+
+
+def default_of(conn: sqlite3.Connection, table: str, column: str) -> object:
+    """De standaardwaarde van een kolom, zoals SQLite haar invult."""
+    (expression,) = [row[4] for row in conn.execute(f"PRAGMA table_info({table})") if row[1] == column]
+    return conn.execute(f"SELECT {expression}").fetchone()[0]
+
+
+def null_guard(table: str) -> tuple[str, str]:
+    """De trigger met de NULL-bewaking van een tabel, en zijn melding."""
+    if table == "book_exports":
+        return "book_exports_kind_rules", EXPORT_NULL
+    return f"{table}_no_replace", f"{table}: {NULL_IN_A_DEFAULT}"
+
+
+def _guard_pattern(message: str) -> str:
+    return r"\s*SELECT RAISE\(ABORT, '" + re.escape(message) + r"'\)\s*WHERE ([^;]*);"
+
+
+def guarded_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    """De kolommen die de NULL-bewaking van een tabel noemt, in de volgorde van de trigger.
+
+    De bewaking is de eerste opdracht van haar trigger en bestaat alleen uit ``NEW.<kolom> IS NULL OR ...``.
+    """
+    trigger, message = null_guard(table)
+    body = schema_sql(conn, "trigger", trigger).split("BEGIN", 1)[1]
+    found = re.match(_guard_pattern(message), body)
+    assert found, f"{trigger}: de NULL-bewaking is niet de eerste opdracht"
+    columns = []
+    for term in re.split(r"\bOR\b", found.group(1)):
+        named = re.fullmatch(r"NEW\.(\w+) IS NULL", term.strip())
+        assert named, f"{trigger}: onverwacht deel van de NULL-bewaking: {term.strip()!r}"
+        columns.append(named.group(1))
+    return columns
+
+
+@contextmanager
+def without_null_guard(conn: sqlite3.Connection, table: str) -> Iterator[None]:
+    """Binnen de proef: dezelfde trigger zonder de NULL-bewaking, zoals vóór deze herstelronde."""
+    trigger, message = null_guard(table)
+    older, count = re.subn(_guard_pattern(message), "", schema_sql(conn, "trigger", trigger), count=1)
+    assert count == 1, trigger
+    with undone(conn, "zonder_null_bewaking"):
+        conn.execute(f"DROP TRIGGER {trigger}")
+        conn.execute(older)
+        yield
+
+
+@contextmanager
+def without_null_clause(conn: sqlite3.Connection, table: str) -> Iterator[None]:
+    """Binnen de proef: de overgangen van ``table`` zonder "NEW.status IS NULL OR", zoals vóór deze herstelronde."""
+    trigger = f"{table}_status_transition"
+    sql = schema_sql(conn, "trigger", trigger)
+    older = sql.replace("WHERE NEW.status IS NULL OR NOT (", "WHERE NOT (", 1)
+    assert older != sql, trigger
+    with undone(conn, "zonder_null_regel"):
+        conn.execute(f"DROP TRIGGER {trigger}")
+        conn.execute(older)
+        yield
+
+
+@contextmanager
+def null_in_first_insert(table: str, column: str, verb: str, stored: list[object]) -> Iterator[None]:
+    """De rijbouwers doen hun eerste INSERT in ``table`` met ``verb`` en NULL in ``column``.
+
+    Lukt die INSERT, dan komt wat er daarna in de kolom staat in ``stored``. Andere INSERTs (zoals de stap
+    voor een nieuwe uitvoering) gaan zoals altijd.
+    """
+    original = rows.insert
+    chosen_verb = verb
+    done: list[bool] = []
+
+    def insert(conn: sqlite3.Connection, target: str, values, *, verb: str = "INSERT") -> int:
+        if target != table or done:
+            return original(conn, target, values, verb=verb)
+        done.append(True)
+        row_id = original(conn, target, {**values, column: None}, verb=chosen_verb)
+        stored.append(conn.execute(f"SELECT {column} FROM {target} WHERE id = ?", (row_id,)).fetchone()[0])
+        return row_id
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rows, "insert", insert)
+        yield
+    assert done, f"de bouwer deed geen INSERT in {table}"
+
+
+#: Een nieuwe, geldige rij per tabel, zoals ``FRESH``; een aanroep met een eigen vraag (een eigen sleutel), zodat
+#: het standaard pogingnummer 1 niet botst met een bestaande aanroep (die botsing beproeft een volgende test).
+NEW_ROW = {**FRESH, "provider_calls": lambda c, w, **k: rows.call(c, w.a.run, role="nul-proef", **k)}
+
+#: Kolommen waarvan de standaardwaarde bij de nieuwe rij van ``NEW_ROW`` een CHECK breekt: zonder NULL-bewaking
+#: weigert daar de CHECK (die na de triggers de standaardwaarde ziet), net als bij de standaardwaarde zelf. Een
+#: oordeel 'gemist' vraagt een toelichting, en de standaardwaarde is leeg.
+DEFAULT_BREAKS_A_CHECK = {("qa_labels", "description")}
+
+
+def test_null_in_a_column_with_a_default_is_refused(world: SimpleNamespace) -> None:
+    """Bevinding N1, voor elke kolom met een standaardwaarde van elke nieuwe tabel (87 kolommen).
+
+    Per kolom een nieuwe, verder geldige rij met NULL in die kolom, met een gewone INSERT en met INSERT OR
+    REPLACE, op een verbinding van de applicatie en op een kale verbinding: de database weigert met de melding
+    van de NULL-bewaking en de tabel blijft gelijk. Zonder die bewaking (binnen de proef weggehaald, zoals vóór
+    deze herstelronde) weigert alleen de gewone INSERT, met de Engelse melding van SQLite; INSERT OR REPLACE
+    schrijft dan de standaardwaarde, die geen trigger heeft gezien (of een CHECK weigert die standaardwaarde:
+    ``DEFAULT_BREAKS_A_CHECK``).
+    """
+    w = world
+    checked = 0
+    breaks_a_check: set[tuple[str, str]] = set()
+    # Eerst INSERT OR REPLACE op een kale verbinding: zonder de bewaking faalt de test daar meteen, op een rij
+    # die de database aannam.
+    for connect in (bare, probing):
+        with connect(w.backend) as conn:
+            for table in PRODUCTION_TABLES:
+                _, message = null_guard(table)
+                new_row = partial(NEW_ROW[table], conn, w)
+                for column in defaulted_columns(conn, table):
+                    default = default_of(conn, table, column)
+                    for verb in ("INSERT OR REPLACE", "INSERT"):
+                        where = (connect.__name__, table, column, verb)
+                        with undone(conn):
+                            before = table_rows(conn, table)
+                            stored: list[object] = []
+                            with null_in_first_insert(table, column, verb, stored):
+                                assert refusal(new_row) == message, where
+                            assert table_rows(conn, table) == before, where
+                            assert stored == [], where
+                            with without_null_guard(conn, table), null_in_first_insert(table, column, verb, stored):
+                                got = refusal(new_row)
+                            if verb == "INSERT":
+                                assert got == f"NOT NULL constraint failed: {table}.{column}", (where, got)
+                            elif got is None:
+                                assert stored == [default], (where, stored, default)
+                            else:
+                                assert got.startswith("CHECK constraint failed"), (where, got)
+                                breaks_a_check.add((table, column))
+                        checked += 1
+    assert breaks_a_check == DEFAULT_BREAKS_A_CHECK
+    assert checked == 2 * 2 * 87
+
+
+def _null_attacks(conn: sqlite3.Connection, w: SimpleNamespace) -> list[tuple[str, int, dict[str, object]]]:
+    """De vijf aanvallen van bevinding N1: (tabel, de rij die zou verdwijnen, de waarden van de nieuwe rij).
+
+    Elke nieuwe rij is verder geldig en heeft NULL in een kolom van een unieke sleutel (of van "hooguit één");
+    met de standaardwaarde botst hij op een bestaande rij, die REPLACE dan weggooit. De keten staat in project
+    C, met een budget, en heeft een afgeronde aanroep met kosten en een document van de stap.
+    """
+    now = utc_now()
+    chain = rows.running_chain(conn, w.c.project, budget_micros=1_000_000)
+    paid = rows.call(conn, chain.run_id, role="betaald", status="succeeded", cost_micros=1_234)
+    document = rows.artifact(conn, w.c.project, "story_brief", step_run_id=chain.run_id)
+
+    def copy(table: str, row_id: int, **changes: object) -> dict[str, object]:
+        """Een kopie van een bestaande rij als nieuwe rij (zonder id, in de begintoestand)."""
+        values = rows.as_new(conn, table, row_values(conn, table, row_id))
+        del values["id"]
+        return {**values, **changes}
+
+    production = {
+        "project_id": w.c.project,
+        "submission_id": chain.submission_id,
+        "mode": "mock",
+        "status": None,
+        "created_by": rows.TESTER,
+        "created_at": now,
+        "updated_at": now,
+    }
+    run = {
+        "step_id": chain.step_id,
+        "job_id": chain.job_id,
+        "project_id": w.c.project,
+        "run_no": 99,
+        "input_fingerprint": rows.FINGERPRINT,
+        "job_config_id": chain.config_id,
+        "runner": rows.RUNNER,
+        "started_at": now,
+        "status": None,
+    }
+    content = canonical_json({"kind": "story_brief", "note": "vervalst document"})
+    return [
+        # een tweede productie "in de wachtrij" naast de lopende: de lopende verdwijnt
+        ("production_jobs", chain.job_id, production),
+        # een tweede uitvoering "bezig" naast de lopende: de lopende verdwijnt
+        ("step_runs", chain.run_id, run),
+        # dezelfde stap met scope NULL (wordt ''): de lopende stap verdwijnt
+        ("production_steps", chain.step_id, copy("production_steps", chain.step_id, scope=None, created_at=now)),
+        # dezelfde vraag met pogingnummer NULL (wordt 1): de afgeronde aanroep met kosten verdwijnt
+        ("provider_calls", paid, copy("provider_calls", paid, attempt_no=None, started_at=now)),
+        # hetzelfde document met scope NULL (wordt ''): de vastgelegde versie verdwijnt
+        (
+            "artifacts",
+            document,
+            copy("artifacts", document, scope=None, content=content, content_sha256=sha256_text(content)),
+        ),
+    ]
+
+
+def test_insert_or_replace_with_null_replaces_nothing(world: SimpleNamespace) -> None:
+    """Bevinding N1: een INSERT OR REPLACE met NULL in een kolom van een unieke sleutel verving een bestaande rij.
+
+    De vijf aanvallen van de controle (productie, uitvoering, stap, aanroep, document). Nu weigert de database
+    elk met de melding van de NULL-bewaking, op beide verbindingen, en blijft alles gelijk, ook de kosten die
+    het budget telt. Zonder die bewaking (zoals vóór deze herstelronde) verdween de rij op een kale verbinding
+    zonder melding; de applicatie weigerde alleen omdat het weggooien een DELETE-trigger raakte, met een
+    melding over verwijderen.
+    """
+    w = world
+    counted = "SELECT COALESCE(SUM(counted_cost_micros), 0) FROM provider_call_costs WHERE project_id = ?"
+    for connect in (bare, probing):  # eerst kaal: daar verdween de rij zonder melding
+        with connect(w.backend) as conn:
+            attacks = _null_attacks(conn, w)
+            assert conn.execute(counted, (w.c.project,)).fetchone()[0] == 1_234
+            before = {table: table_rows(conn, table) for table in PRODUCTION_TABLES}
+            for table, victim, values in attacks:
+                where = (connect.__name__, table)
+                attack = partial(write_row, conn, "INSERT OR REPLACE", table, values)
+                assert refusal(attack) == f"{table}: {NULL_IN_A_DEFAULT}", where
+                assert {name: table_rows(conn, name) for name in PRODUCTION_TABLES} == before, where
+                assert conn.execute(counted, (w.c.project,)).fetchone()[0] == 1_234, where
+                with without_null_guard(conn, table):
+                    got = refusal(attack)
+                    if connect is bare:
+                        assert got is None, (where, got)
+                        left = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE id = ?", (victim,)).fetchone()[0]
+                        assert left == 0, where  # de bestaande rij is weg, zonder melding
+                        if table == "provider_calls":
+                            assert conn.execute(counted, (w.c.project,)).fetchone()[0] == 0  # en zijn kosten ook
+                    else:
+                        assert got == f"{table}: {NO_DELETE[table]}", (where, got)
+            assert {name: table_rows(conn, name) for name in PRODUCTION_TABLES} == before
+
+
+def _new_export(conn: sqlite3.Connection, project_id: int, kind: str, fingerprint: str) -> dict[str, object]:
+    """Een open exportpoging van ``kind`` (zoals de exportpoort die opent) en de waarden van de export erbij."""
+    pdf = conn.execute("SELECT interior_sha256, interior_bytes FROM book_exports ORDER BY id LIMIT 1").fetchone()
+    now = utc_now()
+    attempt = {"project_id": project_id, "kind": kind, "status": "open", "created_by": rows.TESTER, "created_at": now}
+    values: dict[str, object] = {
+        "project_id": project_id,
+        "kind": kind,
+        "attempt_id": rows.insert(conn, "export_attempts", attempt),
+        "page_count": 24,
+        "interior_sha256": pdf[0],
+        "interior_bytes": pdf[1],
+        "cover_sha256": pdf[0],
+        "cover_bytes": pdf[1],
+        "fingerprint": fingerprint,
+        "manifest": "{}",
+        "created_by": rows.TESTER,
+        "created_at": now,
+    }
+    if kind == "final":  # de nieuwste bevestigde maten van de drukker (migratie 0005)
+        (values["print_spec_version_id"],) = conn.execute("SELECT MAX(id) FROM print_spec_versions").fetchone()
+    return values
+
+
+def test_null_cannot_slip_past_a_rule(world: SimpleNamespace) -> None:
+    """Vier regels van 0006 lezen een kolom met een standaardwaarde; met NULL glipte een rij erlangs.
+
+    Het budget van de productie (de schatting), "wie om wijzigingen vraagt, geeft minstens één opmerking" (de
+    lijst opmerkingen), de versie van een review-PDF, en "na een beoordeling alleen een drukklaar boek van de
+    goedgekeurde versie" (de soort export). Per regel, op beide verbindingen: met de standaardwaarde zelf weigert
+    die regel; met NULL via INSERT OR REPLACE weigert nu de NULL-bewaking; zonder die bewaking (zoals vóór deze
+    herstelronde) nam de database de rij aan, met precies de standaardwaarde die de regel had moeten weigeren.
+    """
+    w = world
+    confirm_spec(w.backend)  # een drukklaar boek vraagt bevestigde maten van de drukker (migratie 0005)
+    side = SimpleNamespace(**{**vars(w.a), "project": w.c.project})
+    version = sha256_text("het boek van project C")
+    for connect in (probing, bare):
+        with connect(w.backend) as conn:
+            # Het budget van de productie (1000) is op: een afgeronde aanroep kostte 1500.
+            chain = rows.running_chain(conn, w.c.project, budget_micros=1_000)
+            rows.call(conn, chain.run_id, status="succeeded", estimated_cost_micros=1_000, cost_micros=1_500)
+            # De laatste beoordeling van het boek vraagt om wijzigingen.
+            export(conn, side, "review", version)
+            rows.book_review(conn, w.c.project, "changes_requested", version)
+
+            def new_call(estimate: object) -> dict[str, object]:
+                return {
+                    "project_id": w.c.project,
+                    "job_id": chain.job_id,
+                    "step_run_id": chain.run_id,
+                    "job_config_id": chain.config_id,
+                    "role": "nog-een",
+                    "kind": "text",
+                    "provider": "mock",
+                    "is_mock": 1,
+                    "requested_model": "mock-tekst-1",
+                    "idempotency_key": "nog-een-vraag",
+                    "request": "{}",
+                    "request_hash": sha256_text("{}"),
+                    "started_at": utc_now(),
+                    "estimated_cost_micros": estimate,
+                }
+
+            def new_review(feedback: object) -> dict[str, object]:
+                return {
+                    "project_id": w.c.project,
+                    "decision": "changes_requested",
+                    "fingerprint": version,
+                    "feedback": feedback,
+                    "reviewer": rows.TESTER,
+                    "created_at": utc_now(),
+                }
+
+            def new_review_pdf(fingerprint: object) -> dict[str, object]:
+                return _new_export(conn, w.c.project, "review", fingerprint)
+
+            def new_print_files(kind: object) -> dict[str, object]:
+                return {**_new_export(conn, w.c.project, "final", version), "kind": kind}
+
+            cases = [
+                (
+                    "provider_calls",
+                    "estimated_cost_micros",
+                    new_call,
+                    "provider_calls: het budget van deze productie is niet toereikend voor deze aanroep",
+                ),
+                (
+                    "book_reviews",
+                    "feedback",
+                    new_review,
+                    "book_reviews: wie om wijzigingen vraagt, geeft minstens één opmerking",
+                ),
+                ("book_exports", "fingerprint", new_review_pdf, VERSION_OF_THE_BOOK),
+                ("book_exports", "kind", new_print_files, FINAL_NEEDS_APPROVAL),
+            ]
+            for table, column, values_with, rule in cases:
+                where = (connect.__name__, table, column)
+                default = default_of(conn, table, column)
+                _, guard = null_guard(table)
+                with undone(conn):
+                    assert refusal(partial(write_row, conn, "INSERT", table, values_with(default))) == rule, where
+                with undone(conn):
+                    before = table_rows(conn, table)
+                    attack = partial(write_row, conn, "INSERT OR REPLACE", table, values_with(None))
+                    assert refusal(attack) == guard, where
+                    assert table_rows(conn, table) == before, where
+                    with without_null_guard(conn, table):
+                        assert refusal(attack) is None, where
+                        stored = conn.execute(f"SELECT {column} FROM {table} WHERE rowid = last_insert_rowid()")
+                        assert stored.fetchone()[0] == default, where
+
+
+def row_in_status(conn: sqlite3.Connection, w: SimpleNamespace, table: str, status: str) -> int:
+    """Een rij in ``status``, gebouwd zoals een service dat doet: in de begintoestand, dan langs de overgangen.
+
+    Een productie in project C (met wat de status vraagt), een stap in de lopende productie van A, een
+    uitvoering bij een eigen lopende stap, een aanroep in de lopende uitvoering van A, en een master,
+    referentie en verbeterkandidaat met een eigen sleutel.
+    """
+    if table == "production_jobs":
+        job = rows.job(conn, w.c.project, _submission_of(conn, w.c.project))
+        _prepare_job_target(conn, w, status)
+        rows.advance(conn, "production_jobs", job, status)
+        return job
+    if table == "production_steps":
+        return rows.step(conn, w.a.job, "story_brief", status=status, input_fingerprint=rows.FINGERPRINT)
+    if table == "step_runs":
+        return rows.run(conn, free_running_step(conn, w), status=status)
+    if table == "provider_calls":
+        return rows.call(conn, w.a.run, role=f"nul-{status}", status=status)
+    if table == "brand_masters":
+        return rows.brand_master(conn, "PROEF-NUL", "style_master", status=status, **w.masters.file)
+    if table == "project_references":
+        return rows.project_reference(conn, w.a.project, "PROEF-NUL", "character", w.a.ref_image, status=status)
+    assert table == "improvement_candidates", table
+    return rows.improvement(conn, w.a.project, status=status)
+
+
+#: De tabellen met een trigger voor de statusovergangen (deel 5).
+TRANSITIONS = {
+    "production_jobs": taxonomy.JOB_TRANSITIONS,
+    "production_steps": taxonomy.STEP_TRANSITIONS,
+    "brand_masters": taxonomy.MASTER_TRANSITIONS,
+    "project_references": taxonomy.REFERENCE_TRANSITIONS,
+    "improvement_candidates": taxonomy.IMPROVEMENT_TRANSITIONS,
+}
+
+
+def test_a_status_cannot_become_null(world: SimpleNamespace) -> None:
+    """Bevinding N2: UPDATE OR REPLACE ... SET status = NULL zette een rij terug in de begintoestand.
+
+    Per tabel met overgangen en per status, op beide verbindingen: SET status = NULL (met en zonder OR
+    REPLACE) weigert met de melding van de overgangen, en de rij blijft gelijk. Vóór deze herstelronde nam
+    de database dat bij elke status waar een overgang uit vertrekt aan (met OR REPLACE kwam de rij dan in de
+    begintoestand, ook vanuit 'goedgekeurd', 'gelukt' en 'vrijgegeven'); zonder OR REPLACE weigerde alleen
+    SQLite zelf, met de Engelse melding over NOT NULL.
+    """
+    w = world
+    problems: list[str] = []
+    refused = 0
+    for connect in (bare, probing):
+        with connect(w.backend) as conn:
+            for table in TRANSITIONS:
+                message = f"{table}: deze statusovergang is niet toegestaan"
+                for status in STATUSES[table]:
+                    with undone(conn):
+                        row = row_in_status(conn, w, table, status)
+                        before = table_rows(conn, table)
+                        for verb in ("UPDATE OR REPLACE", "UPDATE"):
+                            with undone(conn, "naar_null"):
+                                sql = f"{verb} {table} SET status = NULL WHERE id = ?"
+                                got = refusal(partial(conn.execute, sql, (row,)))
+                                (now,) = conn.execute(f"SELECT status FROM {table} WHERE id = ?", (row,)).fetchone()
+                            if got == message:
+                                refused += 1
+                            else:
+                                where = f"{connect.__name__}: {verb} {table} {status} -> NULL"
+                                problems.append(f"{where}: {got!r}, nu {now!r}")
+                        assert table_rows(conn, table) == before, (connect.__name__, table, status)
+    assert problems == []
+    # Twee verbindingen, twee opdrachten, 28 statussen (productie 9, stap 8, master 3, referentie 4, verbetering 4).
+    assert refused == 2 * 2 * sum(len(STATUSES[table]) for table in TRANSITIONS) == 112
+
+
+def test_without_the_null_rule_a_status_went_back_to_the_start(world: SimpleNamespace) -> None:
+    """Waarom de overgangen "NEW.status IS NULL OR" nodig hebben (bevinding N2), en dat de test hierboven echt iets
+    beproeft.
+
+    Binnen de proef gaat die regel weg, zoals vóór deze herstelronde. Dan glipt UPDATE OR REPLACE ... SET status
+    = NULL door bij elke status waar een overgang uit vertrekt (behalve waar de begintoestand een CHECK breekt),
+    en staat de rij daarna in de begintoestand. Bij zes daarvan is dat geen toegestane overgang: precies wat de
+    controle vond.
+    """
+    w = world
+    slipped: set[tuple[str, str]] = set()
+    for connect in (bare, probing):
+        with connect(w.backend) as conn:
+            for table in TRANSITIONS:
+                initial = taxonomy.INITIAL_STATUSES[table]
+                for status in STATUSES[table]:
+                    with undone(conn):
+                        row = row_in_status(conn, w, table, status)
+                        with without_null_clause(conn, table):
+                            update = f"UPDATE OR REPLACE {table} SET status = NULL WHERE id = ?"
+                            if refusal(partial(conn.execute, update, (row,))) is None:
+                                now = conn.execute(f"SELECT status FROM {table} WHERE id = ?", (row,)).fetchone()[0]
+                                assert now == initial, (connect.__name__, table, status)
+                                slipped.add((table, status))
+    # Een lopende productie heeft een reservering en een wachtende een reden: in de wachtrij breekt dat een CHECK.
+    # Uit een eindtoestand vertrekt geen overgang: daar weigerde de trigger NULL ook vóór deze herstelronde.
+    assert slipped == {
+        (table, status)
+        for table, transitions in TRANSITIONS.items()
+        for status, targets in transitions.items()
+        if targets
+        and (table, status)
+        not in {
+            ("production_jobs", "running"),
+            ("production_jobs", "needs_input"),
+            ("production_jobs", "blocked"),
+        }
+    }
+    forbidden = {
+        (table, status)
+        for table, status in slipped
+        if status != taxonomy.INITIAL_STATUSES[table]
+        and taxonomy.INITIAL_STATUSES[table] not in TRANSITIONS[table][status]
+    }
+    assert forbidden == {
+        ("production_jobs", "revision_requested"),
+        ("production_jobs", "approved"),
+        ("production_steps", "succeeded"),
+        ("brand_masters", "released"),
+        ("project_references", "provisional"),
+        ("project_references", "approved"),
+    }
+
+
+#: Per verbinding: elke status van elke tabel met een statusmachine, maal de kolommen met een standaardwaarde
+#: van die tabel (productie 9 x 6, stap 8 x 5, uitvoering 6 x 6, aanroep 5 x 24, master 3 x 7,
+#: referentie 4 x 7, verbeterkandidaat 4 x 8).
+COMBINATIONS_PER_CONNECTION = 331
+
+
+def test_update_or_replace_with_null_writes_only_what_the_default_would(world: SimpleNamespace) -> None:
+    """De algemene vorm van bevinding N2: elke kolom met een standaardwaarde, in elke tabel waarin iets mag wijzigen.
+
+    UPDATE OR REPLACE ... SET <kolom> = NULL schrijft de standaardwaarde, maar de triggers zien NULL. Per tabel,
+    per status en per kolom, op beide verbindingen: de database weigert NULL, of hij neemt precies hetzelfde aan
+    als SET <kolom> = <standaardwaarde>, en die opdracht neemt hij dan ook aan. Zo omzeilt NULL geen enkele regel
+    (de rest van de tabel blijft ook gelijk: REPLACE gooit niets weg).
+    """
+    w = world
+    outcome = {"geweigerd": 0, "gelijk aan de standaardwaarde": 0}
+    combinations = 0
+    for connect in (probing, bare):
+        with connect(w.backend) as conn:
+            for table, statuses in STATUSES.items():
+                columns = defaulted_columns(conn, table)
+                combinations += len(statuses) * len(columns)
+                for status in statuses:
+                    with undone(conn):
+                        row = row_in_status(conn, w, table, status)
+                        others = [line for line in table_rows(conn, table) if line[0] != row]
+                        for column in columns:
+                            where = (connect.__name__, table, status, column)
+                            default = default_of(conn, table, column)
+                            sql = f"UPDATE OR REPLACE {table} SET {column} = ? WHERE id = ?"
+                            with undone(conn, "met_null"):
+                                by_null = refusal(partial(conn.execute, sql, (None, row)))
+                                after_null = table_rows(conn, table)
+                            if by_null is not None:
+                                outcome["geweigerd"] += 1
+                                continue
+                            with undone(conn, "met_standaardwaarde"):
+                                by_default = refusal(partial(conn.execute, sql, (default, row)))
+                                after_default = table_rows(conn, table)
+                            assert by_default is None, (where, by_default)
+                            assert after_null == after_default, where
+                            assert [line for line in after_null if line[0] != row] == others, where  # niets weggegooid
+                            outcome["gelijk aan de standaardwaarde"] += 1
+    assert sum(outcome.values()) == combinations == 2 * COMBINATIONS_PER_CONNECTION
+    assert outcome["gelijk aan de standaardwaarde"] > 0  # de proef vergelijkt echt iets
+
+
+#: Ronde 1 (deel 10 van 0006): per (gebeurtenis, tabel) de trigger die NULL weigert en de kolommen die hij noemt
+#: (bevinding N3 van de controle van de herstelronde, en de sweep over alle tabellen die erop volgde).
+ROUND_1_NULL_GUARDS = {
+    ("UPDATE", "projects"): ("projects_status_not_null", ["status"]),
+    ("UPDATE", "prompt_versions"): ("prompt_versions_status_not_null", ["status"]),
+    ("INSERT", "print_spec_versions"): ("print_spec_versions_no_null", ["is_confirmed", "created_by"]),
+}
+
+#: Ronde 1: kolommen met een standaardwaarde die een trigger vóór het schrijven leest, maar waar NULL niets doorlaat
+#: wat de standaardwaarde zelf niet doorlaat (deel 10 van 0006 zegt waarom; test_round_1_rules_see_what_is_written
+#: beproeft het).
+HARMLESS_NULL_READS = {
+    ("INSERT", "prompt_versions"): {"status"},
+    ("UPDATE", "projects"): {"is_archived"},
+    ("UPDATE", "export_attempts"): {"status", "reasons"},
+}
+
+
+def round_1_guard(conn: sqlite3.Connection, trigger: str) -> tuple[str, str, list[str]]:
+    """(gebeurtenis, tabel, kolommen) van een trigger van deel 10: vóór het schrijven, met alleen een melding, en
+    een WHEN die uitsluitend uit ``NEW.<kolom> IS NULL OR ...`` bestaat."""
+    sql = " ".join(schema_sql(conn, "trigger", trigger).split())
+    found = re.fullmatch(
+        rf"CREATE TRIGGER {trigger} BEFORE (INSERT|UPDATE)(?: OF \w+)? ON (\w+) WHEN (.*?) BEGIN"
+        r" SELECT RAISE\(ABORT, '[^']*'\); END",
+        sql,
+    )
+    assert found, f"{trigger}: onverwachte vorm"
+    columns = []
+    for term in re.split(r"\bOR\b", found.group(3)):
+        named = re.fullmatch(r"NEW\.(\w+) IS NULL", term.strip())
+        assert named, f"{trigger}: onverwacht deel van de WHEN: {term.strip()!r}"
+        columns.append(named.group(1))
+    return found.group(1), found.group(2), columns
+
+
+def test_every_trigger_sees_what_is_written(backend: Backend) -> None:
+    """Geen trigger leest vóór het schrijven een kolom die daarna nog een standaardwaarde krijgt, zonder dat NULL
+    daar is uitgesloten of niets doorlaat wat de standaardwaarde zelf niet doorlaat.
+
+    Alle tabellen, en de triggers van elke migratie. De NULL-bewaking van elke nieuwe tabel noemt precies de
+    kolommen met NOT NULL en een standaardwaarde (bij book_exports, een tabel van ronde 1: de twee die deel 8
+    leest). Elke andere trigger vóór een INSERT op zo'n tabel leest van zulke kolommen alleen wat die bewaking
+    noemt; vóór een UPDATE alleen de status, en de overgangen van die tabel weigeren NULL. Bij de andere tabellen
+    van ronde 1 weigert deel 10 NULL (``ROUND_1_NULL_GUARDS``) of laat NULL niets door
+    (``HARMLESS_NULL_READS``). Komt er later een trigger of een kolom bij, dan houdt deze test dat bij.
+    """
+    guarded_tables = (*PRODUCTION_TABLES, "book_exports")
+    round_1_guards = {trigger for trigger, _ in ROUND_1_NULL_GUARDS.values()}
+    with closing(backend.db.connect()) as conn:
+        for table in PRODUCTION_TABLES:
+            assert guarded_columns(conn, table) == defaulted_columns(conn, table), table
+        assert guarded_columns(conn, "book_exports") == ["kind", "fingerprint"]
+        assert sorted(defaulted_columns(conn, "book_exports")) == [
+            "created_by",
+            "fingerprint",
+            "is_archived",
+            "kind",
+            "note",
+        ]
+        for (event, table), (trigger, columns) in ROUND_1_NULL_GUARDS.items():
+            assert round_1_guard(conn, trigger) == (event, table, columns), trigger
+            assert set(columns) <= set(defaulted_columns(conn, table)), trigger
+        read: dict[tuple[str, str], set[str]] = {}
+        triggers = conn.execute("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall()
+        # Alle triggers van de database, niet alleen die van 0006: ook die van ronde 1 op haar eigen tabellen.
+        assert {name for name, _, _ in triggers} > set(triggers_of_0006())
+        assert {"projects", "scenes", "images", "prompt_versions", "print_spec_versions", "export_attempts"} <= {
+            table for _, table, _ in triggers
+        }
+        for name, table, sql in triggers:
+            timing, event = re.match(r"CREATE TRIGGER \w+\s+(BEFORE|AFTER)\s+(INSERT|UPDATE|DELETE)\b", sql).groups()
+            if timing != "BEFORE" or event == "DELETE" or name in round_1_guards:
+                continue  # een trigger van deel 10 is zelf de bewaking
+            if table in guarded_tables:
+                guard, message = null_guard(table)
+                if name == guard:
+                    sql, count = re.subn(_guard_pattern(message), "", sql, count=1)  # de bewaking zelf telt niet
+                    assert count == 1, name
+            columns = set(re.findall(r"\bNEW\.(\w+)", sql)) & set(defaulted_columns(conn, table))
+            if columns:
+                read.setdefault((event, table), set()).update(columns)
+        for (event, table), columns in read.items():
+            if table not in guarded_tables:
+                refused = set(ROUND_1_NULL_GUARDS.get((event, table), ("", []))[1])
+                harmless = HARMLESS_NULL_READS.get((event, table), set())
+                assert not refused & harmless, (event, table)
+                assert columns == refused | harmless, (event, table, columns)
+            elif event == "INSERT":
+                assert columns <= set(guarded_columns(conn, table)), (table, columns)
+            else:
+                assert columns == {"status"}, (table, columns)
+                transition = schema_sql(conn, "trigger", f"{table}_status_transition")
+                assert "WHERE NEW.status IS NULL OR NOT (" in transition, table
+    # Wat de triggers lezen (zo is zeker dat de zoektocht iets vindt), eerst bij de tabellen van ronde 1.
+    assert read == {
+        ("INSERT", "prompt_versions"): {"status"},
+        ("INSERT", "print_spec_versions"): {"is_confirmed", "created_by"},
+        ("UPDATE", "projects"): {"status", "is_archived"},
+        ("UPDATE", "prompt_versions"): {"status"},
+        ("UPDATE", "export_attempts"): {"status", "reasons"},
+        ("INSERT", "production_jobs"): {"status"},
+        ("INSERT", "production_steps"): {"scope", "status"},
+        ("INSERT", "step_runs"): {"status"},
+        ("INSERT", "provider_calls"): {
+            "attempt_no",
+            "status",
+            "estimated_cost_micros",
+            "is_fallback",
+            "fallback_reason",
+        },
+        ("INSERT", "artifacts"): {"scope"},
+        ("INSERT", "book_reviews"): {"feedback"},
+        ("INSERT", "brand_masters"): {"status"},
+        ("INSERT", "project_references"): {"status"},
+        ("INSERT", "improvement_candidates"): {"status"},
+        ("INSERT", "book_exports"): {"kind", "fingerprint"},
+        ("UPDATE", "production_jobs"): {"status"},
+        ("UPDATE", "production_steps"): {"status"},
+        ("UPDATE", "brand_masters"): {"status"},
+        ("UPDATE", "project_references"): {"status"},
+        ("UPDATE", "improvement_candidates"): {"status"},
+    }
+
+
+def project_in_status(conn: sqlite3.Connection, project_id: int, status: str) -> int:
+    """Een project (nu 'draft') langs de toegestane stappen van migratie 0004 naar ``status``."""
+    path = ("in_production", "in_review", "completed")
+    for step in path[: path.index(status) + 1] if status in path else ():
+        conn.execute("UPDATE projects SET status = ? WHERE id = ?", (step, project_id))
+    return project_id
+
+
+def outcome(conn: sqlite3.Connection, act: Callable[[], object], table: str) -> tuple[str | None, list[tuple]]:
+    """Wat een opdracht oplevert (de melding of None, en daarna de rijen van ``table``); daarna teruggedraaid."""
+    with undone(conn, "uitkomst"):
+        message = refusal(act)
+        after = table_rows(conn, table)
+    return message, after
+
+
+def test_round_1_rules_see_what_is_written(world: SimpleNamespace) -> None:
+    """Bevinding N3 en de sweep over ronde 1: NULL slaat geen regel van 0004 of 0005 meer over (deel 10 van 0006).
+
+    Op beide verbindingen:
+
+    1. Elke status van een project en van een promptversie: SET status = NULL, met en zonder OR REPLACE, weigert met
+       de melding van deel 10 en de rij blijft gelijk. Zonder die trigger (binnen de proef weg, zoals vóór deze
+       herstelronde) nam UPDATE OR REPLACE het aan en stond de rij daarna in de begintoestand: een afgerond project
+       was weer open (er kon weer een document bij) en een goedgekeurde promptversie weer experimenteel.
+    2. Bevestigde maten van de drukker met de naam of de bevestiging NULL: geweigerd, en de tabel blijft gelijk.
+       Zonder die trigger kwamen er bevestigde maten met een lege naam, die 0005 met een lege naam zelf weigert.
+    3. De drie andere regels van ronde 1 die zo'n kolom lezen (``HARMLESS_NULL_READS``): met NULL komt er niets
+       door wat met de standaardwaarde niet doorkomt. De database weigert NULL, of hij neemt met de standaardwaarde
+       precies hetzelfde aan (dezelfde rijen).
+    """
+    w = world
+    project = w.c.project
+    assert list(taxonomy.PROJECT_STATUS_TRANSITIONS) == ["draft", "in_production", "in_review", "completed"]
+    assert list(taxonomy.PROMPT_STATUS_TRANSITIONS) == ["experimental", "approved", "superseded", "rejected"]
+    counted = dict.fromkeys(
+        (
+            "geweigerd",
+            "zonder deel 10 naar de begintoestand",
+            "zonder deel 10 al geweigerd door 0004",
+            "NULL geweigerd",
+            "gelijk aan de standaardwaarde",
+        ),
+        0,
+    )
+    for connect in (bare, probing):
+        with connect(w.backend) as conn:
+            # 1. De status van een project en van een promptversie.
+            for table, statuses, message, initial in (
+                ("projects", taxonomy.PROJECT_STATUS_TRANSITIONS, PROJECT_STATUS_NULL, "draft"),
+                ("prompt_versions", taxonomy.PROMPT_STATUS_TRANSITIONS, PROMPT_STATUS_NULL, "experimental"),
+            ):
+                trigger, _ = ROUND_1_NULL_GUARDS[("UPDATE", table)]
+                for status in statuses:
+                    where = (connect.__name__, table, status)
+                    with undone(conn):
+                        if table == "projects":
+                            row = project_in_status(conn, project, status)
+                        else:
+                            row = prompt_version(conn, project, status)
+                        before = table_rows(conn, table)
+                        for verb in ("UPDATE OR REPLACE", "UPDATE"):
+                            act = partial(conn.execute, f"{verb} {table} SET status = NULL WHERE id = ?", (row,))
+                            assert refusal(act) == message, (where, verb)
+                            assert table_rows(conn, table) == before, (where, verb)
+                            counted["geweigerd"] += 1
+                        new_document = partial(rows.artifact, conn, project, "story_brief")
+                        if status == "completed":
+                            assert refusal(new_document) == LOCKED_DOCUMENT, where  # het slot zit er nog op
+                        with undone(conn, "zonder"):
+                            conn.execute(f"DROP TRIGGER {trigger}")
+                            update = f"UPDATE OR REPLACE {table} SET status = NULL WHERE id = ?"
+                            got = refusal(partial(conn.execute, update, (row,)))
+                            if not statuses[status]:  # uit een eindtoestand vertrekt geen overgang: 0004 weigerde al
+                                assert got == f"{table}: deze statusovergang is niet toegestaan", (where, got)
+                                counted["zonder deel 10 al geweigerd door 0004"] += 1
+                                continue
+                            assert got is None, where
+                            (now,) = conn.execute(f"SELECT status FROM {table} WHERE id = ?", (row,)).fetchone()
+                            assert now == initial, where
+                            if status != initial:
+                                assert initial not in statuses[status], where  # geen toegestane overgang
+                                counted["zonder deel 10 naar de begintoestand"] += 1
+                            if status == "completed":
+                                assert refusal(new_document) is None, where  # van het slot, zonder heropenen
+
+            # 2. Bevestigde maten van de drukker: de naam en de bevestiging zijn nooit NULL.
+            spec = "print_spec_versions"
+            stored = "SELECT is_confirmed, created_by FROM print_spec_versions WHERE product_id = 'PROEF-PRODUCT'"
+            for column, slipped in (("created_by", (1, "")), ("is_confirmed", (0, rows.TESTER))):
+                for verb in ("INSERT OR REPLACE", "INSERT"):
+                    where = (connect.__name__, column, verb)
+                    with undone(conn):
+                        before = table_rows(conn, spec)
+                        act = partial(write_row, conn, verb, spec, print_spec(**{column: None}))
+                        assert refusal(act) == SPEC_NULL, where
+                        assert table_rows(conn, spec) == before, where
+                        counted["geweigerd"] += 1
+                        with undone(conn, "zonder"):
+                            conn.execute("DROP TRIGGER print_spec_versions_no_null")
+                            got = refusal(act)
+                            if verb == "INSERT":
+                                assert got == f"NOT NULL constraint failed: {spec}.{column}", (where, got)
+                            else:
+                                assert got is None, where
+                                assert tuple(conn.execute(stored).fetchone()) == slipped, where
+            with undone(conn):  # met een lege naam weigert 0005 zelf: precies wat NULL omzeilde
+                empty_name = partial(write_row, conn, "INSERT", spec, print_spec(created_by=""))
+                assert refusal(empty_name) == (
+                    "print_spec_versions: bevestigde maten worden vastgelegd met de naam van wie ze bevestigde"
+                )
+
+            # 3. De andere regels van ronde 1 die zo'n kolom lezen: met NULL komt er niets door wat met de
+            #    standaardwaarde niet doorkomt. Neemt de database NULL aan, dan neemt hij de standaardwaarde ook aan,
+            #    met precies dezelfde rijen als resultaat.
+            def no_more_than_the_default(act_null, act_default, table: str, where: tuple) -> None:
+                by_null = outcome(conn, act_null, table)
+                if by_null[0] is not None:
+                    counted["NULL geweigerd"] += 1
+                    return
+                assert outcome(conn, act_default, table) == by_null, where
+                counted["gelijk aan de standaardwaarde"] += 1
+
+            # prompt_versions_no_replace leest de status van een nieuwe versie: NULL wordt 'experimental'.
+            with undone(conn):
+                approved = prompt_version(conn, project, "approved")
+                (prompt,) = conn.execute("SELECT prompt_id FROM prompt_versions WHERE id = ?", (approved,)).fetchone()
+                for version_no in (1, 2):  # 1 bestaat al (goedgekeurd), 2 is nieuw
+                    values = {"prompt_id": prompt, "version_no": version_no, "text": "Nog een fictieve prompttekst"}
+                    values["created_at"] = utc_now()
+                    no_more_than_the_default(
+                        partial(write_row, conn, "INSERT OR REPLACE", "prompt_versions", {**values, "status": None}),
+                        partial(
+                            write_row, conn, "INSERT OR REPLACE", "prompt_versions", {**values, "status": "experimental"}
+                        ),
+                        "prompt_versions",
+                        (connect.__name__, "prompt_versions", version_no),
+                    )
+            # projects_status_fixed_while_archived leest is_archived: NULL wordt 0.
+            for status, targets in taxonomy.PROJECT_STATUS_TRANSITIONS.items():
+                for archived in (0, 1):
+                    with undone(conn):
+                        project_in_status(conn, project, status)
+                        conn.execute("UPDATE projects SET is_archived = ? WHERE id = ?", (archived, project))
+                        for change in ("", f", status = '{targets[0]}'"):
+                            sql = f"UPDATE OR REPLACE projects SET is_archived = ?{change} WHERE id = ?"
+                            no_more_than_the_default(
+                                partial(conn.execute, sql, (None, project)),
+                                partial(conn.execute, sql, (0, project)),
+                                "projects",
+                                (connect.__name__, "projects", status, archived, change),
+                            )
+            # export_attempts_closed_once leest status en reasons: NULL wordt 'open' en '[]'.
+            with undone(conn):
+                (completed,) = conn.execute("SELECT attempt_id FROM book_exports WHERE id = ?", (w.a.export,)).fetchone()
+                attempts = {"completed": completed}
+                for status in ("open", "blocked", "failed"):
+                    attempt = {"project_id": project, "kind": "review", "status": "open", "created_by": rows.TESTER}
+                    attempts[status] = rows.insert(conn, "export_attempts", {**attempt, "created_at": utc_now()})
+                    if status != "open":
+                        reasons = canonical_json([{"code": "proef", "where": "proef", "message": "fictieve reden"}])
+                        conn.execute(
+                            "UPDATE export_attempts SET status = ?, reasons = ?, closed_at = ? WHERE id = ?",
+                            (status, reasons, utc_now(), attempts[status]),
+                        )
+                for status, attempt in attempts.items():
+                    for column, default in (("status", "open"), ("reasons", "[]")):
+                        sql = f"UPDATE OR REPLACE export_attempts SET {column} = ? WHERE id = ?"
+                        no_more_than_the_default(
+                            partial(conn.execute, sql, (None, attempt)),
+                            partial(conn.execute, sql, (default, attempt)),
+                            "export_attempts",
+                            (connect.__name__, "export_attempts", status, column),
+                        )
+                close = "UPDATE OR REPLACE export_attempts SET status = 'blocked', reasons = ?, closed_at = ? WHERE id = ?"
+                no_more_than_the_default(
+                    partial(conn.execute, close, (None, utc_now(), attempts["open"])),
+                    partial(conn.execute, close, ("[]", utc_now(), attempts["open"])),
+                    "export_attempts",
+                    (connect.__name__, "export_attempts", "afsluiten zonder reden"),
+                )
+    # Per verbinding: 8 + 8 statussen geweigerd met en zonder OR REPLACE en 4 maten. Zonder deel 10 gingen 3 + 1
+    # statussen terug naar de begintoestand, langs een overgang die niet bestaat (in_production, in_review en
+    # completed; approved), en weigerde 0004 NULL alleen in de eindtoestanden superseded en rejected; de
+    # begintoestand zelf bleef gelijk. Van de 2 + 16 + 9 vergelijkingen weigert de database NULL 1 + 4 + 8 keer (een
+    # bestaande versie; een gearchiveerd project dat van status wisselt; een afgesloten poging, een lege lijst
+    # redenen bij een open poging, afsluiten zonder reden) en geeft NULL 1 + 12 + 1 keer precies wat de
+    # standaardwaarde geeft.
+    assert counted == {
+        "geweigerd": 2 * 20,
+        "zonder deel 10 naar de begintoestand": 2 * 4,
+        "zonder deel 10 al geweigerd door 0004": 2 * 2,
+        "NULL geweigerd": 2 * 13,
+        "gelijk aan de standaardwaarde": 2 * 14,
+    }
+
+
+# ----------------------------------------------------------------------------
 # Het budget van het project en schrijven binnen een lopende uitvoering
 # ----------------------------------------------------------------------------
 
@@ -2442,7 +3951,8 @@ def test_writes_only_inside_running_run(world: SimpleNamespace) -> None:
         assert closed_statuses == ["blocked", "failed", "interrupted", "succeeded", "waiting_input"]
         for status in closed_statuses:
             with undone(conn):
-                closed = rows.run(conn, a.step, status=status)
+                # Een afgeronde uitvoering begon als lopende (migratie 0006); bij a.step loopt er al een.
+                closed = rows.run(conn, free_running_step(conn, world), status=status)
                 for table, act in _writes(conn, a, closed).items():
                     assert refusal(act) == INSIDE_RUN[table], (status, table)
         # Een runner die zijn reservering kwijt is: het herstel zet zijn uitvoering op 'interrupted' en
@@ -2515,7 +4025,8 @@ def test_migrations_before_0006_are_unchanged() -> None:
     texts = {migration.name: migration.sql.replace("\r\n", "\n") for migration in migrations[:5]}
     assert {name: sha256_text(text) for name, text in texts.items()} == EARLIER_MIGRATIONS
     assert migrations[5].name == MIGRATION_NAME
-    assert len(triggers_of_0006()) == 105
+    # 105 uit bijlage A + 7 voor de begintoestand (herstel F1/F2) + 3 in deel 10 tegen NULL bij ronde 1 (herstel N3)
+    assert len(triggers_of_0006()) == 115
 
 
 def dump(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
@@ -2612,3 +4123,161 @@ def test_canonical_json_and_hashes() -> None:
     assert sha256_text("één") == sha256_bytes("één".encode())
     assert sha256_json(value) == sha256_text(canonical_json(value))
     assert len(sha256_json([])) == 64 and sha256_json([]) == sha256_json([]).lower()
+
+
+def test_canonical_json_converts_only_what_its_docstring_names() -> None:
+    """Bevinding F6: de docstring van ``canonical_json`` noemt elke stille omzetting, en haar voorbeelden kloppen.
+
+    Het gedrag blijft dat van ontwerp §4.1; deze test legt het vast. Verandert het, dan klopt de docstring
+    niet meer en faalt deze test.
+    """
+    # De voorbeelden in de docstring draaien als doctest (een docstring zonder voorbeelden telt niet mee).
+    found = [test for test in doctest.DocTestFinder().find(canonical) if test.name.endswith(".canonical_json")]
+    assert [len(test.examples) for test in found] == [5]
+    outcome = doctest.DocTestRunner(optionflags=doctest.REPORT_NDIFF).run(found[0])
+    assert (outcome.failed, outcome.attempted) == (0, 5)
+
+    # De drie stille omzettingen. 1: een sleutel die geen tekst is, wordt tekst (gesorteerd zoals hij was).
+    assert canonical_json({1: "x"}) == canonical_json({"1": "x"}) == '{"1":"x"}'
+    assert sha256_json({1: "x"}) == sha256_json({"1": "x"})
+    assert [canonical_json({key: 0}) for key in (2.5, True, False, None)] == [
+        '{"2.5":0}', '{"true":0}', '{"false":0}', '{"null":0}'
+    ]
+    assert canonical_json({10: "a", 9: "b"}) == '{"9":"b","10":"a"}'
+    assert canonical_json({"10": "a", "9": "b"}) == '{"10":"a","9":"b"}'
+    assert canonical_json({"é": 1, "a": 2, "Z": 3}) == '{"Z":3,"a":2,"é":1}'  # tekst op de volgorde van Unicode
+    # 2: een tuple wordt een lijst, ook een NamedTuple (de namen van de velden vallen weg).
+    assert canonical_json((1, (2, 3))) == canonical_json([1, [2, 3]]) == "[1,[2,3]]"
+    assert canonical_json(namedtuple("Point", "x y")(1, 2)) == "[1,2]"
+
+    # 3: een subklasse van str, int of float wordt de gewone waarde (een eigen __str__ of __repr__ telt niet).
+    class Size(enum.IntEnum):
+        SMALL = 1
+
+    class Kind(enum.StrEnum):
+        BOOK = "boek"
+
+    assert canonical_json({Kind.BOOK: [Size.SMALL]}) == '{"boek":[1]}'
+
+    class Shouting(str):
+        def __str__(self) -> str:
+            return "ANDERS"
+
+        def __repr__(self) -> str:
+            return "ANDERS"
+
+    class Counted(int):
+        def __repr__(self) -> str:
+            return "nul"
+
+    class Rounded(float):
+        def __repr__(self) -> str:
+            return "3"
+
+    assert canonical_json([Shouting("echt"), Counted(7), Rounded(2.5)]) == '["echt",7,2.5]'
+    assert canonical_json({Counted(3): Shouting("x")}) == '{"3":"x"}'
+
+    # Van een subklasse van dict, list of tuple schrijft json wat haar eigen items() of __iter__ oplevert (gevonden
+    # bij de tweede herstelronde: de docstring zei eerst dat elke subklasse de gewone waarde wordt); zonder eigen
+    # versie is dat de gewone waarde.
+    doc = " ".join(canonical.canonical_json.__doc__.split())
+    assert (
+        "Van een subklasse van ``dict``, ``list`` of ``tuple`` schrijft ``json`` wat haar eigen ``items()`` of"
+        " ``__iter__`` oplevert; zonder eigen versie daarvan is dat de gewone waarde."
+    ) in doc
+
+    class OwnItems(dict):
+        def items(self):
+            return [("x", 1)]
+
+    class OwnList(list):
+        def __iter__(self):
+            return iter([9])
+
+    class OwnTuple(tuple):
+        def __iter__(self):
+            return iter([8])
+
+    assert (canonical_json(OwnItems(a=2)), canonical_json(OwnList([1, 2])), canonical_json(OwnTuple((1, 2)))) == (
+        '{"x":1}',
+        "[9]",
+        "[8]",
+    )
+    assert canonical_json(OrderedDict(b=1, a=2)) == canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'
+
+    # Wat een fout geeft.
+    loop: list[object] = []
+    loop.append(loop)
+    for value in (
+        {1, 2}, b"x", date(2026, 1, 1), Decimal("1.5"), object(), {(1, 2): 3},
+        {1: "a", "b": 2}, {None: 1, "a": 2}, {None: 1, 2: 3},
+    ):
+        with pytest.raises(TypeError):
+            canonical_json(value)
+    for value in (float("nan"), float("inf"), float("-inf"), {float("nan"): 1}, {"x": [float("inf")]}, loop):
+        with pytest.raises(ValueError):
+            canonical_json(value)
+
+
+def test_canonical_json_names_every_error_it_gives() -> None:
+    """Bevinding M1 van de controle van de herstelronde: de docstring noemde niet elke ``ValueError``.
+
+    Een geheel getal met meer cijfers dan Python als tekst wil schrijven (standaard 4300) gaf een
+    ``ValueError`` die de docstring niet noemde (``canonical_json(10 ** 5000)``). Nu noemt hij die, en ook de
+    ``RecursionError`` van te diep geneste lijsten en de ``UnicodeEncodeError`` van een losse surrogaat bij
+    het hashen. Deze test legt elk van die gevallen vast.
+    """
+    doc = " ".join(canonical.canonical_json.__doc__.split())
+    for phrase in (
+        "een geheel getal met meer cijfers dan Python als tekst wil schrijven (ook als sleutel; standaard meer"
+        " dan 4300 cijfers, in te stellen met ``sys.set_int_max_str_digits``)",
+        "Een ``RecursionError`` geeft: lijsten of dicts die dieper in elkaar zitten dan Python aankan.",
+        "daarvan maken ``sha256_text`` en ``sha256_json`` geen hash, maar een ``UnicodeEncodeError`` (ook een"
+        " ``ValueError``)",
+    ):
+        assert phrase in doc, phrase
+
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)  # de standaard van Python; elders in het proces kan hij anders staan
+    try:
+        assert canonical_json(10**4299) == "1" + "0" * 4299  # 4300 cijfers: dat kan nog
+        assert canonical_json(-(10**4299)) == "-1" + "0" * 4299  # het minteken telt niet mee
+        assert canonical_json({10**4299: 1}) == '{"1' + "0" * 4299 + '":1}'
+        for value in (10**4300, -(10**4300), 10**5000, {10**4300: 1}, {"x": [10**4300]}):
+            with pytest.raises(ValueError, match=r"^Exceeds the limit \(4300 digits\) for integer string conversion"):
+                canonical_json(value)
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+    deep: list[object] = []
+    for _ in range(200_000):
+        deep = [deep]
+    with pytest.raises(RecursionError):
+        canonical_json(deep)
+
+    assert canonical_json("\ud800") == '"\ud800"'  # tekst gaat erin zoals hij is
+    for hashing in (sha256_text, sha256_json):
+        with pytest.raises(UnicodeEncodeError):
+            hashing("\ud800")
+    assert issubclass(UnicodeEncodeError, ValueError)
+
+
+def test_helper_evidence_has_the_shape_of_the_design(world: SimpleNamespace) -> None:
+    """Bevinding F5: het bewijs dat de rijbouwers vastleggen, heeft de vorm van ontwerp §2.2.
+
+    ``[{"test": str, "result": "passed"|"failed", "commit": str?, "note": str?}]``. De database controleert
+    alleen dat het JSON is en (bij 'released') niet leeg; tests die deze bouwers overnemen, leren zo de
+    vorm van het ontwerp.
+    """
+    with probing(world.backend) as conn:
+        released = rows.improvement(conn, world.a.project, status="released")
+        (stored,) = conn.execute(
+            "SELECT test_evidence FROM improvement_candidates WHERE id = ?", (released,)
+        ).fetchone()
+    evidence = json.loads(stored)
+    assert isinstance(evidence, list) and evidence
+    for item in evidence:
+        assert {"test", "result"} <= set(item) <= {"test", "result", "commit", "note"}, item
+        assert isinstance(item["test"], str) and item["test"].strip(), item
+        assert item["result"] in ("passed", "failed"), item
+        assert all(isinstance(item[key], str) for key in ("commit", "note") if key in item), item

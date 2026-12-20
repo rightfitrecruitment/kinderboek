@@ -13,7 +13,14 @@
 --     per tabel bij de triggers (deel 4).
 --   * Elke nieuwe tabel krijgt dezelfde bewaking als in 0003: een bestaande rij kan niet worden
 --     vervangen (ook niet met INSERT OR REPLACE), een id is 1 of hoger en ligt vast, en een
---     verwijzing blijft binnen het eigen project.
+--     verwijzing blijft binnen het eigen project. Daarbij: wat een trigger ziet, is wat er wordt
+--     geschreven. Een NULL die SQLite pas na de triggers door een standaardwaarde vervangt
+--     (INSERT OR REPLACE, UPDATE OR REPLACE), wordt geweigerd in elke nieuwe rij van een nieuwe
+--     tabel (deel 3; bij book_exports de soort en de versie, deel 8), in de status van een tabel
+--     met statusovergangen (deel 5) en bij drie regels van ronde 1 (deel 10). Leest een andere
+--     trigger vóór het schrijven zo'n kolom, dan laat NULL daar niets door wat de standaardwaarde
+--     zelf niet doorlaat (deel 10 noemt ze); elke andere kolom leest geen trigger vóór het
+--     schrijven. Daar schrijft SQLite gewoon de standaardwaarde (de tests leggen dit vast).
 --   * Sleutels (statussen, soorten, redenen) zijn Engels en staan ook in core/taxonomy.py.
 --     tests/test_schema_production.py vergelijkt beide.
 --   * Een naam die begint met 'engine:' is de engine zelf. Waar een mens moet beslissen (budget
@@ -24,7 +31,9 @@
 -- Opbouw
 --   deel 1  tabellen, indexen en het overzicht van de kosten
 --   deel 2  bestaande tabel issues: het nummer van de controle
---   deel 3  een bestaande rij kan niet worden vervangen; een id is 1 of hoger en ligt vast
+--   deel 3  een bestaande rij kan niet worden vervangen; een id is 1 of hoger en ligt vast;
+--           een nieuwe rij begint in de begintoestand van zijn statusmachine; geen NULL in een
+--           kolom met een standaardwaarde
 --   deel 4  wat vastligt en wat niet verwijderd kan worden
 --   deel 5  statusovergangen
 --   deel 6  regels van de keten (budget, betaalde aanroepen, reservemodel, alleen schrijven
@@ -32,6 +41,8 @@
 --   deel 7  geen verwijzingen tussen projecten
 --   deel 8  aansluiting op de exportpogingen van ronde 1 (soorten export, goedkeuring)
 --   deel 9  het slot van migratie 0004 ook op documenten en projectreferenties
+--   deel 10 ronde 1: geen NULL in de status van een project of promptversie, en niet in de
+--           bevestiging van de maten van de drukker
 -- ============================================================================
 
 -- ====================================================================== deel 1
@@ -551,6 +562,17 @@ END;
 -- <tabel>_id_ascending (ná het toevoegen) kijkt naar het ECHTE id van de nieuwe rij.
 -- Elke nieuwe tabel met geschiedenis krijgt daarom een regel in de hulptabel.
 --
+-- Als eerste weigert <tabel>_no_replace NULL in elke kolom met NOT NULL en een standaardwaarde.
+-- Bij INSERT OR REPLACE (en REPLACE INTO) zet SQLite op zo'n NULL de standaardwaarde, maar pas NA
+-- de triggers vóór het toevoegen. Die zagen dan NULL, en elke vergelijking met NULL valt weg: een
+-- kopie van een bestaande rij met NULL in scope, attempt_no of status verving die rij alsnog (een
+-- afgeronde, betaalde aanroep verdween zo uit het kasboek), een schatting van NULL telde niet mee
+-- voor het budget en een lijst opmerkingen van NULL telde niet als leeg (bevinding N1 van de
+-- controle van de herstelronde van S0). Zonder NULL ziet elke trigger wat er wordt geschreven. Een
+-- kolom die in de INSERT ontbreekt, krijgt zijn standaardwaarde al vóór de triggers; daarvoor
+-- verandert er niets. De lijst kolommen per tabel is precies die van PRAGMA table_info (de tests
+-- vergelijken beide).
+--
 -- 0003 weigert elke INSERT in id_watermarks (trigger id_watermarks_no_insert) en schrijft voor
 -- hoe een latere migratie een regel toevoegt: de trigger weghalen, de regels toevoegen en de
 -- trigger opnieuw aanmaken. De tekst van de trigger hieronder is letterlijk die uit 0003.
@@ -580,8 +602,67 @@ BEGIN
     SELECT RAISE(ABORT, 'id_watermarks: deze hulptabel hoort bij de bewaking; er kan geen regel worden toegevoegd');
 END;
 
+-- De begintoestand (ontwerp §3). Een nieuwe rij met een status begint altijd in de eerste toestand
+-- van zijn statusmachine: productie 'queued' (§3.1), stap 'pending' (§3.2), uitvoering 'running'
+-- en aanroep 'started' (§3.3: de rij staat er vóór de aanroep), master 'imported' (§3.6),
+-- referentie 'candidate' (§3.5) en verbeterkandidaat 'proposed' (§3.7). Elke volgende toestand
+-- loopt via een UPDATE, en dus langs de overgangen van deel 5 en de voorwaarden van deel 6 en 8.
+-- Zonder deze regel sloeg een INSERT die voorwaarden over: een stap die al loopt in een productie
+-- die niet loopt, of een productie die meteen is afgerond zonder vrijgegeven boek (bevindingen F1
+-- en F2 van de onafhankelijke controle van S0).
+--
+-- Deze triggers staan bewust vóór de <tabel>_no_replace-triggers. SQLite laat bij dezelfde
+-- gebeurtenis de laatst aangemaakte trigger als eerste afgaan; deze gaan dus als laatste af. Een
+-- kopie van een bestaande rij krijgt zo eerst de melding van deel 3 (dit id bestaat al, deze stap
+-- wordt al uitgevoerd, ...), een rij die een andere regel breekt eerst de melding van die regel,
+-- en alleen een rij die verder overal doorheen komt, stuit op de begintoestand. Een status van NULL
+-- (bij INSERT OR REPLACE) weigert <tabel>_no_replace al voordat deze triggers afgaan.
+CREATE TRIGGER production_jobs_initial_status BEFORE INSERT ON production_jobs
+WHEN NEW.status <> 'queued'
+BEGIN
+    SELECT RAISE(ABORT, 'production_jobs: een nieuwe productie begint altijd in de wachtrij; elke volgende status loopt via een toegestane overgang');
+END;
+
+CREATE TRIGGER production_steps_initial_status BEFORE INSERT ON production_steps
+WHEN NEW.status <> 'pending'
+BEGIN
+    SELECT RAISE(ABORT, 'production_steps: een nieuwe stap begint altijd als nog niet begonnen; starten kan alleen binnen een lopende productie');
+END;
+
+CREATE TRIGGER step_runs_initial_status BEFORE INSERT ON step_runs
+WHEN NEW.status <> 'running'
+BEGIN
+    SELECT RAISE(ABORT, 'step_runs: een nieuwe uitvoering begint altijd als bezig; afronden is een aparte wijziging');
+END;
+
+CREATE TRIGGER provider_calls_initial_status BEFORE INSERT ON provider_calls
+WHEN NEW.status <> 'started'
+BEGIN
+    SELECT RAISE(ABORT, 'provider_calls: een aanroep wordt vastgelegd vóór het versturen, als verstuurd; afronden is een aparte wijziging');
+END;
+
+CREATE TRIGGER brand_masters_initial_status BEFORE INSERT ON brand_masters
+WHEN NEW.status <> 'imported'
+BEGIN
+    SELECT RAISE(ABORT, 'brand_masters: een nieuwe master begint altijd als geïmporteerd; vrijgeven of intrekken is een aparte wijziging');
+END;
+
+CREATE TRIGGER project_references_initial_status BEFORE INSERT ON project_references
+WHEN NEW.status <> 'candidate'
+BEGIN
+    SELECT RAISE(ABORT, 'project_references: een nieuwe referentie begint altijd als kandidaat; een besluit is een aparte wijziging');
+END;
+
+CREATE TRIGGER improvement_candidates_initial_status BEFORE INSERT ON improvement_candidates
+WHEN NEW.status <> 'proposed'
+BEGIN
+    SELECT RAISE(ABORT, 'improvement_candidates: een nieuwe verbeterkandidaat begint altijd als voorgesteld; een besluit is een aparte wijziging');
+END;
+
 CREATE TRIGGER intake_submissions_no_replace BEFORE INSERT ON intake_submissions
 BEGIN
+    SELECT RAISE(ABORT, 'intake_submissions: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.received_by IS NULL;
     SELECT RAISE(ABORT, 'intake_submissions: dit id bestaat al; een bestaande inzending kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM intake_submissions WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'intake_submissions: deze intakeversie bestaat al; een bestaande inzending kan niet worden vervangen')
@@ -594,6 +675,9 @@ END;
 
 CREATE TRIGGER production_jobs_no_replace BEFORE INSERT ON production_jobs
 BEGIN
+    SELECT RAISE(ABORT, 'production_jobs: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.status IS NULL OR NEW.status_reason IS NULL OR NEW.status_detail IS NULL
+       OR NEW.lease_owner IS NULL OR NEW.is_archived IS NULL OR NEW.created_by IS NULL;
     SELECT RAISE(ABORT, 'production_jobs: dit id bestaat al; een bestaande rij kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM production_jobs WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'production_jobs: dit project heeft al een lopende productie')
@@ -606,6 +690,8 @@ END;
 
 CREATE TRIGGER production_job_configs_no_replace BEFORE INSERT ON production_job_configs
 BEGIN
+    SELECT RAISE(ABORT, 'production_job_configs: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.paid_calls_approved_by IS NULL OR NEW.change_note IS NULL OR NEW.created_by IS NULL;
     SELECT RAISE(ABORT, 'production_job_configs: dit id bestaat al; een bestaande versie kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM production_job_configs WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'production_job_configs: deze versie bestaat al; een bestaande versie kan niet worden vervangen')
@@ -617,6 +703,8 @@ END;
 
 CREATE TRIGGER project_budgets_no_replace BEFORE INSERT ON project_budgets
 BEGIN
+    SELECT RAISE(ABORT, 'project_budgets: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.note IS NULL;
     SELECT RAISE(ABORT, 'project_budgets: dit id bestaat al; een bestaande versie kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM project_budgets WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'project_budgets: deze versie bestaat al; een bestaande versie kan niet worden vervangen')
@@ -628,6 +716,9 @@ END;
 
 CREATE TRIGGER production_steps_no_replace BEFORE INSERT ON production_steps
 BEGIN
+    SELECT RAISE(ABORT, 'production_steps: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.scope IS NULL OR NEW.status IS NULL OR NEW.status_reason IS NULL
+       OR NEW.input_fingerprint IS NULL OR NEW.outputs IS NULL;
     SELECT RAISE(ABORT, 'production_steps: dit id bestaat al; een bestaande rij kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM production_steps WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'production_steps: deze stap bestaat al; een bestaande rij kan niet worden vervangen')
@@ -639,6 +730,9 @@ END;
 
 CREATE TRIGGER step_runs_no_replace BEFORE INSERT ON step_runs
 BEGIN
+    SELECT RAISE(ABORT, 'step_runs: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.status IS NULL OR NEW.inputs IS NULL OR NEW.outputs IS NULL OR NEW.error_kind IS NULL
+       OR NEW.error_message IS NULL OR NEW.error_detail IS NULL;
     SELECT RAISE(ABORT, 'step_runs: dit id bestaat al; een bestaande uitvoering kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM step_runs WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'step_runs: deze uitvoering bestaat al; een bestaande uitvoering kan niet worden vervangen')
@@ -652,6 +746,15 @@ END;
 
 CREATE TRIGGER provider_calls_no_replace BEFORE INSERT ON provider_calls
 BEGIN
+    SELECT RAISE(ABORT, 'provider_calls: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.endpoint IS NULL OR NEW.served_model IS NULL OR NEW.is_fallback IS NULL
+       OR NEW.fallback_reason IS NULL OR NEW.attempt_no IS NULL OR NEW.settings IS NULL
+       OR NEW.status IS NULL OR NEW.outcome IS NULL OR NEW.failure_kind IS NULL
+       OR NEW.possibly_paid IS NULL OR NEW.response IS NULL OR NEW.stop_reason IS NULL
+       OR NEW.stop_detail IS NULL OR NEW.provider_request_id IS NULL OR NEW.provider_response_id IS NULL
+       OR NEW.error IS NULL OR NEW.sdk_retries IS NULL OR NEW.model_stage IS NULL
+       OR NEW.retirement_time IS NULL OR NEW.sdk IS NULL OR NEW.usage IS NULL
+       OR NEW.estimated_cost_micros IS NULL OR NEW.currency IS NULL OR NEW.price_ref IS NULL;
     SELECT RAISE(ABORT, 'provider_calls: dit id bestaat al; een bestaande aanroep kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM provider_calls WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'provider_calls: deze poging bestaat al; een bestaande aanroep kan niet worden vervangen')
@@ -667,6 +770,8 @@ END;
 
 CREATE TRIGGER artifacts_no_replace BEFORE INSERT ON artifacts
 BEGIN
+    SELECT RAISE(ABORT, 'artifacts: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.scope IS NULL OR NEW.is_mock IS NULL OR NEW.sources IS NULL OR NEW.created_by IS NULL;
     SELECT RAISE(ABORT, 'artifacts: dit id bestaat al; een bestaande versie kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM artifacts WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'artifacts: deze versie bestaat al; een bestaande versie kan niet worden vervangen')
@@ -679,6 +784,11 @@ END;
 
 CREATE TRIGGER qa_results_no_replace BEFORE INSERT ON qa_results
 BEGIN
+    SELECT RAISE(ABORT, 'qa_results: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.severity IS NULL OR NEW.is_mock IS NULL OR NEW.certainty IS NULL OR NEW.expected IS NULL
+       OR NEW.observed IS NULL OR NEW.region IS NULL OR NEW.evidence IS NULL
+       OR NEW.intentional_change IS NULL OR NEW.revision_target IS NULL OR NEW.reason IS NULL
+       OR NEW.reviewer IS NULL;
     SELECT RAISE(ABORT, 'qa_results: dit id bestaat al; een bestaande uitkomst kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM qa_results WHERE id = NEW.id);
     UPDATE id_watermarks SET max_id = COALESCE((SELECT MAX(id) FROM qa_results), 0)
@@ -687,6 +797,8 @@ END;
 
 CREATE TRIGGER qa_labels_no_replace BEFORE INSERT ON qa_labels
 BEGIN
+    SELECT RAISE(ABORT, 'qa_labels: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.rule_id IS NULL OR NEW.description IS NULL;
     SELECT RAISE(ABORT, 'qa_labels: dit id bestaat al; een bestaand oordeel kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM qa_labels WHERE id = NEW.id);
     UPDATE id_watermarks SET max_id = COALESCE((SELECT MAX(id) FROM qa_labels), 0)
@@ -695,6 +807,8 @@ END;
 
 CREATE TRIGGER book_reviews_no_replace BEFORE INSERT ON book_reviews
 BEGIN
+    SELECT RAISE(ABORT, 'book_reviews: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.feedback IS NULL OR NEW.note IS NULL;
     SELECT RAISE(ABORT, 'book_reviews: dit id bestaat al; een bestaande beoordeling kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM book_reviews WHERE id = NEW.id);
     UPDATE id_watermarks SET max_id = COALESCE((SELECT MAX(id) FROM book_reviews), 0)
@@ -703,6 +817,9 @@ END;
 
 CREATE TRIGGER brand_masters_no_replace BEFORE INSERT ON brand_masters
 BEGIN
+    SELECT RAISE(ABORT, 'brand_masters: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.original_filename IS NULL OR NEW.properties IS NULL OR NEW.rights_note IS NULL
+       OR NEW.status IS NULL OR NEW.released_by IS NULL OR NEW.retired_by IS NULL OR NEW.note IS NULL;
     SELECT RAISE(ABORT, 'brand_masters: dit id bestaat al; een bestaande master kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM brand_masters WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'brand_masters: deze versie bestaat al; een bestaande master kan niet worden vervangen')
@@ -717,6 +834,9 @@ END;
 
 CREATE TRIGGER project_references_no_replace BEFORE INSERT ON project_references
 BEGIN
+    SELECT RAISE(ABORT, 'project_references: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.status IS NULL OR NEW.is_mock IS NULL OR NEW.usage_note IS NULL OR NEW.decided_by IS NULL
+       OR NEW.decision_note IS NULL OR NEW.is_archived IS NULL OR NEW.created_by IS NULL;
     SELECT RAISE(ABORT, 'project_references: dit id bestaat al; een bestaande referentie kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM project_references WHERE id = NEW.id);
     SELECT RAISE(ABORT, 'project_references: deze versie bestaat al; een bestaande referentie kan niet worden vervangen')
@@ -729,6 +849,10 @@ END;
 
 CREATE TRIGGER improvement_candidates_no_replace BEFORE INSERT ON improvement_candidates
 BEGIN
+    SELECT RAISE(ABORT, 'improvement_candidates: een kolom met een standaardwaarde kan niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.target_ref IS NULL OR NEW.description IS NULL OR NEW.status IS NULL
+       OR NEW.test_evidence IS NULL OR NEW.decided_by IS NULL OR NEW.decision_note IS NULL
+       OR NEW.is_archived IS NULL OR NEW.created_by IS NULL;
     SELECT RAISE(ABORT, 'improvement_candidates: dit id bestaat al; een bestaande kandidaat kan niet worden vervangen')
     WHERE NEW.id > 0 AND EXISTS (SELECT 1 FROM improvement_candidates WHERE id = NEW.id);
     UPDATE id_watermarks SET max_id = COALESCE((SELECT MAX(id) FROM improvement_candidates), 0)
@@ -1119,12 +1243,18 @@ END;
 
 -- ====================================================================== deel 5
 -- Statusovergangen. Dezelfde tabellen staan als gegevens in core/taxonomy.py.
+--
+-- NULL is nooit een toegestane nieuwe status. Bij UPDATE OR REPLACE ... SET status = NULL zet
+-- SQLite na deze triggers de standaardwaarde (de begintoestand) in de rij; zonder "NEW.status IS
+-- NULL OR" liet de vergelijking met NULL dat door, en ging een goedgekeurde productie zo terug naar
+-- de wachtrij, een geslaagde stap naar 'pending', een vrijgegeven master naar 'imported' en een
+-- goedgekeurde referentie naar 'candidate' (bevinding N2 van de controle van de herstelronde van S0).
 
 CREATE TRIGGER production_jobs_status_transition BEFORE UPDATE OF status ON production_jobs
 WHEN NEW.status IS NOT OLD.status
 BEGIN
     SELECT RAISE(ABORT, 'production_jobs: deze statusovergang is niet toegestaan')
-    WHERE NOT (
+    WHERE NEW.status IS NULL OR NOT (
            (OLD.status = 'queued'                AND NEW.status IN ('running', 'cancelled'))
         OR (OLD.status = 'running'               AND NEW.status IN ('queued', 'needs_input', 'blocked',
                                                                     'awaiting_human_review', 'completed',
@@ -1142,7 +1272,7 @@ CREATE TRIGGER production_steps_status_transition BEFORE UPDATE OF status ON pro
 WHEN NEW.status IS NOT OLD.status
 BEGIN
     SELECT RAISE(ABORT, 'production_steps: deze statusovergang is niet toegestaan')
-    WHERE NOT (
+    WHERE NEW.status IS NULL OR NOT (
            (OLD.status = 'pending'       AND NEW.status IN ('running', 'skipped'))
         OR (OLD.status = 'running'       AND NEW.status IN ('succeeded', 'failed', 'blocked',
                                                             'waiting_input', 'pending'))
@@ -1165,7 +1295,7 @@ CREATE TRIGGER brand_masters_status_transition BEFORE UPDATE OF status ON brand_
 WHEN NEW.status IS NOT OLD.status
 BEGIN
     SELECT RAISE(ABORT, 'brand_masters: deze statusovergang is niet toegestaan')
-    WHERE NOT (
+    WHERE NEW.status IS NULL OR NOT (
            (OLD.status = 'imported' AND NEW.status IN ('released', 'retired'))
         OR (OLD.status = 'released' AND NEW.status IN ('retired'))
     );
@@ -1175,7 +1305,7 @@ CREATE TRIGGER project_references_status_transition BEFORE UPDATE OF status ON p
 WHEN NEW.status IS NOT OLD.status
 BEGIN
     SELECT RAISE(ABORT, 'project_references: deze statusovergang is niet toegestaan')
-    WHERE NOT (
+    WHERE NEW.status IS NULL OR NOT (
            (OLD.status = 'candidate'   AND NEW.status IN ('provisional', 'approved', 'rejected'))
         OR (OLD.status = 'provisional' AND NEW.status IN ('approved', 'rejected'))
         OR (OLD.status = 'approved'    AND NEW.status IN ('rejected'))
@@ -1186,7 +1316,7 @@ CREATE TRIGGER improvement_candidates_status_transition BEFORE UPDATE OF status 
 WHEN NEW.status IS NOT OLD.status
 BEGIN
     SELECT RAISE(ABORT, 'improvement_candidates: deze statusovergang is niet toegestaan')
-    WHERE NOT (
+    WHERE NEW.status IS NULL OR NOT (
            (OLD.status = 'proposed' AND NEW.status IN ('testing', 'rejected'))
         OR (OLD.status = 'testing'  AND NEW.status IN ('released', 'rejected', 'proposed'))
     );
@@ -1551,6 +1681,13 @@ END;
 -- Een drukklaar boek van een project dat nog nooit is beoordeeld, laat de database toe: zo
 -- blijven bestaande projecten en tests werken tot pakket L2 de regel in Python voor ELK project
 -- afdwingt (engine.export_output). Na de eerste beoordeling geldt de regel ook hier.
+--
+-- book_exports_kind_rules weigert eerst NULL in kind en fingerprint, de twee kolommen met een
+-- standaardwaarde die deze regels lezen (zie deel 3): bij INSERT OR REPLACE werd een soort van NULL
+-- na deze trigger 'final', en kwam zo een drukklaar boek langs de goedkeuring, en een versie van NULL
+-- werd '' bij een review-PDF (bevinding N1 van de controle van de herstelronde van S0). De andere
+-- kolommen met een standaardwaarde (note, is_archived, created_by) leest geen trigger vóór het
+-- toevoegen; book_exports_needs_attempt van 0005 kijkt ná het toevoegen, naar wat er staat.
 
 DROP TRIGGER export_attempts_known_kind;
 
@@ -1562,6 +1699,8 @@ END;
 
 CREATE TRIGGER book_exports_kind_rules BEFORE INSERT ON book_exports
 BEGIN
+    SELECT RAISE(ABORT, 'book_exports: de soort en de versie van het boek kunnen niet NULL zijn; laat de kolom weg of geef een waarde')
+    WHERE NEW.kind IS NULL OR NEW.fingerprint IS NULL;
     SELECT RAISE(ABORT, 'book_exports: een review-PDF en een vrijgegeven boek dragen de versie van het boek (sha256 in kleine letters)')
     WHERE NEW.kind IN ('review', 'released')
       AND NOT (length(NEW.fingerprint) = 64 AND NEW.fingerprint NOT GLOB '*[^0-9a-f]*');
@@ -1633,4 +1772,50 @@ CREATE TRIGGER project_references_locked_update BEFORE UPDATE ON project_referen
 WHEN EXISTS (SELECT 1 FROM projects WHERE id = OLD.project_id AND (status = 'completed' OR is_archived = 1))
 BEGIN
     SELECT RAISE(ABORT, 'project_references: het project is afgerond of gearchiveerd, de inhoud ligt vast');
+END;
+
+-- ====================================================================== deel 10
+-- Wat een trigger ziet, is wat er wordt geschreven, ook bij drie regels van ronde 1 (zie deel 3 en
+-- 5). Drie triggers van 0004 en 0005 lezen vóór het schrijven een kolom met een standaardwaarde, en
+-- daar liet NULL (bij UPDATE OR REPLACE en INSERT OR REPLACE) de regel overslaan, waarna SQLite de
+-- standaardwaarde schreef (bevinding N3 van de controle van de herstelronde van S0, en de sweep
+-- over alle tabellen die erop volgde):
+--   * projects_status_transition (0004): SET status = NULL zette een project in productie, in
+--     beoordeling of afgerond terug op 'draft'; een afgerond project ging zo van het slot, zonder
+--     heropenen;
+--   * prompt_versions_status_transition (0004): SET status = NULL zette een goedgekeurde
+--     promptversie terug op 'experimental' (in de eindtoestanden 'superseded' en 'rejected'
+--     weigerde 0004 NULL al, want daaruit vertrekt geen overgang);
+--   * print_spec_versions_confirmed_by_name (0005): bevestigde maten met created_by NULL werden
+--     vastgelegd met een lege naam.
+-- 0001-0005 blijven ongewijzigd. Deze triggers staan ernaast, weigeren alleen NULL en gaan als
+-- eerste af (de laatst aangemaakte trigger eerst; zie deel 3), dus voordat de regel van ronde 1
+-- NULL ziet. Een gewone opdracht met NULL krijgt nu ook deze melding in plaats van de Engelse
+-- melding van SQLite over NOT NULL.
+--
+-- De andere triggers van ronde 1 die zo'n kolom lezen, laten met NULL niets door wat ze met de
+-- standaardwaarde zelf niet doorlaten (tests/test_schema_production.py legt dat vast):
+--   * prompt_versions_no_replace (0003) leest de status van een nieuwe versie: NULL wordt
+--     'experimental', en de regel gaat alleen over 'approved';
+--   * projects_status_fixed_while_archived (0004) leest is_archived: NULL wordt 0 (niet
+--     gearchiveerd), en een project terugzetten mag; de status bewaakt projects_status_not_null;
+--   * export_attempts_closed_once (0005) leest status en reasons: NULL wordt 'open' en '[]'. Een
+--     afgesloten poging weigert hij op OLD.status, en de CHECK's van de tabel zien wat er staat.
+
+CREATE TRIGGER projects_status_not_null BEFORE UPDATE OF status ON projects
+WHEN NEW.status IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'projects: een status kan niet NULL zijn; deze statusovergang is niet toegestaan');
+END;
+
+CREATE TRIGGER prompt_versions_status_not_null BEFORE UPDATE OF status ON prompt_versions
+WHEN NEW.status IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'prompt_versions: een status kan niet NULL zijn; deze statusovergang is niet toegestaan');
+END;
+
+CREATE TRIGGER print_spec_versions_no_null BEFORE INSERT ON print_spec_versions
+WHEN NEW.is_confirmed IS NULL OR NEW.created_by IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'print_spec_versions: de bevestiging en de naam van wie bevestigde kunnen niet NULL zijn; laat de kolom weg of geef een waarde');
 END;
