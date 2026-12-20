@@ -780,7 +780,7 @@ def reference_approved_on_arrival(c, w):
     "improvement_candidates: een nieuwe verbeterkandidaat begint altijd als voorgesteld; een besluit is een"
     " aparte wijziging",
 )
-def improvement_released_without_a_trial(c, w):
+def improvement_released_on_arrival(c, w):
     return lambda: rows.improvement(c, w.a.project, status="released", direct=True)
 
 

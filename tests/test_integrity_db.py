@@ -1139,9 +1139,9 @@ def test_reported_replace_with_random_no_longer_rewrites_history(world: SimpleNa
                 except sqlite3.IntegrityError:
                     outcomes["geweigerd"] += 1
         after = dump(conn)
-    for table, rows in before.items():
+    for table, old_rows in before.items():
         if table != GUARD_TABLE:
-            assert after[table][: len(rows)] == rows, table  # elke rij van vooraf staat er nog, ongewijzigd
+            assert after[table][: len(old_rows)] == old_rows, table  # elke rij van vooraf staat er nog, ongewijzigd
     assert outcomes["geweigerd"] > 300  # bij elke berekening het bestaande id: de helft van de pogingen of meer
     assert backend.reviews.list_reviews(mila.review.image_id)[-1].notes == "Haar klopt niet."
     assert backend.scenes.get_version(mila.scene.id, 1).story_text == "Mila zoekt de ster."
