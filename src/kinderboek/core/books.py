@@ -27,6 +27,19 @@ Houdt de engine het boek al eerder tegen, dan sluit die de poging af met ``block
 technische fout met ``fail_export``. Elke poging blijft bewaard en staat in het logboek, ook een
 tegengehouden poging (bevinding O12). De database bewaakt dezelfde volgorde (migratie 0005): een
 export zonder open poging van hetzelfde project wordt geweigerd.
+
+Drie soorten uitvoer (``taxonomy.EXPORT_KINDS``, pakket L2)
+-----------------------------------------------------------
+- ``review``: de review-PDF, om het boek te lezen en te beoordelen. Eén PDF met de kaft en daarna het
+  binnenwerk, in leesvolgorde, op het afgewerkte formaat. Vraagt geen bevestigde maten en geen goedkeuring.
+  In de export is ``interior`` die hele PDF en ``cover`` alleen de kaftpagina daarvan.
+- ``released``: het vrijgegeven boek, opgemaakt als de review-PDF. Alleen als de laatste beoordeling van het
+  boek (``record_review``) een goedkeuring is van precies deze versie (de vingerafdruk).
+- ``final``: de drukklare bestanden (binnenwerk en omslag, met afloop), zoals in ronde 1, met bevestigde maten.
+
+Een boek beoordelen doet een mens (``record_review``), en alleen bij een review-PDF van precies die
+versie. Of er een goedkeuring is, eist de kern bij ``final`` pas na de eerste beoordeling van het project,
+net als de database (migratie 0006, deel 8); de engine (``engine.export_output``) eist hem altijd.
 """
 
 from __future__ import annotations
@@ -37,6 +50,7 @@ import math
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -44,6 +58,7 @@ from typing import Any
 from ._shared import (
     MAX_NAME_LENGTH,
     clean_text,
+    from_json,
     next_version_no,
     record_event,
     record_file_repair,
@@ -61,13 +76,16 @@ from .images import get_image, list_images, rejected_file_problem
 from .models import (
     BookExport,
     BookLayout,
+    BookReview,
     ExportAttempt,
+    FeedbackItem,
     ImageRecord,
     ImageReviewState,
     PrintSpecVersion,
     Scene,
     book_export_from_row,
     book_layout_from_row,
+    book_review_from_row,
     export_attempt_from_row,
     issue_from_row,
     print_spec_version_from_row,
@@ -76,18 +94,23 @@ from .scenes import list_scenes
 from .taxonomy import (
     BLOCKING_ISSUE_SEVERITIES,
     BLOCKING_REVIEW_VERDICTS,
+    BOOK_REVIEW_DECISIONS,
     COVER_LAYOUTS,
     DEFAULT_BOOK_LAYOUT,
     DEFAULT_SCENE_LAYOUT,
+    ENGINE_ACTOR_PREFIX,
     EXPORT_ATTEMPT_STATUSES,
     EXPORT_KINDS,
+    FEEDBACK_TARGET_TYPES,
     ISSUE_SEVERITIES,
     LAYOUT_FONT_SIZES,
+    LAYOUT_SETTING_LABELS,
     LAYOUT_TEMPLATES,
     LAYOUT_TEXT_PAGES,
     LAYOUT_TEXT_PLACES,
     LAYOUT_TEXT_STYLES,
     MAX_PRINT_SPEC_MM,
+    MOCK_GENERATOR_PREFIX,
     PRINT_SPEC_FIELDS,
     PRINT_SPEC_PRINTER_FIELDS,
     REVIEW_VERDICTS,
@@ -111,6 +134,13 @@ EXPORT_PARTS: dict[str, str] = {
 }
 
 MAX_BOOK_TEXT_LENGTH = 2000
+#: Hoe lang één opmerking of de notitie bij de beoordeling van een boek mag zijn.
+MAX_FEEDBACK_LENGTH = 4000
+#: Hoe diep de verantwoording van een export genest mag zijn. De echte verantwoording is een paar lagen
+#: diep; SQLite weigert JSON dieper dan 1000 lagen met een technische fout (controle G-3, GEH-G3-REST).
+MAX_MANIFEST_DEPTH = 64
+#: De soorten uitvoer die als één boek in leesvolgorde zijn opgemaakt (kaft + binnenwerk, afgewerkt formaat).
+READING_KINDS = ("review", "released")
 #: Ruime bovengrens voor elk drukproduct; of een aantal bij het gekozen product past, controleert de engine.
 MAX_PAGE_COUNT = 400
 
@@ -161,6 +191,7 @@ class BookService:
         (``ValidationError`` met de reden). Terugzetten van een oude versie gaat ook via deze methode.
         """
         clean = normalize_layout(data)
+        _check_project_id(project_id)
         with self._db.write() as conn:
             require_editable(conn, project_id)
             _check_layout_references(conn, project_id, clean)
@@ -189,7 +220,7 @@ class BookService:
     def get_layout(self, project_id: int) -> BookLayout | None:
         """De huidige opmaak, of ``None`` als er voor dit project nog niets is opgeslagen."""
         with self._db.read() as conn:
-            require_project(conn, project_id)
+            _require_project(conn, project_id)
             return _current_layout(conn, project_id)
 
     def get_layout_version(self, version_id: int) -> BookLayout:
@@ -199,6 +230,8 @@ class BookService:
 
     def layout_history(self, project_id: int) -> list[BookLayout]:
         """Alle opgeslagen versies van de opmaak, nieuwste eerst."""
+        if _is_int(project_id) and not _is_row_id(project_id):
+            return []  # zo'n nummer kan de database niet eens opzoeken (controle G-3)
         with self._db.read() as conn:
             rows = conn.execute(
                 "SELECT * FROM book_layout_versions WHERE project_id = ? ORDER BY version_no DESC", (project_id,)
@@ -297,9 +330,9 @@ class BookService:
         """
         name = _person(actor, "een export")
         if not isinstance(kind, str) or kind not in EXPORT_KINDS:
-            raise ValidationError(f"Onbekende soort export: {kind!r}.")
+            raise ValidationError(f"Onbekende soort export: {_shown(kind)}.")
         with self._db.write() as conn:
-            require_project(conn, project_id)
+            _require_project(conn, project_id)
             cursor = conn.execute(
                 "INSERT INTO export_attempts (project_id, kind, status, reasons, created_by, created_at)"
                 " VALUES (?, ?, 'open', '[]', ?, ?)",
@@ -353,8 +386,26 @@ class BookService:
         (logboek: "book.export_blocked"), en volgt ``ExportRefused``. Is de poging al afgesloten, dan
         volgt een ``ValidationError`` en verandert er niets.
 
-        Wat de kern níét kan nalezen: de inhoud van de pagina's (tekst, beelden, lettertypen, kleur).
-        Dat meet de engine (engine/pdf.py); de kern eist alleen dat de engine daarbij niets blokkerends vond.
+        Per soort (de soort van de poging, ``begin_export(kind=...)``):
+
+        - ``final``: alles hierboven; heeft het project al een beoordeling, dan alleen als de laatste een
+          goedkeuring is van precies deze versie (``fingerprint``), en niet zolang het nieuwste vrijgegeven
+          boek meldingen draagt (zoals "Gemaakt met voorlopige standaarden").
+        - ``review`` en ``released``: geen maten van de drukker nodig; de vingerafdruk is verplicht; een
+          scène of de kaft mag in een review-PDF een plaatshouder hebben (wat wél getoond wordt, moet het
+          gekozen beeld zijn); alle pagina's hebben het afgewerkte formaat. ``released`` vraagt bovendien
+          een geldige goedkeuring, een gekozen kaft en geen blokkerende bevinding bij een beeld in het boek.
+
+        Weigert de database de export toch (een regel van migratie 0006, deel 8), dan wordt dat een
+        gewone reden en wordt de poging ook dan afgesloten als "tegengehouden" (bevinding S0-F4).
+
+        Wat de kern níét kan nalezen: de inhoud van de pagina's (tekst, beelden, lettertypen, kleur) en
+        het natuurlijke aantal pagina's. Dat meet en rekent de engine (engine/pdf.py, engine/layout.py);
+        de kern eist alleen dat de engine daarbij niets blokkerends vond. Zo ook de vingerafdruk: de kern
+        eist een goedkeuring van precies de vingerafdruk die de aanroeper opgeeft, maar of die bij de inhoud
+        van deze export hoort, kan alleen de engine uitrekenen. Dat dwingt dus alleen ``engine.export_output``
+        af (ontwerp §2.4; bevinding F6 van de controle van L2): een andere aanroeper die een oude vingerafdruk
+        meegeeft, omzeilt de goedkeuring. Elke interface maakt een export daarom via de engine.
         """
         attempt_id = _attempt_id(attempt)
         # Eerst nameten (dat kan even duren), buiten de transactie en zonder iets op te slaan.
@@ -382,7 +433,7 @@ class BookService:
                 "opnieuw.",
             ),
         ):
-            if not storable_json(clean_text(text)):
+            if text is not None and not isinstance(text, str) or not storable_json(_safe_text(text)):
                 early.append(_reason(code, "Export", message))
 
         refused: ExportRefused | None = None
@@ -397,22 +448,28 @@ class BookService:
                 check_report=check_report,
                 layout_version_id=layout_version_id,
                 print_spec_version_id=print_spec_version_id,
+                fingerprint=_safe_text(fingerprint),
             )
+            if not problems:
+                try:
+                    export = self._store_export(
+                        conn,
+                        current,
+                        interior_pdf=interior_pdf,
+                        cover_pdf=cover_pdf,
+                        manifest=manifest,
+                        layout_version_id=layout_version_id,
+                        print_spec_version_id=print_spec_version_id,
+                        fingerprint=fingerprint,
+                        note=note,
+                    )
+                except _DatabaseRefusal as refusal:
+                    # Een regel van de database weigerde de export (bevinding S0-F4). Alleen die opdracht is
+                    # teruggedraaid, niet de transactie: de poging wordt hieronder gewoon afgesloten.
+                    problems = [refusal.reason]
             if problems:
                 # Afsluiten en vastleggen (deze transactie gaat gewoon door), pas daarna de fout melden.
                 refused = ExportRefused(problems, _close_attempt(conn, current, "blocked", problems))
-            else:
-                export = self._store_export(
-                    conn,
-                    current,
-                    interior_pdf=interior_pdf,
-                    cover_pdf=cover_pdf,
-                    manifest=manifest,
-                    layout_version_id=layout_version_id,
-                    print_spec_version_id=print_spec_version_id,
-                    fingerprint=fingerprint,
-                    note=note,
-                )
         if refused is not None:
             raise refused
         return export
@@ -422,20 +479,35 @@ class BookService:
 
         Voor de engine: die roept dit aan als de controle vóór het drukken, het narekenen van de
         bronbestanden of het nameten van de PDF's iets blokkerends vindt. Logboek: "book.export_blocked".
+
+        Zijn de redenen zelf ongeldig (geen lijst, een lege lijst, een reden zonder uitleg, iets anders dan
+        tekst), dan volgt een ``ValidationError`` en verandert er niets: de poging blijft open, zodat wie haar
+        begon haar alsnog kan afsluiten, met een geldige reden of met ``fail_export`` (zo vastgelegd in ronde 1,
+        ``test_an_attempt_is_closed_once_and_only_its_own_project_counts``). Anders is het bij een half teken in
+        een geldige reden (GEH-X2): dan wordt de poging wél afgesloten, met dat teken vervangen, en volgt daarna
+        een ``ValidationError``.
         """
-        clean = _clean_reasons(reasons)
+        clean, replaced = _clean_reasons(reasons)
         with self._db.write() as conn:
-            return _close_attempt(conn, _open_attempt(conn, _attempt_id(attempt)), "blocked", clean)
+            closed = _close_attempt(conn, _open_attempt(conn, _attempt_id(attempt)), "blocked", clean)
+        if replaced:
+            raise _replaced_characters(closed)
+        return closed
 
     def fail_export(self, attempt: ExportAttempt | int, reason: str) -> ExportAttempt:
         """Sluit een open poging af als "mislukt": een technische fout, geen tegengehouden boek.
 
         Bijvoorbeeld een volle schijf bij het opslaan van de bestanden. Logboek: "book.export_failed".
         """
-        message = clean_text(reason) or "Onbekende technische fout."
+        message, replaced = _storable(_safe_text(reason))
         with self._db.write() as conn:
             current = _open_attempt(conn, _attempt_id(attempt))
-            return _close_attempt(conn, current, "failed", [_reason("technical_error", "Export", message)])
+            closed = _close_attempt(
+                conn, current, "failed", [_reason("technical_error", "Export", message or "Onbekende technische fout.")]
+            )
+        if replaced:
+            raise _replaced_characters(closed)
+        return closed
 
     def get_export_attempt(self, attempt_id: int) -> ExportAttempt:
         with self._db.read() as conn:
@@ -444,7 +516,7 @@ class BookService:
     def list_export_attempts(self, project_id: int) -> list[ExportAttempt]:
         """Alle exportpogingen van een project, nieuwste eerst (ook tegengehouden en mislukte)."""
         with self._db.read() as conn:
-            require_project(conn, project_id)
+            _require_project(conn, project_id)
             rows = conn.execute(
                 "SELECT * FROM export_attempts WHERE project_id = ? ORDER BY id DESC", (project_id,)
             ).fetchall()
@@ -458,7 +530,7 @@ class BookService:
         horen of niet bestaan, ontbreken in het antwoord.
         """
         with self._db.read() as conn:
-            require_project(conn, project_id)
+            _require_project(conn, project_id)
             return _review_states(conn, project_id, image_ids)
 
     def record_export(self, project_id: int, **_ignored: Any) -> BookExport:
@@ -481,7 +553,9 @@ class BookService:
             return _get_export(conn, export_id)
 
     def list_exports(self, project_id: int, *, include_archived: bool = False) -> list[BookExport]:
-        """De exports van een project, nieuwste eerst."""
+        """De exports van een project (alle soorten, zie ``BookExport.kind``), nieuwste eerst."""
+        if _is_int(project_id) and not _is_row_id(project_id):
+            return []  # zo'n nummer kan de database niet eens opzoeken: er is geen project, dus geen export
         query = "SELECT * FROM book_exports WHERE project_id = ?"
         if not include_archived:
             query += " AND is_archived = 0"
@@ -532,6 +606,56 @@ class BookService:
                     problems.append((export, part, checked[sha256]))
         return problems
 
+    # ---------------------------------------------------- beoordeling van het boek
+
+    def record_review(
+        self,
+        project_id: int,
+        decision: str,
+        fingerprint: str,
+        reviewer: str,
+        feedback: Sequence[FeedbackItem | Mapping[str, Any]] = (),
+        note: str = "",
+        *,
+        job_id: int | None = None,
+    ) -> BookReview:
+        """Leg de beoordeling van het boek door een mens vast (logboek: "book.reviewed").
+
+        Precies ``record_review_in`` in een eigen transactie; zie daar welke regels gelden.
+        """
+        with self._db.write() as conn:
+            return record_review_in(
+                conn, project_id, decision, fingerprint, reviewer, feedback, note, job_id=job_id
+            )
+
+    def list_reviews(self, project_id: int) -> list[BookReview]:
+        """Alle beoordelingen van het boek van dit project, nieuwste eerst."""
+        with self._db.read() as conn:
+            _require_project(conn, project_id)
+            rows = conn.execute(
+                "SELECT * FROM book_reviews WHERE project_id = ? ORDER BY id DESC", (project_id,)
+            ).fetchall()
+            return [book_review_from_row(row) for row in rows]
+
+    def latest_review(self, project_id: int) -> BookReview | None:
+        """De nieuwste beoordeling van het boek, of ``None`` als het nog niet is beoordeeld."""
+        with self._db.read() as conn:
+            _require_project(conn, project_id)
+            return _latest_review(conn, project_id)
+
+    def valid_approval(self, project_id: int, fingerprint: str) -> BookReview | None:
+        """De goedkeuring van precies deze versie van het boek, maar alleen als dat de NIEUWSTE beoordeling is.
+
+        Een oudere goedkeuring telt niet meer zodra er een nieuwere beoordeling is: vroeg iemand daarna om
+        wijzigingen, of keurde iemand een andere versie goed, dan geldt die. Anders ``None``.
+        """
+        with self._db.read() as conn:
+            _require_project(conn, project_id)
+            latest = _latest_review(conn, project_id)
+        if latest is None or latest.decision != "approved" or latest.fingerprint != fingerprint:
+            return None
+        return latest
+
     # ------------------------------------------------------------ intern
 
     def _store_export(
@@ -560,28 +684,38 @@ class BookService:
         parts = {"interior": interior_pdf, "cover": cover_pdf}
         hashes = {part: hashlib.sha256(data).hexdigest() for part, data in parts.items()}
         users = {sha256: _pdf_users(conn, sha256) for sha256 in hashes.values()}
-        cursor = conn.execute(
-            "INSERT INTO book_exports (project_id, layout_version_id, print_spec_version_id, page_count,"
-            " interior_sha256, interior_bytes, cover_sha256, cover_bytes, fingerprint, manifest, note,"
-            " created_by, created_at, kind, attempt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                attempt.project_id,
-                layout_version_id,
-                print_spec_version_id,
-                manifest["page_count"],
-                hashes["interior"],
-                len(interior_pdf),
-                hashes["cover"],
-                len(cover_pdf),
-                clean_text(fingerprint),
-                to_json(manifest),
-                clean_text(note),
-                attempt.created_by,
-                utc_now(),
-                attempt.kind,
-                attempt.id,
-            ),
-        )
+        try:
+            cursor = conn.execute(
+                "INSERT INTO book_exports (project_id, layout_version_id, print_spec_version_id, page_count,"
+                " interior_sha256, interior_bytes, cover_sha256, cover_bytes, fingerprint, manifest, note,"
+                " created_by, created_at, kind, attempt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    attempt.project_id,
+                    layout_version_id,
+                    print_spec_version_id,
+                    manifest["page_count"],
+                    hashes["interior"],
+                    len(interior_pdf),
+                    hashes["cover"],
+                    len(cover_pdf),
+                    clean_text(fingerprint),
+                    to_json(manifest),
+                    clean_text(note),
+                    attempt.created_by,
+                    utc_now(),
+                    attempt.kind,
+                    attempt.id,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            # Een regel van migratie 0006, deel 8, weigert de export (soort, versie, goedkeuring). Alleen deze
+            # opdracht is teruggedraaid; er staat nog geen bestand op schijf. ``complete_export`` sluit de poging
+            # af als "tegengehouden". Elke andere weigering is een technische fout (controle G-3): die gaat
+            # ongewijzigd door, en de engine sluit de poging af als "mislukt".
+            reason = _database_refusal(exc)
+            if reason is None:
+                raise
+            raise _DatabaseRefusal(reason) from None
         export_id = int(cursor.lastrowid)
         stored: dict[str, StoredPdf] = {part: self._files.store_pdf(data) for part, data in parts.items()}
         repaired: set[str] = set()
@@ -594,22 +728,183 @@ class BookService:
             problem = item.repaired_from or ("missing" if item.is_new and before else "")
             if problem:
                 _record_pdf_repairs(conn, item, problem, attempt=attempt, export_id=export_id, users_before=before)
+        details = {
+            "label": f"export #{export_id}",
+            "attempt_id": attempt.id,
+            "page_count": manifest["page_count"],
+            "interior_bytes": stored["interior"].byte_size,
+            "cover_bytes": stored["cover"].byte_size,
+        }
+        if attempt.kind != "final":
+            # De drukklare export houdt de logregel van ronde 1 ("book.exported"); een review-PDF en een
+            # vrijgegeven boek krijgen hun eigen regel, met de soort en de versie van het boek erbij.
+            details.update(kind=attempt.kind, fingerprint=clean_text(fingerprint))
         record_event(
             conn,
             project_id=attempt.project_id,
-            action="book.exported",
+            action="book.exported" if attempt.kind == "final" else "book.output_exported",
             subject_type="book_export",
             subject_id=export_id,
-            details={
-                "label": f"export #{export_id}",
-                "attempt_id": attempt.id,
-                "page_count": manifest["page_count"],
-                "interior_bytes": stored["interior"].byte_size,
-                "cover_bytes": stored["cover"].byte_size,
-            },
+            details=details,
             actor=attempt.created_by,
         )
         return _get_export(conn, export_id)
+
+
+# ----------------------------------------------------------------------------
+# De beoordeling van het boek door een mens (N1, N10)
+# ----------------------------------------------------------------------------
+
+#: Hoeveel opmerkingen één beoordeling mag hebben (ruim; een echte beoordeling heeft er een paar).
+MAX_FEEDBACK_ITEMS = 200
+
+
+def record_review_in(
+    conn: sqlite3.Connection,
+    project_id: int,
+    decision: str,
+    fingerprint: str,
+    reviewer: str,
+    feedback: Sequence[FeedbackItem | Mapping[str, Any]] = (),
+    note: str = "",
+    *,
+    job_id: int | None = None,
+) -> BookReview:
+    """Leg de beoordeling van een boek vast, binnen de transactie van de aanroeper (N10).
+
+    Voor wie de beoordeling en iets anders in één transactie vastlegt (later ``DecisionService.submit_review``:
+    beoordeling en statuswissel van de productie samen). ``BookService.record_review`` is deze functie in een
+    eigen transactie. Regels (ook de database bewaakt ze, migratie 0006):
+
+    - een mens beoordeelt, met naam; een naam die met ``engine:`` begint, wordt geweigerd;
+    - het besluit is "approved" of "changes_requested" (``taxonomy.BOOK_REVIEW_DECISIONS``);
+    - de beoordeling gaat over precies één versie van het boek (``fingerprint``), en daarvan bestaat een
+      review-PDF: wie beoordeelt, heeft precies dit boek kunnen lezen;
+    - elke opmerking zegt waarover (``taxonomy.FEEDBACK_TARGET_TYPES``, met een nummer of leeg) en wat;
+      wie om wijzigingen vraagt, geeft minstens één opmerking;
+    - een productie (``job_id``) hoort bij hetzelfde project.
+
+    Een beoordeling is onveranderlijk. Ze valt niet onder het slot: ook een afgerond boek kan worden beoordeeld.
+    Logboek: "book.reviewed".
+    """
+    name = _person(reviewer, "een beoordeling")
+    if name[: len(ENGINE_ACTOR_PREFIX)].lower() == ENGINE_ACTOR_PREFIX:
+        raise ValidationError(
+            "Een boek beoordelen doet een mens: de engine kan een boek niet zelf beoordelen. Er is niets vastgelegd."
+        )
+    if not isinstance(decision, str) or decision not in BOOK_REVIEW_DECISIONS:
+        choices = " of ".join(f"“{label}”" for label in BOOK_REVIEW_DECISIONS.values())
+        raise ValidationError(f"Kies een besluit: {choices}. Er is niets vastgelegd.")
+    if not _is_fingerprint(fingerprint):
+        raise ValidationError(
+            "De versie van het boek ontbreekt of is ongeldig (de vingerafdruk: 64 tekens 0-9 en a-f). "
+            "Er is niets vastgelegd."
+        )
+    items = _feedback_items(feedback)
+    if decision == "changes_requested" and not items:
+        raise ValidationError(
+            "Wie om wijzigingen vraagt, geeft minstens één opmerking: wat moet er anders? Er is niets vastgelegd."
+        )
+    if note is not None and not isinstance(note, str):
+        # Niet omzetten: een getal met duizenden cijfers werd zo stilletjes een lege notitie (bevinding F4 van de
+        # controle van L2). Zoals bij de notitie van een export (``complete_export``): alleen tekst.
+        raise ValidationError("De notitie is geen tekst. Er is niets vastgelegd.")
+    remark = clean_text(note)
+    if not storable_json(remark):
+        raise ValidationError("De notitie bevat een teken dat niet kan worden opgeslagen. Er is niets vastgelegd.")
+    if len(remark) > MAX_FEEDBACK_LENGTH:
+        raise ValidationError(f"De notitie mag hooguit {MAX_FEEDBACK_LENGTH} tekens lang zijn.")
+    if job_id is not None and not _is_int(job_id):
+        raise ValidationError("Geef de productie op met haar nummer, of laat haar leeg.")
+    _require_project(conn, project_id)
+    if job_id is not None:
+        job = (
+            conn.execute("SELECT project_id FROM production_jobs WHERE id = ?", (job_id,)).fetchone()
+            if _is_row_id(job_id)
+            else None
+        )
+        if job is None:
+            raise NotFoundError(f"Productie {_number_text(job_id)} bestaat niet.")
+        if job["project_id"] != project_id:
+            raise ValidationError("Deze productie hoort bij een ander project. Er is niets vastgelegd.")
+    review_pdf = conn.execute(
+        "SELECT 1 FROM book_exports WHERE project_id = ? AND kind = 'review' AND fingerprint = ?",
+        (project_id, fingerprint),
+    ).fetchone()
+    if review_pdf is None:
+        raise ValidationError(
+            "Beoordelen kan alleen bij een review-PDF van precies deze versie van het boek. Maak eerst de "
+            "review-PDF en lees die; is het boek intussen veranderd, maak dan een nieuwe. Er is niets vastgelegd."
+        )
+    try:
+        cursor = conn.execute(
+            "INSERT INTO book_reviews (project_id, decision, fingerprint, feedback, note, reviewer, created_at, job_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (project_id, decision, fingerprint, to_json(items), remark, name, utc_now(), job_id),
+        )
+    except sqlite3.IntegrityError as exc:  # de regels van de database (0006); de kern weigert alles al eerder
+        table, _sep, text = str(exc).partition(": ")
+        reason = text if table == "book_reviews" and text else _short(str(exc), 200)
+        raise ValidationError(f"De beoordeling is niet vastgelegd: {reason}.") from None
+    review_id = int(cursor.lastrowid)
+    record_event(
+        conn,
+        project_id=project_id,
+        action="book.reviewed",
+        subject_type="book_review",
+        subject_id=review_id,
+        details={
+            "label": f"beoordeling #{review_id}",
+            "decision": decision,
+            "fingerprint": fingerprint,
+            "comments": len(items),
+            "job_id": job_id,
+        },
+        actor=name,
+    )
+    row = conn.execute("SELECT * FROM book_reviews WHERE id = ?", (review_id,)).fetchone()
+    return book_review_from_row(require_row(row, f"Beoordeling {review_id}"))
+
+
+def _feedback_items(feedback: Any) -> list[dict]:
+    """De opmerkingen bij een beoordeling in vaste vorm: ``{"target_type", "target_id", "comment"}``."""
+    if feedback is None:
+        return []
+    if isinstance(feedback, (str, bytes, bytearray, Mapping)) or not isinstance(feedback, Sequence):
+        raise ValidationError("De opmerkingen moeten een lijst zijn (elke opmerking: waarover en wat).")
+    if len(feedback) > MAX_FEEDBACK_ITEMS:
+        raise ValidationError(f"Eén beoordeling kan hooguit {MAX_FEEDBACK_ITEMS} opmerkingen hebben.")
+    items: list[dict] = []
+    for number, item in enumerate(feedback, start=1):
+        if isinstance(item, FeedbackItem):
+            data: Mapping[str, Any] = {
+                "target_type": item.target_type,
+                "target_id": item.target_id,
+                "comment": item.comment,
+            }
+        elif isinstance(item, Mapping):
+            data = item
+            unknown = sorted(str(key) for key in data if key not in ("target_type", "target_id", "comment"))
+            if unknown:
+                raise ValidationError(f"Opmerking {number}: onbekende gegevens ({', '.join(unknown)}).")
+        else:
+            raise ValidationError(f"Opmerking {number} is geen opmerking (waarover en wat).")
+        target_type = data.get("target_type")
+        if not isinstance(target_type, str) or target_type not in FEEDBACK_TARGET_TYPES:
+            choices = ", ".join(FEEDBACK_TARGET_TYPES.values())
+            raise ValidationError(f"Opmerking {number}: zeg waarover die gaat ({choices}).")
+        target_id = data.get("target_id")
+        if target_id is not None and (not _is_row_id(target_id) or target_id < 1):
+            raise ValidationError(f"Opmerking {number}: het doel is een nummer (1 of hoger) of leeg.")
+        comment = _safe_text(data.get("comment")) if isinstance(data.get("comment"), str) else ""
+        if not _has_visible_text(comment):
+            raise ValidationError(f"Opmerking {number} is leeg: schrijf op wat er anders moet.")
+        if not storable_json(comment):
+            raise ValidationError(f"Opmerking {number} bevat een teken dat niet kan worden opgeslagen.")
+        if len(comment) > MAX_FEEDBACK_LENGTH:
+            raise ValidationError(f"Opmerking {number} mag hooguit {MAX_FEEDBACK_LENGTH} tekens lang zijn.")
+        items.append({"target_type": target_type, "target_id": target_id, "comment": comment})
+    return items
 
 
 # ----------------------------------------------------------------------------
@@ -693,6 +988,8 @@ def _review_states(conn: sqlite3.Connection, project_id: int, image_ids: Any) ->
         raise ValidationError("De beelden moeten met hun nummer worden opgegeven.") from None
     states: dict[int, ImageReviewState] = {}
     for image_id in wanted:
+        if not _is_row_id(image_id):
+            continue  # GEH-X1: zo'n nummer kan de database niet opzoeken, dus zo'n beeld bestaat niet
         row = conn.execute(
             "SELECT id, project_id, sha256, status, is_archived FROM images WHERE id = ?", (image_id,)
         ).fetchone()
@@ -711,9 +1008,35 @@ def _review_states(conn: sqlite3.Connection, project_id: int, image_ids: Any) ->
             latest_verdict=review["verdict"] if review is not None else None,
             latest_review_id=review["id"] if review is not None else None,
             open_issues=tuple(issue_from_row(issue) for issue in issues),
-            rejected_file=rejected_file_problem(conn, project_id, row["sha256"], image_id=image_id),
+            rejected_file=rejected_file_problem(conn, project_id, row["sha256"], image_id=image_id)
+            or _rejected_twin_problem(conn, project_id, row["sha256"], image_id),
         )
     return states
+
+
+def _rejected_twin_problem(conn: sqlite3.Connection, project_id: int, sha256: str, image_id: int | None) -> str:
+    """Is precies hetzelfde bestand in dit project afgekeurd bij Beoordelen (GEH-K2)?
+
+    ``images.rejected_file_problem`` kijkt naar de status "Afgekeurd". De eigenaar besliste: een kopie
+    waarvan de laatste beoordeling "Afgekeurd" is, telt ook als afgekeurd, ook als niemand de status
+    veranderde. Tot iemand die kopie opnieuw beoordeelt, komt het bestand niet terug als gekozen beeld of kaft.
+    Geeft de reden, of "" als er niets aan de hand is.
+    """
+    for row in conn.execute(
+        "SELECT id FROM images WHERE project_id = ? AND sha256 = ? AND id IS NOT ? ORDER BY id",
+        (project_id, sha256, image_id),
+    ):
+        review = conn.execute(
+            "SELECT id, verdict FROM reviews WHERE image_id = ? ORDER BY id DESC LIMIT 1", (row["id"],)
+        ).fetchone()
+        if review is not None and review["verdict"] in BLOCKING_REVIEW_VERDICTS:
+            label = REVIEW_VERDICTS.get(review["verdict"], review["verdict"])
+            return (
+                f"Precies hetzelfde bestand (afbeelding #{row['id']}) is bij Beoordelen “{label}” "
+                f"(beoordeling #{review['id']}). Het komt pas terug als die afbeelding opnieuw is beoordeeld; "
+                "kies tot dan een ander beeld."
+            )
+    return ""
 
 
 # ----------------------------------------------------------------------------
@@ -731,13 +1054,18 @@ def _gate_problems(
     check_report: Any,
     layout_version_id: Any,
     print_spec_version_id: Any,
+    fingerprint: str,
 ) -> list[dict]:
-    """De redenen om deze export tegen te houden. Een lege lijst: de export mag worden vastgelegd."""
+    """De redenen om deze export tegen te houden. Een lege lijst: de export mag worden vastgelegd.
+
+    Wat er geldt, hangt af van de soort van de poging (``attempt.kind``, zie de kop van dit bestand).
+    """
     project_id = attempt.project_id
+    kind = attempt.kind
     problems: list[dict] = []
 
     # --- wat de engine aanlevert: de vorm
-    shape = _manifest_problem(manifest, project_id)
+    shape = _manifest_problem(manifest, project_id, kind)
     if shape:
         problems.append(
             _reason(
@@ -755,14 +1083,18 @@ def _gate_problems(
                 f"Het verslag van de controle vóór het drukken is onvolledig of ongeldig: {report_problem}.",
             )
         )
+    # "error" = blokkerend voor deze soort; de engine zet wat deze soort niet tegenhoudt als "warning".
     problems += [
         _reason(item["code"], item["where"], item["message"]) for item in report if item["severity"] == "error"
     ]
 
     # --- wat er nu in de opslag staat, los van wat de engine zegt
     spec: PrintSpecVersion | None = None
-    if attempt.kind == "final":  # een latere soort (bijv. een digitale proef) kan hier andere regels krijgen
+    if kind == "final":
         spec_problems, spec = _spec_problems(conn, print_spec_version_id)
+        problems += spec_problems
+    elif print_spec_version_id is not None:  # een review-PDF of vrijgegeven boek: bevestigen hoeft (nog) niet
+        spec_problems, spec = _spec_problems(conn, print_spec_version_id, confirmed=False)
         problems += spec_problems
     layout_problems, layout = _layout_problems(conn, project_id, layout_version_id)
     problems += layout_problems
@@ -772,14 +1104,18 @@ def _gate_problems(
             _reason("no_scenes", "Boek", "Dit boek heeft nog geen scènes. Voeg ze toe bij Verhaal en scènes.")
         )
     elif not any(_has_visible_text(scene.story_text) for scene in scenes):
+        what = "niet definitief geëxporteerd" if kind == "final" else f"geen {EXPORT_KINDS[kind].lower()}"
         problems.append(
             _reason(
                 "no_story_text",
                 "Boek",
-                "Geen enkele scène heeft verhaaltekst. Een boek zonder één woord verhaal wordt niet definitief "
-                "geëxporteerd: vul de tekst in bij Verhaal en scènes.",
+                f"Geen enkele scène heeft verhaaltekst. Een boek zonder één woord verhaal wordt {what}: vul de "
+                "tekst in bij Verhaal en scènes.",
             )
         )
+    problems += _approval_problems(conn, project_id, kind, fingerprint)
+    if kind == "final":
+        problems += _released_notice_problems(conn, project_id)
     if shape or report_problem:
         return problems  # zonder bruikbare verantwoording valt er verder niets te vergelijken
 
@@ -796,35 +1132,113 @@ def _gate_problems(
         )
     if spec is not None:
         problems += _spec_claim_problems(spec, manifest["print_spec"])
-    wanted_pages = layout.get("page_count", DEFAULT_BOOK_LAYOUT["page_count"])
-    if manifest["page_count"] != wanted_pages:
-        problems.append(
-            _reason(
-                "page_count_mismatch",
-                "Boek",
-                f"De verantwoording noemt {manifest['page_count']} pagina's, maar de opmaak vraagt er {wanted_pages}. "
-                "Probeer de export opnieuw.",
-            )
-        )
-    printed = _printed_images(conn, project_id, scenes, layout, manifest, problems)
+    elif kind != "final":
+        problems += _spec_unnamed_problems(conn, manifest["print_spec"])
+    if not layout_problems:  # bij een andere opmaakversie is dat al de reden
+        problems += _layout_claim_problems(layout, scenes, manifest)
+    problems += _page_plan_problems(layout, manifest, kind)
+    problems += _job_problems(conn, project_id, manifest.get("job_id"))
+    printed = _printed_images(conn, project_id, scenes, layout, manifest, problems, kind)
     problems += _image_file_problems(files, printed)
-    states = _review_states(conn, project_id, [image.id for image, _where in printed])
-    for image, where in printed:
-        state = states.get(image.id)
-        if state is not None:
-            problems += [
-                _reason(code, where, f"Afbeelding #{image.id}: {message}")
-                for severity, code, message in review_findings(state)
-                if severity == "error"
-            ]
-    problems += _pdf_problems(measured, manifest, spec)
+    if kind != "review":  # een review-PDF is er juist om zo'n boek te bekijken
+        states = _review_states(conn, project_id, [image.id for image, _where in printed])
+        for image, where in printed:
+            state = states.get(image.id)
+            if state is not None:
+                problems += [
+                    _reason(code, where, f"Afbeelding #{image.id}: {message}")
+                    for severity, code, message in review_findings(state)
+                    if severity == "error"
+                ]
+    problems += _mock_problems(kind, manifest, printed)
+    problems += _pdf_problems(measured, manifest, spec, kind)
     return problems
 
 
-def _manifest_problem(manifest: Any, project_id: int) -> str:
+def _approval_problems(conn: sqlite3.Connection, project_id: int, kind: str, fingerprint: str) -> list[dict]:
+    """De versie van het boek en de goedkeuring daarvan, per soort (zie de kop van dit bestand).
+
+    Een review-PDF en een vrijgegeven boek dragen altijd de versie (de vingerafdruk). Vrijgeven vraagt
+    een geldige goedkeuring van precies die versie; drukklaar ook, zodra het project een beoordeling heeft
+    (zoals de database, migratie 0006 deel 8; de engine eist het altijd, ``engine.export_output``).
+
+    De kern vergelijkt de vingerafdruk die de aanroeper opgeeft; uitrekenen uit het boek zelf kan alleen de engine
+    (``plan.fingerprint``). Dat die vingerafdruk bij de inhoud van deze export hoort, dwingt dus alleen
+    ``engine.export_output`` af (ontwerp §2.4; bevinding F6 van de controle van L2).
+    """
+    if kind in READING_KINDS and not _is_fingerprint(fingerprint):
+        return [
+            _reason(
+                "fingerprint_missing",
+                "Boek",
+                f"Een {EXPORT_KINDS[kind].lower()} draagt de versie van het boek (de vingerafdruk: 64 tekens 0-9 "
+                "en a-f). Die ontbreekt of is ongeldig. Probeer de export opnieuw.",
+            )
+        ]
+    if kind == "review":
+        return []
+    latest = _latest_review(conn, project_id) if _has_table(conn, "book_reviews") else None
+    if kind == "final" and latest is None:
+        return []
+    if latest is not None and latest.decision == "approved" and latest.fingerprint == fingerprint:
+        return []
+    if latest is None:
+        why = "Het boek is nog niet beoordeeld: maak de review-PDF, lees die en leg de beoordeling vast."
+    elif latest.decision != "approved":
+        why = (
+            f"De laatste beoordeling (#{latest.id}, door {latest.reviewer}) vraagt om wijzigingen. Pas het boek "
+            "aan, maak een nieuwe review-PDF en laat die beoordelen."
+        )
+    else:
+        why = (
+            f"De laatste goedkeuring (#{latest.id}, door {latest.reviewer}) is van een andere versie: het boek is "
+            "sindsdien veranderd. Maak een nieuwe review-PDF en laat die beoordelen."
+        )
+    what = "Vrijgeven" if kind == "released" else "Drukklare bestanden maken"
+    return [
+        _reason(
+            "approval_missing",
+            "Beoordeling",
+            f"{what} kan alleen met een geldige goedkeuring van precies deze versie van het boek. {why}",
+        )
+    ]
+
+
+def _released_notice_problems(conn: sqlite3.Connection, project_id: int) -> list[dict]:
+    """Geen drukklaar boek zolang het nieuwste vrijgegeven boek meldingen draagt (N11, O-25).
+
+    Bijvoorbeeld "Gemaakt met voorlopige standaarden": zo'n boek mag niet ongemerkt drukklaar worden.
+    Ook een gearchiveerd vrijgegeven boek telt: archiveren haalt de melding niet weg.
+    """
+    row = conn.execute(
+        "SELECT id, manifest FROM book_exports WHERE project_id = ? AND kind = 'released' ORDER BY id DESC LIMIT 1",
+        (project_id,),
+    ).fetchone()
+    if row is None:
+        return []
+    manifest = from_json(row["manifest"])
+    notices = manifest.get("notices") if isinstance(manifest, dict) else None
+    shown = [notice for notice in notices if isinstance(notice, str)] if isinstance(notices, list) else []
+    if not shown:
+        return []
+    return [
+        _reason(
+            "released_with_notices",
+            "Boek",
+            f"Het nieuwste vrijgegeven boek (export #{row['id']}) draagt de melding “{_short(shown[0], 120)}”. "
+            "Zolang dat zo is, komen er geen drukklare bestanden: geef eerst een versie vrij zonder meldingen.",
+        )
+    ]
+
+
+def _manifest_problem(manifest: Any, project_id: int, kind: str = "final") -> str:
     """Wat er mis is met de vorm van de verantwoording (de eerste fout), of "" als de vorm klopt."""
     if not isinstance(manifest, dict):
         return "het is geen verzameling gegevens"
+    if _too_deep(manifest, MAX_MANIFEST_DEPTH):
+        # Zo diep is een echte verantwoording nooit; de database weigert JSON van meer dan 1000 lagen met
+        # een technische fout, en daaronder zou het alleen de opslag vullen (controle G-3, GEH-G3-REST).
+        return f"ze is dieper genest dan {MAX_MANIFEST_DEPTH} lagen"
     if not storable_json(manifest):
         # Bijvoorbeeld een getal dat oneindig of "geen getal" (NaN) is, of een half teken: de database
         # zou de export dan pas bij het vastleggen weigeren, met een technische fout (controle G-3).
@@ -833,10 +1247,12 @@ def _manifest_problem(manifest: Any, project_id: int) -> str:
             "is, of een teken dat niet kan worden opgeslagen)"
         )
     for key in ("engine_version", "project_id", "page_count"):
-        if not _is_int(manifest.get(key)) or manifest[key] < 1:
+        if not _is_row_id(manifest.get(key)) or manifest[key] < 1:
             return f"'{key}' ontbreekt of is geen positief geheel getal"
     if manifest["project_id"] != project_id:
         return "de verantwoording gaat over een ander project dan de exportpoging"
+    if manifest.get("kind", kind) != kind:
+        return "de verantwoording noemt een andere soort uitvoer dan de exportpoging"
     if not isinstance(manifest.get("title"), str):
         return "'title' ontbreekt"
     spec = manifest.get("print_spec")
@@ -847,6 +1263,14 @@ def _manifest_problem(manifest: Any, project_id: int) -> str:
     for key in PRINT_SPEC_PRINTER_FIELDS:
         if not _is_number(spec.get(key)):
             return f"'print_spec.{key}' ontbreekt"
+    if kind in READING_KINDS:
+        for key in ("trim_width_mm", "trim_height_mm"):  # een review-PDF heeft het afgewerkte formaat
+            if not _is_number(spec.get(key)) or spec[key] <= 0:
+                return f"'print_spec.{key}' ontbreekt"
+    if kind == "final":
+        for key in ("min_pages", "max_pages", "page_step"):  # het aantal pagina's moet bij de drukker passen
+            if not _is_row_id(spec.get(key)) or spec[key] < 1:
+                return f"'print_spec.{key}' ontbreekt of is geen positief geheel getal"
     table = spec.get("spine_table")
     if (
         not isinstance(table, list)
@@ -857,6 +1281,27 @@ def _manifest_problem(manifest: Any, project_id: int) -> str:
         )
     ):
         return "'print_spec.spine_table' ontbreekt of is ongeldig"
+    if not isinstance(manifest.get("layout"), dict):  # de opmaak waarmee het boek is gezet (INT2-SR2-01)
+        return "'layout' ontbreekt"
+    plan = manifest.get("page_plan")
+    if (
+        not isinstance(plan, dict)
+        or not all(_is_row_id(plan.get(key)) and plan[key] >= 1 for key in ("page_target", "natural_page_count"))
+        or not isinstance(plan.get("pages"), list)
+        or not all(isinstance(page, dict) and _is_int(page.get("page")) for page in plan["pages"])
+        or not isinstance(plan.get("empty_pages"), list)
+        or not all(_is_int(number) for number in plan["empty_pages"])
+        or not isinstance(plan.get("below_printer_minimum"), bool)
+    ):
+        return "'page_plan' ontbreekt of is onvolledig"
+    if not isinstance(manifest.get("is_mock"), bool):
+        return "'is_mock' ontbreekt (is het boek gemaakt met mockinhoud: ja of nee)"
+    job_id = manifest.get("job_id")
+    if job_id is not None and (not _is_row_id(job_id) or job_id < 1):
+        return "'job_id' is geen geldig nummer van een productie"
+    notices = manifest.get("notices")
+    if not isinstance(notices, list) or not all(_has_visible_text(notice) for notice in notices):
+        return "'notices' ontbreekt of bevat een lege melding"
     scenes = manifest.get("scenes")
     if not isinstance(scenes, list):
         return "'scenes' ontbreekt"
@@ -919,8 +1364,13 @@ def _report_items(check_report: Any) -> tuple[list[dict], str]:
     return items, ""
 
 
-def _spec_problems(conn: sqlite3.Connection, version_id: Any) -> tuple[list[dict], PrintSpecVersion | None]:
-    """Een definitieve export vraagt de nieuwste maten van de drukker, compleet en door iemand met naam bevestigd."""
+def _spec_problems(
+    conn: sqlite3.Connection, version_id: Any, *, confirmed: bool = True
+) -> tuple[list[dict], PrintSpecVersion | None]:
+    """Een definitieve export vraagt de nieuwste maten van de drukker, compleet en door iemand met naam bevestigd.
+
+    Met ``confirmed=False`` (een review-PDF of vrijgegeven boek) alleen: de versie bestaat en is de nieuwste.
+    """
     where = "Drukspecificatie"
     if not _is_int(version_id):
         return [
@@ -936,10 +1386,14 @@ def _spec_problems(conn: sqlite3.Connection, version_id: Any) -> tuple[list[dict
         else None
     )
     if row is None:
-        return [_reason("spec_missing", where, f"De maten van de drukker (versie-id {version_id}) bestaan niet.")], None
+        return [
+            _reason("spec_missing", where, f"De maten van de drukker (versie-id {_number_text(version_id)}) bestaan niet.")
+        ], None
     spec = print_spec_version_from_row(row)
     found: list[dict] = []
-    if not spec.is_confirmed:
+    if not confirmed:
+        pass
+    elif not spec.is_confirmed:
         found.append(
             _reason(
                 "spec_unconfirmed",
@@ -958,7 +1412,7 @@ def _spec_problems(conn: sqlite3.Connection, version_id: Any) -> tuple[list[dict
             )
         )
     absent = [PRINT_SPEC_FIELDS[key] for key in PRINT_SPEC_PRINTER_FIELDS if key not in spec.data]
-    if absent:
+    if absent and confirmed:
         missing = "Bij de vastgelegde maten ontbreekt: " + "; ".join(absent) + "."
         found.append(_reason("spec_incomplete", where, missing))
     latest = _current_print_spec(conn, spec.product_id)
@@ -1004,6 +1458,117 @@ def _spec_claim_problems(spec: PrintSpecVersion, claimed: dict) -> list[dict]:
     return []
 
 
+def _spec_unnamed_problems(conn: sqlite3.Connection, claimed: dict) -> list[dict]:
+    """Een review-PDF zonder versie van de maten: alleen goed als er voor dit product nog niets is vastgelegd."""
+    latest = _current_print_spec(conn, claimed["product_id"])
+    if latest is None and claimed.get("version_id") is None:
+        return []
+    return [
+        _reason(
+            "spec_mismatch",
+            "Drukspecificatie",
+            "De export noemt geen vastgelegde versie van de maten van de drukker, maar die is er wel (of de "
+            "verantwoording noemt er een). Probeer de export opnieuw.",
+        )
+    ]
+
+
+def _layout_claim_problems(layout: dict, scenes: list[Scene], manifest: dict) -> list[dict]:
+    """Is het boek gezet met precies de opmaak van de opmaakversie die de export noemt (INT2-SR2-01)?
+
+    De engine zet de opmaak in de verantwoording (``layout``). Elke instelling van het boek (typografie,
+    teksten, omslag, paginadoel) moet gelijk zijn aan de opgeslagen versie, en de opgeslagen opmaak van elke
+    scène ook; een scène zonder eigen opmaak krijgt in de engine de standaard, die kan de kern niet narekenen.
+    """
+    claimed = manifest["layout"]
+    differ = [
+        LAYOUT_SETTING_LABELS.get(key, key)
+        for key in DEFAULT_BOOK_LAYOUT
+        if key != "scenes" and claimed.get(key) != layout.get(key, DEFAULT_BOOK_LAYOUT[key])
+    ]
+    claimed_scenes = claimed.get("scenes") if isinstance(claimed.get("scenes"), dict) else {}
+    current = {str(scene.id) for scene in scenes}
+    differ += [
+        f"scène {key}"
+        for key, value in sorted((layout.get("scenes") or {}).items())
+        if key in current and claimed_scenes.get(key) != value
+    ]
+    if not differ:
+        return []
+    return [
+        _reason(
+            "layout_mismatch",
+            "Opmaak",
+            "De verantwoording noemt een andere opmaak dan de opmaakversie van de export ("
+            + ", ".join(_short(str(name), 40) for name in differ[:6])
+            + (" en meer" if len(differ) > 6 else "")
+            + "). Het boek is dan niet gezet zoals de opmaak zegt. Probeer de export opnieuw.",
+        )
+    ]
+
+
+def _page_plan_problems(layout: dict, manifest: dict, kind: str) -> list[dict]:
+    """Het paginaplan: het werkdoel uit de opmaak, het natuurlijke aantal pagina's en, bij drukklaar, de drukker.
+
+    Het aantal pagina's volgt de inhoud (de engine rekent het uit); de opmaak bewaart het werkdoel
+    (``page_count``, bijvoorbeeld 24). Er wordt nooit opgevuld om een doel of het minimum van de drukker te
+    halen: alleen drukklare bestanden vragen een aantal dat de drukker kan maken (N4).
+    """
+    found: list[dict] = []
+    plan = manifest["page_plan"]
+    target = layout.get("page_count", DEFAULT_BOOK_LAYOUT["page_count"])
+    if plan["page_target"] != target:
+        found.append(
+            _reason(
+                "page_plan_mismatch",
+                "Boek",
+                f"De verantwoording noemt een werkdoel van {_number_text(plan['page_target'])} pagina's, maar de "
+                f"opmaak zegt {target}. Probeer de export opnieuw.",
+            )
+        )
+    page_count = manifest["page_count"]
+    if plan["natural_page_count"] != page_count or len(plan["pages"]) != page_count:
+        found.append(
+            _reason(
+                "page_count_mismatch",
+                "Boek",
+                f"De verantwoording noemt {_number_text(page_count)} pagina's, maar het paginaplan van het boek "
+                f"heeft er {_number_text(plan['natural_page_count'])}. Probeer de export opnieuw.",
+            )
+        )
+    if kind == "final":
+        spec = manifest["print_spec"]
+        low, high, step = spec["min_pages"], spec["max_pages"], spec["page_step"]
+        if not (low <= page_count <= high and (page_count - low) % step == 0):
+            found.append(
+                _reason(
+                    "page_count_invalid",
+                    "Boek",
+                    f"Dit boek heeft {_number_text(page_count)} pagina's; de drukker maakt {low} tot en met {high} "
+                    f"pagina's, in stappen van {step}. Drukklare bestanden kunnen er dan niet komen; een review-PDF "
+                    "wel. Voeg inhoud toe (scènes, een opdracht of een slottekst) of kies een ander product.",
+                )
+            )
+    return found
+
+
+def _job_problems(conn: sqlite3.Connection, project_id: int, job_id: Any) -> list[dict]:
+    """Noemt de verantwoording een productie (``job_id``), dan bestaat die en hoort ze bij dit project."""
+    if job_id is None:
+        return []
+    row = conn.execute("SELECT project_id FROM production_jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is not None and row["project_id"] == project_id:
+        return []
+    return [
+        _reason(
+            "job_invalid",
+            "Productie",
+            f"De verantwoording noemt productie {_number_text(job_id)}, maar die bestaat niet of hoort bij een "
+            "ander project.",
+        )
+    ]
+
+
 def _layout_problems(conn: sqlite3.Connection, project_id: int, version_id: Any) -> tuple[list[dict], dict]:
     """De export hoort bij de huidige opmaak van dit project. Geeft ook de opmaak die nu geldt."""
     where = "Opmaak"
@@ -1046,11 +1611,14 @@ def _printed_images(
     layout: dict,
     manifest: dict,
     problems: list[dict],
+    kind: str = "final",
 ) -> list[tuple[ImageRecord, str]]:
     """De beelden die volgens de verantwoording in het boek komen, nagekeken tegen wat er nu gekozen is.
 
     Vult ``problems`` aan; geeft de beelden terug die kloppen, met waar ze staan ("Scène 2: …", "Omslag").
-    Er wordt nooit stilletjes een ander beeld gedrukt dan de mens koos: een ander beeld is een fout.
+    Er wordt nooit stilletjes een ander beeld gedrukt dan de mens koos: een ander beeld is een fout. Alleen
+    een review-PDF mag een plaatshouder tonen (de verantwoording noemt dan geen beeld): voor een scène
+    zonder bruikbare illustratie, of "Nog geen kaft gekozen".
     """
     selected = {
         image.scene_id: image
@@ -1076,6 +1644,8 @@ def _printed_images(
             continue  # al gemeld als "scenes_changed"
         where = f"Scène {scene.position}: {scene.title}"
         image = selected.get(scene.id)
+        if kind == "review" and _placeholder(entry):
+            continue  # de review-PDF toont "Hier ontbreekt de illustratie"; de controle van de engine zegt waarom
         if image is None:
             problems.append(_reason("image_missing", where, "Er is voor deze scène geen gekozen illustratie (meer)."))
         elif entry["image_id"] != image.id or entry["image_sha256"] != image.sha256:
@@ -1090,9 +1660,11 @@ def _printed_images(
         else:
             printed.append((image, where))
 
-    cover, why = _expected_cover(conn, project_id, layout, scenes, selected)
+    cover, why = _expected_cover(conn, project_id, layout)
     claimed_cover = manifest["cover"]
-    if cover is None:
+    if kind == "review" and _placeholder(claimed_cover):
+        pass  # de review-PDF toont "Nog geen kaft gekozen" (of waarom de gekozen kaft niet kan)
+    elif cover is None:
         problems.append(_reason("cover_image_missing", "Omslag", why))
     elif claimed_cover["image_id"] != cover.id or claimed_cover["image_sha256"] != cover.sha256:
         problems.append(
@@ -1108,22 +1680,26 @@ def _printed_images(
     return printed
 
 
-def _expected_cover(
-    conn: sqlite3.Connection,
-    project_id: int,
-    layout: dict,
-    scenes: list[Scene],
-    selected: dict[int, ImageRecord],
-) -> tuple[ImageRecord | None, str]:
-    """Het beeld dat op het omslag hoort, of ``None`` met de reden. Dezelfde regel als in de engine:
-    zonder eigen keuze de illustratie van de eerste scène die er een heeft, anders precies het gekozen beeld."""
+def _placeholder(entry: dict) -> bool:
+    """Noemt de verantwoording hier geen beeld (een plaatshouder in een review-PDF)?"""
+    return entry["image_id"] is None and entry["image_sha256"] is None
+
+
+def _expected_cover(conn: sqlite3.Connection, project_id: int, layout: dict) -> tuple[ImageRecord | None, str]:
+    """Het beeld dat op het omslag hoort, of ``None`` met de reden. Dezelfde regel als in de engine: precies
+    het gekozen omslagbeeld. Er is geen terugval op een illustratie uit het boek (N3): de kaft is een apart
+    ontworpen beeld, en zonder keuze komt er geen vrijgegeven of drukklaar boek."""
     chosen = (layout.get("cover") or {}).get("image_id")
     if chosen is None:
-        image = next((selected[scene.id] for scene in scenes if scene.id in selected), None)
-        if image is None:
-            return None, "Er is geen beeld voor het omslag: geen gekozen illustratie en geen eigen omslagbeeld."
-        return image, ""
-    row = conn.execute("SELECT project_id, is_archived, status FROM images WHERE id = ?", (chosen,)).fetchone()
+        return None, (
+            "Er is nog geen kaft gekozen. De kaft is een apart ontworpen beeld: kies het bij Opmaak en export, "
+            "onder Opmaak (De kaft). Er wordt nooit vanzelf een illustratie uit het boek als kaft gebruikt."
+        )
+    row = (
+        conn.execute("SELECT project_id, is_archived, status FROM images WHERE id = ?", (chosen,)).fetchone()
+        if _is_row_id(chosen)
+        else None
+    )
     if row is None or row["project_id"] != project_id or row["is_archived"]:
         return None, (
             "Het beeld dat voor het omslag is gekozen, is gearchiveerd of bestaat niet meer. Er wordt niet "
@@ -1132,6 +1708,47 @@ def _expected_cover(
     if row["status"] == "rejected":
         return None, "Het beeld dat voor het omslag is gekozen, is afgekeurd. Kies bij de opmaak een ander omslagbeeld."
     return get_image(conn, chosen), ""
+
+
+def _mock_problems(kind: str, manifest: dict, printed: list[tuple[ImageRecord, str]]) -> list[dict]:
+    """MOCK volgt de inhoud (N9): een beeld in het boek van een mock maakt het boek mock. Nooit drukklaar (N5).
+
+    Een boek met mockinhoud dat niet als mock is gemarkeerd, wordt bij elke soort tegengehouden: anders
+    staat "MOCK - geen echte productie" er niet op. Meldingen (``notices``) horen niet in drukklare bestanden.
+    """
+    found: list[dict] = []
+    mock = [(image, where) for image, where in printed if image.generator.startswith(MOCK_GENERATOR_PREFIX)]
+    if mock and not manifest["is_mock"]:
+        image, where = mock[0]
+        more = f" (en nog {len(mock) - 1} andere)" if len(mock) > 1 else ""
+        found.append(
+            _reason(
+                "mock_not_declared",
+                where,
+                f"Afbeelding #{image.id} is gemaakt door een mock ({_short(image.generator, 60)}){more}, maar de "
+                "export is niet als mock gemarkeerd. Een boek met mockinhoud draagt op elke pagina “MOCK - geen "
+                "echte productie”.",
+            )
+        )
+    if kind == "final" and (mock or manifest["is_mock"]):
+        found.append(
+            _reason(
+                "mock_final",
+                "Boek",
+                "Dit boek is gemaakt met mockinhoud (gesimuleerd, geen echte productie). Daar komen nooit drukklare "
+                "bestanden van.",
+            )
+        )
+    if kind == "final" and manifest["notices"]:
+        found.append(
+            _reason(
+                "final_with_notices",
+                "Boek",
+                f"Drukklare bestanden kunnen niet met een melding (“{_short(manifest['notices'][0], 120)}”). "
+                "Los eerst op waar de melding over gaat.",
+            )
+        )
+    return found
 
 
 def _image_file_problems(files: FileStore, printed: list[tuple[ImageRecord, str]]) -> list[dict]:
@@ -1158,23 +1775,38 @@ def _image_file_problems(files: FileStore, printed: list[tuple[ImageRecord, str]
 
 
 def _pdf_problems(
-    measured: dict[str, PdfMeasurement | None], manifest: dict, spec: PrintSpecVersion | None
+    measured: dict[str, PdfMeasurement | None],
+    manifest: dict,
+    spec: PrintSpecVersion | None,
+    kind: str = "final",
 ) -> list[dict]:
-    """Kloppen de nagemeten bestanden met de maten van de drukker én met wat de verantwoording zegt?"""
+    """Kloppen de nagemeten bestanden met de maten van de drukker én met wat de verantwoording zegt?
+
+    Drukklaar: het binnenwerk heeft ``page_count`` pagina's met afloop, het omslag één pagina met de rug.
+    Een review-PDF of vrijgegeven boek: één PDF met de kaft en dan het binnenwerk (``page_count`` + 1
+    pagina's), en als tweede bestand de kaftpagina alleen; alle pagina's op het afgewerkte formaat.
+    """
     found: list[dict] = []
     page_count = manifest["page_count"]
     interior, cover = measured.get("interior"), measured.get("cover")
+    reading = kind in READING_KINDS
+    trim = (manifest["print_spec"].get("trim_width_mm"), manifest["print_spec"].get("trim_height_mm"))
     if interior is not None:
         found += _claim_problems("interior", interior, manifest["interior_pdf"])
-        if interior.page_count != page_count:
+        expected = page_count + 1 if reading else page_count
+        if interior.page_count != expected:
+            what = "de kaft en het binnenwerk samen" if reading else "het binnenwerk"
             found.append(
                 _reason(
                     "pdf_page_count",
                     "PDF binnenwerk",
-                    f"Binnenwerk: het PDF-bestand heeft {interior.page_count} pagina's in plaats van {page_count}.",
+                    f"Binnenwerk: het PDF-bestand heeft {interior.page_count} pagina's in plaats van {expected} "
+                    f"({what}).",
                 )
             )
-        if spec is not None and "page_width_mm" in spec.data and "page_height_mm" in spec.data:
+        if reading:
+            found += _size_problems("Binnenwerk", interior, float(trim[0]), float(trim[1]))
+        elif spec is not None and "page_width_mm" in spec.data and "page_height_mm" in spec.data:
             found += _size_problems("Binnenwerk", interior, spec.data["page_width_mm"], spec.data["page_height_mm"])
     if cover is not None:
         found += _claim_problems("cover", cover, manifest["cover_pdf"])
@@ -1186,7 +1818,9 @@ def _pdf_problems(
                     f"Omslag: het PDF-bestand heeft {cover.page_count} pagina's in plaats van 1.",
                 )
             )
-        if spec is not None and "cover_base_width_mm" in spec.data and "cover_height_mm" in spec.data:
+        if reading:
+            found += _size_problems("Omslag", cover, float(trim[0]), float(trim[1]))
+        elif spec is not None and "cover_base_width_mm" in spec.data and "cover_height_mm" in spec.data:
             width, problem = _cover_width(spec, manifest)
             if problem is not None:
                 found.append(problem)
@@ -1210,6 +1844,14 @@ def _cover_width(spec: PrintSpecVersion, manifest: dict) -> tuple[float, dict | 
             "Omslag",
             f"De verantwoording noemt een andere rugdikte of omslagbreedte dan bij {page_count} pagina's hoort "
             f"(rug {spine:g} mm, omslag {width:.2f} mm breed). Probeer de export opnieuw.",
+        )
+    height = float(spec.data["cover_height_mm"])
+    if abs(float(claimed["height_mm"]) - height) > 0.01:  # EXP-F3: ook de hoogte die de verantwoording noemt
+        return width, _reason(
+            "cover_height_mismatch",
+            "Omslag",
+            f"De verantwoording noemt een andere hoogte van het omslag dan de vastgelegde maten ({height:.2f} mm). "
+            "Probeer de export opnieuw.",
         )
     return width, None
 
@@ -1283,7 +1925,7 @@ def _get_attempt(conn: sqlite3.Connection, attempt_id: int) -> ExportAttempt:
         if _is_row_id(attempt_id)
         else None
     )
-    return export_attempt_from_row(require_row(row, f"Exportpoging {attempt_id}"))
+    return export_attempt_from_row(require_row(row, f"Exportpoging {_number_text(attempt_id)}"))
 
 
 def _open_attempt(conn: sqlite3.Connection, attempt_id: int) -> ExportAttempt:
@@ -1317,19 +1959,67 @@ def _close_attempt(conn: sqlite3.Connection, attempt: ExportAttempt, status: str
     return _get_attempt(conn, attempt.id)
 
 
-def _clean_reasons(reasons: Any) -> list[dict]:
-    """Redenen in vaste vorm: ``{"code", "where", "message"}``, met minstens één reden met uitleg."""
+def _clean_reasons(reasons: Any) -> tuple[list[dict], bool]:
+    """Redenen in vaste vorm: ``{"code", "where", "message"}``, met minstens één reden met uitleg.
+
+    Geeft ook terug of er een teken moest worden vervangen: een half teken (een losse surrogaat) kan de
+    database niet bewaren. Dat wordt "\ufffd", zodat de poging tóch kan worden afgesloten (GEH-X2).
+    """
     if not isinstance(reasons, (list, tuple)) or not reasons:
         raise ValidationError("Geef minstens één reden op waarom de export is tegengehouden.")
     clean: list[dict] = []
+    replaced = False
     for item in reasons:
-        message = clean_text(item.get("message")) if isinstance(item, dict) else ""
+        values = [item.get(key) for key in ("code", "where", "message")] if isinstance(item, dict) else [None] * 3
+        if any(value is not None and not isinstance(value, str) for value in values):
+            # Niet omzetten: een getal met duizenden cijfers of een diep geneste lijst kan Python niet eens als
+            # tekst schrijven, en iets anders dan tekst is hier altijd een fout van de aanroeper.
+            raise ValidationError("Een reden om een export tegen te houden bestaat uit tekst: code, plaats en uitleg.")
+        message = clean_text(values[2])
         if not message:
             raise ValidationError("Elke reden om een export tegen te houden heeft een uitleg nodig.")
-        clean.append(
-            _reason(clean_text(item.get("code")) or "blocked", clean_text(item.get("where")) or "Boek", message)
-        )
-    return clean
+        texts = [_storable(text) for text in (clean_text(values[0]), clean_text(values[1]), message)]
+        replaced = replaced or any(changed for _text, changed in texts)
+        (code, _c), (where, _w), (text, _t) = texts
+        clean.append(_reason(code or "blocked", where or "Boek", text))
+    return clean, replaced
+
+
+def _replaced_characters(closed: ExportAttempt) -> ValidationError:
+    """De melding als een reden een teken bevatte dat niet kon worden bewaard (de poging is wél afgesloten)."""
+    return ValidationError(
+        f"Exportpoging #{closed.id} is afgesloten, maar de reden bevatte een teken dat niet kan worden opgeslagen "
+        "(een half teken). Dat teken staat in het logboek als “\ufffd”."
+    )
+
+
+class _DatabaseRefusal(Exception):
+    """De database weigerde een export (intern; ``complete_export`` maakt er een gewone reden van)."""
+
+    def __init__(self, reason: dict) -> None:
+        super().__init__(reason["message"])
+        self.reason = reason
+
+
+#: Wat de regels van de database (migratie 0006, deel 8) betekenen, als reden van de exportpoort.
+_DATABASE_REFUSALS: tuple[tuple[str, str], ...] = (
+    ("dragen de versie van het boek", "fingerprint_missing"),
+    ("vrijgeven kan alleen met een geldige goedkeuring", "approval_missing"),
+    ("alleen van precies de goedgekeurde versie", "approval_missing"),
+)
+
+
+def _database_refusal(exc: sqlite3.IntegrityError) -> dict | None:
+    """Een regel van migratie 0006, deel 8, als reden van de exportpoort, in het Nederlands (bevinding S0-F4).
+
+    Die regels melden zich met "book_exports: <uitleg>"; de uitleg is al Nederlands. Geeft None bij elke andere
+    weigering: dat is geen regel over de soort of de goedkeuring, maar een technische fout (controle G-3).
+    """
+    table, _sep, text = str(exc).partition(": ")
+    code = next((code for part, code in _DATABASE_REFUSALS if part in text), None) if table == "book_exports" else None
+    if code is None:
+        return None
+    return _reason(code, "Export", f"De database weigerde de export: {text}. Er is niets vastgelegd; los dit eerst op.")
 
 
 def _pdf_users(conn: sqlite3.Connection, sha256: str) -> dict[int, list[int]]:
@@ -1441,14 +2131,87 @@ def _has_visible_text(text: Any) -> bool:
 
 def _person(actor: Any, doing: str) -> str:
     """De naam van wie iets doet dat met naam wordt vastgelegd. Leeg = ``ValidationError``."""
-    name = " ".join(clean_text(actor).split())
+    name = " ".join(_safe_text(actor).split())
     if not _has_visible_text(name):
         raise ValidationError(
             f"Vul eerst je naam in: bij {doing} wordt vastgelegd wie dat deed. Er is niets vastgelegd."
         )
     if len(name) > MAX_NAME_LENGTH:
         raise ValidationError(f"Je naam mag hooguit {MAX_NAME_LENGTH} tekens lang zijn.")
+    if not storable_json(name):  # een half teken kan de database niet bewaren (GEH-X2)
+        raise ValidationError("Je naam bevat een teken dat niet kan worden opgeslagen. Er is niets vastgelegd.")
     return name
+
+
+def _safe_text(value: Any) -> str:
+    """Zoals ``clean_text``, maar zonder technische fout bij een getal met duizenden cijfers of lijsten die heel
+    diep in elkaar zitten (dan leeg)."""
+    try:
+        return clean_text(value)
+    except (ValueError, RecursionError):  # "Exceeds the limit (4300 digits) for integer string conversion"
+        return ""
+
+
+def _storable(text: str) -> tuple[str, bool]:
+    """``text`` met elk half teken (een losse surrogaat) vervangen door "\ufffd", en of dat nodig was."""
+    fixed = "".join("\ufffd" if 0xD800 <= ord(char) <= 0xDFFF else char for char in text)
+    return fixed, fixed != text
+
+
+def _number_text(value: Any) -> str:
+    """Een nummer voor in een melding; een getal met duizenden cijfers kan Python niet eens als tekst schrijven."""
+    try:
+        return str(value)
+    except ValueError:
+        return "met dit nummer (een getal met duizenden cijfers)"
+
+
+def _shown(value: Any, limit: int = 60) -> str:
+    """Een ongeldige waarde voor in een melding, zoals Python hem schrijft (``repr``), hooguit ``limit`` tekens.
+
+    Zonder technische fout: een getal met duizenden cijfers of lijsten die heel diep in elkaar zitten, kan
+    Python niet als tekst schrijven (bevinding F3 van de controle van L2: een kale ``ValueError``).
+    """
+    try:
+        return _short(repr(value), limit)
+    except ValueError:
+        return "een getal met duizenden cijfers"
+    except RecursionError:
+        return "een waarde die te diep genest is"
+
+
+def _check_project_id(project_id: Any) -> None:
+    """Een projectnummer dat de database niet eens kan opzoeken: dat project bestaat niet (controle G-3, GEH-X1).
+
+    Zonder deze controle gaf zo'n nummer een technische fout ("Python int too large to convert to SQLite
+    INTEGER") in plaats van "bestaat niet".
+    """
+    if _is_int(project_id) and not _is_row_id(project_id):
+        raise NotFoundError(f"Project {_number_text(project_id)} bestaat niet.")
+
+
+def _require_project(conn: sqlite3.Connection, project_id: Any) -> sqlite3.Row:
+    _check_project_id(project_id)
+    return require_project(conn, project_id)
+
+
+def _is_fingerprint(value: Any) -> bool:
+    """De versie van een boek: een sha256 in kleine letters (64 tekens 0-9 en a-f), zoals de database eist."""
+    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _too_deep(value: Any, limit: int) -> bool:
+    """Is ``value`` (lijsten en verzamelingen in elkaar) dieper genest dan ``limit`` lagen? Zonder recursie."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        children = item.values() if isinstance(item, dict) else item if isinstance(item, (list, tuple)) else ()
+        for child in children:
+            if isinstance(child, (dict, list, tuple)):
+                if depth + 1 > limit:
+                    return True
+                stack.append((child, depth + 1))
+    return False
 
 
 def _short(text: str, limit: int) -> str:
@@ -2047,26 +2810,37 @@ def _whole_number(value: Any, what: str) -> int:
         raise ValidationError(f"{what} moet een geheel getal zijn.") from None
     if number < 1:
         raise ValidationError(f"{what} moet minstens 1 zijn.")
+    if not _is_row_id(number):  # GEH-X1: zo'n nummer kan de database niet bewaren of opzoeken
+        raise ValidationError(f"{what}: dit getal is te groot, zo'n nummer bestaat niet.")
     return number
 
 
 def _one_line(value: Any, what: str) -> str:
-    text = " ".join(clean_text(value).split())
+    text = " ".join(_layout_text(value, what).split())
     if len(text) > MAX_BOOK_TEXT_LENGTH:
         raise ValidationError(f"{what} mag hooguit {MAX_BOOK_TEXT_LENGTH} tekens lang zijn.")
     return text
 
 
 def _book_text(value: Any, what: str) -> str:
-    text = clean_text(value)
+    text = _layout_text(value, what)
     if len(text) > MAX_BOOK_TEXT_LENGTH:
         raise ValidationError(f"{what} mag hooguit {MAX_BOOK_TEXT_LENGTH} tekens lang zijn.")
     return text
 
 
+def _layout_text(value: Any, what: str) -> str:
+    """``clean_text``, maar een waarde die Python niet als tekst kan schrijven (een getal met duizenden cijfers,
+    lijsten die heel diep in elkaar zitten) geeft een gewone melding in plaats van een technische fout."""
+    try:
+        return clean_text(value)
+    except (ValueError, RecursionError):
+        raise ValidationError(f"{what} moet tekst zijn.") from None
+
+
 def _choice(value: Any, choices: dict[str, str], what: str) -> str:
     if not isinstance(value, str) or value not in choices:
-        raise ValidationError(f"Ongeldige waarde voor {what}: {value!r}.")
+        raise ValidationError(f"Ongeldige waarde voor {what}: {_shown(value)}.")
     return value
 
 
@@ -2089,8 +2863,11 @@ def _check_layout_references(conn: sqlite3.Connection, project_id: int, layout: 
             raise ValidationError("Het gekozen omslagbeeld is gearchiveerd. Kies een ander beeld.")
         if row["status"] == "rejected":
             raise ValidationError("Het gekozen omslagbeeld is afgekeurd. Kies een ander beeld.")
-        # Hetzelfde bestand als een afgekeurd beeld komt ook niet via het omslag terug (images.rejected_file_problem).
-        problem = rejected_file_problem(conn, project_id, row["sha256"], image_id=image_id)
+        # Hetzelfde bestand als een afgekeurd beeld komt ook niet via het omslag terug (images.rejected_file_problem),
+        # ook niet als die kopie alleen bij Beoordelen is afgekeurd (GEH-K2).
+        problem = rejected_file_problem(conn, project_id, row["sha256"], image_id=image_id) or _rejected_twin_problem(
+            conn, project_id, row["sha256"], image_id
+        )
         if problem:
             raise ValidationError(f"Het gekozen omslagbeeld kan niet worden gebruikt. {problem}")
 
@@ -2108,11 +2885,12 @@ def _current_layout(conn: sqlite3.Connection, project_id: int) -> BookLayout | N
 
 
 def _get_layout_version(conn: sqlite3.Connection, version_id: int) -> BookLayout:
-    row = require_row(
-        conn.execute("SELECT * FROM book_layout_versions WHERE id = ?", (version_id,)).fetchone(),
-        f"Opmaakversie {version_id}",
+    row = (
+        conn.execute("SELECT * FROM book_layout_versions WHERE id = ?", (version_id,)).fetchone()
+        if not _is_int(version_id) or _is_row_id(version_id)
+        else None
     )
-    return _layout_from_row(row)
+    return _layout_from_row(require_row(row, f"Opmaakversie {_number_text(version_id)}"))
 
 
 def _current_print_spec(conn: sqlite3.Connection, product_id: str) -> PrintSpecVersion | None:
@@ -2123,13 +2901,33 @@ def _current_print_spec(conn: sqlite3.Connection, product_id: str) -> PrintSpecV
 
 
 def _get_export(conn: sqlite3.Connection, export_id: int) -> BookExport:
-    row = require_row(
-        conn.execute("SELECT * FROM book_exports WHERE id = ?", (export_id,)).fetchone(), f"Export {export_id}"
+    row = (
+        conn.execute("SELECT * FROM book_exports WHERE id = ?", (export_id,)).fetchone()
+        if not _is_int(export_id) or _is_row_id(export_id)  # GEH-X1: een nummer buiten 64 bits bestaat niet
+        else None
     )
-    return book_export_from_row(row)
+    return book_export_from_row(require_row(row, f"Export {_number_text(export_id)}"))
+
+
+def _latest_review(conn: sqlite3.Connection, project_id: int) -> BookReview | None:
+    row = conn.execute(
+        "SELECT * FROM book_reviews WHERE project_id = ? ORDER BY id DESC LIMIT 1", (project_id,)
+    ).fetchone()
+    return book_review_from_row(row) if row is not None else None
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    """Bestaat deze tabel? Alleen een database van vóór migratie 0006 mist de tabellen van de productie-engine.
+
+    In gebruik komt dat niet voor (``Backend`` migreert bij het openen), wel in de migratietests: die maken met
+    de huidige code een boek in een oud schema en exporteren het daar. Zo'n database heeft geen beoordeling van
+    een boek en geen productie; de poort werkt er dus zoals vóór 0006.
+    """
+    found = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone()
+    return found is not None
 
 
 def _export_hash(export: BookExport, part: str) -> str:
     if part not in EXPORT_PARTS:
-        raise ValidationError(f"Onbekend onderdeel van een export: {part!r}.")
+        raise ValidationError(f"Onbekend onderdeel van een export: {_shown(part)}.")
     return export.interior_sha256 if part == "interior" else export.cover_sha256

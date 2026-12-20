@@ -205,6 +205,7 @@ class Issue:
     resolved_in_image_id: int | None
     created_at: str
     updated_at: str
+    check_id: str = ""  # welke controle de fout vond (bijv. "VS05"); leeg bij een fout van een mens (migratie 0006)
 
 
 @dataclass(frozen=True)
@@ -269,6 +270,30 @@ class BookExport:
     created_at: str
     kind: str = "final"  # de soort export, zie taxonomy.EXPORT_KINDS
     attempt_id: int | None = None  # de exportpoging waaruit deze export kwam; None bij exports van vóór migratie 0005
+
+
+@dataclass(frozen=True)
+class FeedbackItem:
+    """Eén opmerking bij de beoordeling van een boek: waarover (``target_type``, ``target_id``) en wat."""
+
+    target_type: str  # text | scene | image | cover | layout | general (taxonomy.FEEDBACK_TARGET_TYPES)
+    target_id: int | None  # bijv. het nummer van de scène of het beeld; None bij "Algemeen"
+    comment: str
+
+
+@dataclass(frozen=True)
+class BookReview:
+    """De beoordeling van een boek door een mens, van precies één versie (``fingerprint``). Onveranderlijk."""
+
+    id: int
+    project_id: int
+    decision: str  # approved | changes_requested (taxonomy.BOOK_REVIEW_DECISIONS)
+    fingerprint: str  # de versie van het boek die beoordeeld is (sha256, zie engine.BookPlan.fingerprint)
+    feedback: tuple[FeedbackItem, ...]
+    note: str
+    reviewer: str
+    created_at: str
+    job_id: int | None  # de productie waarbij de beoordeling hoort; None zonder productie
 
 
 @dataclass(frozen=True)
@@ -492,6 +517,9 @@ def issue_from_row(row: sqlite3.Row) -> Issue:
         resolved_in_image_id=row["resolved_in_image_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        # De kolom van migratie 0006 (ontwerp N8); leeg bij een fout van een mens. Een database van vóór 0006 (de
+        # migratietests werken met zo'n schema) heeft de kolom nog niet: dan is er ook geen controle die vond.
+        check_id=row["check_id"] if "check_id" in row.keys() else "",
     )
 
 
@@ -580,4 +608,23 @@ def export_attempt_from_row(row: sqlite3.Row) -> ExportAttempt:
         created_by=row["created_by"],
         created_at=row["created_at"],
         closed_at=row["closed_at"],
+    )
+
+
+def book_review_from_row(row: sqlite3.Row) -> BookReview:
+    feedback = from_json(row["feedback"]) or []
+    return BookReview(
+        id=row["id"],
+        project_id=row["project_id"],
+        decision=row["decision"],
+        fingerprint=row["fingerprint"],
+        feedback=tuple(
+            FeedbackItem(item["target_type"], item.get("target_id"), item["comment"])
+            for item in feedback
+            if isinstance(item, dict)
+        ),
+        note=row["note"],
+        reviewer=row["reviewer"],
+        created_at=row["created_at"],
+        job_id=row["job_id"],
     )

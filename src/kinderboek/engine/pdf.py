@@ -10,7 +10,8 @@ Wat een PDF van ons altijd is:
 - **herhaalbaar**: dezelfde invoer geeft byte voor byte hetzelfde bestand.
 
 Na het maken lezen we het bestand opnieuw in met een andere bibliotheek (pypdf) en meten we na of
-het echt klopt. Vertrouwen is goed, nameten is beter.
+het echt klopt: de maten (``inspect_pdf``) en de tekst per pagina (``page_texts``). Vertrouwen is goed,
+nameten is beter.
 """
 
 from __future__ import annotations
@@ -194,13 +195,23 @@ def _draw_page(
         rect(panel.box, panel.color, panel.radius_mm)
 
     for text in page.texts:
-        pdf.setFillColorRGB(*text.style.color)
-        if fonts.family_of(text.style.font).kerning:
-            _draw_kerned(pdf, text, height)
-            continue
-        pdf.setFont(fonts.pdf_name(text.style.font), text.style.size_pt)
-        for line in text.lines:
-            pdf.drawString(line.x_mm * MM, (height - line.baseline_mm) * MM, line.text)
+        _draw_text(pdf, text, height)
+
+    # De opschriften van een review-PDF ("MOCK - geen echte productie", meldingen) komen boven alles.
+    for panel in page.overlay_panels:
+        rect(panel.box, panel.color, panel.radius_mm)
+    for text in page.overlay_texts:
+        _draw_text(pdf, text, height)
+
+
+def _draw_text(pdf: canvas.Canvas, text: PlacedText, page_height: float) -> None:
+    pdf.setFillColorRGB(*text.style.color)
+    if fonts.family_of(text.style.font).kerning:
+        _draw_kerned(pdf, text, page_height)
+        return
+    pdf.setFont(fonts.pdf_name(text.style.font), text.style.size_pt)
+    for line in text.lines:
+        pdf.drawString(line.x_mm * MM, (page_height - line.baseline_mm) * MM, line.text)
 
 
 def _draw_kerned(pdf: canvas.Canvas, text: PlacedText, page_height: float) -> None:
@@ -311,6 +322,22 @@ def inspect_pdf(data: bytes) -> PdfReport:
         )
     except (PyPdfError, KeyError, TypeError, ValueError, OSError) as exc:
         raise ValueError(f"Het PDF-bestand kon niet worden nagemeten: {exc}") from exc
+
+
+def page_texts(data: bytes) -> list[str]:
+    """De tekst van elke pagina, zoals een andere bibliotheek (pypdf) hem uit het bestand leest.
+
+    Daarmee controleert ``book.check_exact_text`` dat er letter voor letter staat wat de opmaak zette:
+    een lettertype zonder juiste tekentabel of een weggevallen teken zou je op het scherm niet zien.
+    Een onleesbaar of beveiligd bestand geeft een ``ValueError``.
+    """
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            raise ValueError("het bestand is beveiligd met een wachtwoord")
+        return [page.extract_text() or "" for page in reader.pages]
+    except (PyPdfError, KeyError, TypeError, ValueError, OSError, IndexError) as exc:
+        raise ValueError(f"De tekst van het PDF-bestand kon niet worden gelezen: {exc}") from exc
 
 
 def verify_pdf(

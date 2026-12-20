@@ -17,6 +17,7 @@ from engine_helpers import (
     SPREAD_300,
     TEST_ACTOR,
     add_scene,
+    allow_small_books,
     codes,
     confirm_spec,
     grey16_png,
@@ -277,9 +278,11 @@ def test_cleaned_text_has_the_width_of_what_is_printed() -> None:
 def test_empty_project_gives_blank_pages_and_blocking_errors(backend: Backend, project: Project) -> None:
     plan = engine.build_plan(backend, project.id)
 
-    assert [page.kind for page in plan.interior.pages] == ["title"] + ["blank"] * 22 + ["closing"]
-    assert {"no_scenes", "cover_image_missing", "spec_unconfirmed"} <= set(codes(plan.errors))
-    assert "blank_pages" in codes(plan.warnings)
+    # Aangepast (pakket L2, ontwerp N4, INT2-SR2-04): geen opvulpagina's meer tot het werkdoel (24). Een leeg
+    # project is een titelpagina en één lege pagina (een boek heeft een even aantal pagina's).
+    assert [page.kind for page in plan.interior.pages] == ["title", "blank"]
+    assert {"no_scenes", "cover_image_missing", "spec_unconfirmed", "page_count_below_minimum"} <= set(codes(plan.errors))
+    assert {"blank_pages", "page_target_missed"} <= set(codes(plan.warnings))
     assert not plan.can_export
 
 
@@ -289,7 +292,7 @@ def test_scenes_are_paginated_according_to_their_templates(backend: Backend, pro
     pages = {page.number: page for page in plan.interior.pages}
 
     assert [placement.pages for placement in plan.interior.placements] == [(2, 3), (4, 5), (6, 7), (8,), (9,), (10, 11)]
-    assert [pages[number].side for number in (1, 2, 3, 24)] == ["right", "left", "right", "left"]
+    assert [pages[number].side for number in (1, 2, 3, 12)] == ["right", "left", "right", "left"]
     # dubbele pagina: op beide pagina's een deel van het beeld, de tekst op één ervan (standaard rechts)
     assert (len(pages[2].images), len(pages[3].images)) == (1, 1)
     assert (len(pages[2].texts), len(pages[3].texts)) == (0, 1)
@@ -299,11 +302,14 @@ def test_scenes_are_paginated_according_to_their_templates(backend: Backend, pro
     # losse pagina: beeld en tekst op dezelfde pagina
     assert (len(pages[8].images), len(pages[8].texts)) == (1, 1)
 
-    assert plan.interior.blank_pages == tuple(range(12, 24))
-    assert (pages[24].kind, plan.page_count) == ("closing", 24)
-    assert plan.errors == []
-    assert set(codes(plan.warnings)) == {"blank_pages", "image_below_target_resolution"}
-    assert plan.can_export
+    # Aangepast (pakket L2, ontwerp N4): het boek volgt de inhoud. Titelpagina en 10 scènepagina's zijn 11
+    # pagina's; één lege pagina maakt het aantal even. Er komen geen 12 lege pagina's en geen slotpagina meer
+    # bij om het werkdoel (24) te halen. Onder het minimum van de drukker wachten alleen de drukklare bestanden.
+    assert plan.interior.blank_pages == (12,)
+    assert (pages[12].kind, plan.page_count) == ("blank", 12)
+    assert codes(plan.errors) == ["page_count_below_minimum"]
+    assert [finding for finding in plan.errors if engine.blocks_output(finding, "released")] == []
+    assert set(codes(plan.warnings)) == {"blank_pages", "image_below_target_resolution", "page_target_missed"}
 
 
 @pytest.mark.parametrize("count", [1, 5, 11, 12, 15])
@@ -311,34 +317,66 @@ def test_any_number_of_scenes_gives_a_complete_book(backend: Backend, project: P
     make_book(backend, project, ["spread"] * count)
     plan = engine.build_plan(backend, project.id)
 
-    # titelpagina + twee pagina's per scène, afgerond op een even aantal, en minstens wat is ingesteld (24)
-    assert plan.page_count == max(24, 2 * count + 2)
+    # Aangepast (pakket L2, ontwerp N4, INT2-SR2-04): titelpagina + twee pagina's per scène, afgerond op een even
+    # aantal; niet meer aangevuld tot het werkdoel (24), en meer scènes dan het werkdoel past geen fout meer.
+    assert plan.page_count == 2 * count + 2
     assert [page.number for page in plan.interior.pages] == list(range(1, plan.page_count + 1))
     assert len(plan.interior.placements) == count
-    assert ("content_exceeds_pages" in codes(plan.errors)) == (count > 11)
+    assert "content_exceeds_pages" not in codes(plan.findings)
+    # Onder het minimum van de drukker (24) wachten alleen de drukklare bestanden.
+    assert ("page_count_below_minimum" in codes(plan.errors)) == (count < 11)
+    assert ("page_target_missed" in codes(plan.warnings)) == (count != 11)
     assert all(not placement.misaligned for placement in plan.interior.placements)
 
 
-def test_raising_the_page_count_makes_room(backend: Backend, project: Project) -> None:
-    make_book(backend, project, ["spread"] * 12)
-    assert codes(engine.build_plan(backend, project.id).errors) == ["content_exceeds_pages"]
+def test_page_target_is_a_given_and_never_adds_or_removes_pages(backend: Backend, project: Project) -> None:
+    """Vervangt test_raising_the_page_count_makes_room (pakket L2, ontwerp N4): het werkdoel in de opmaak maakt
+    geen ruimte en vult niets op. Het boek volgt de inhoud; een verschil met het werkdoel is een waarschuwing."""
+    make_book(backend, project, ["spread"] * 12, closing_text="Einde.")  # 1 + 24 + 1 = 26 pagina's
+    plan = engine.build_plan(backend, project.id)
+    assert (plan.page_count, plan.errors) == (26, [])
+    assert "page_target_missed" in codes(plan.warnings)
 
     settings, _saved = engine.current_settings(backend, project.id)
-    backend.books.save_layout(project.id, {**settings, "page_count": 26})
-    plan = engine.build_plan(backend, project.id)
-
-    assert plan.can_export
-    assert plan.page_count == 26
-    assert plan.interior.pages[-1].kind == "closing"
+    for target, warned in ((26, False), (30, True), (24, True)):
+        backend.books.save_layout(project.id, {**settings, "page_count": target})
+        plan = engine.build_plan(backend, project.id)
+        assert (plan.page_count, plan.interior.requested_pages, plan.interior.blank_pages) == (26, target, ())
+        assert ("page_target_missed" in codes(plan.warnings)) == warned
+        assert plan.errors == []
 
 
 @pytest.mark.parametrize("page_count", [22, 25, 202])
-def test_page_count_must_exist_for_the_product(backend: Backend, project: Project, page_count: int) -> None:
-    make_book(backend, project, ["spread"], page_count=page_count)
+def test_page_target_need_not_be_a_page_count_of_the_product(backend: Backend, project: Project, page_count: int) -> None:
+    """Aangepast (pakket L2): het werkdoel is een gegeven, geen eis. Alleen het aantal pagina's dat het boek echt
+    heeft, moet bij het product bestaan (zie test_page_count_must_exist_for_the_product)."""
+    make_book(backend, project, ["spread"] * 11, page_count=page_count, closing_text="Einde.")  # 1 + 22 + 1 = 24
     plan = engine.build_plan(backend, project.id)
 
-    assert "page_count_invalid" in codes(plan.errors)
-    assert not plan.can_export
+    assert plan.page_count == 24
+    assert plan.errors == []
+    assert set(codes(plan.warnings)) == {"page_target_missed", "image_below_target_resolution"}
+
+
+def test_page_count_must_exist_for_the_product(
+    backend: Backend, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Het aantal pagina's dat het boek heeft, moet de drukker kunnen maken; anders wachten alleen de drukklare
+    bestanden (pakket L2, ontwerp N4). Hier een product dat in stappen van 4 pagina's gaat: 26 kan dan niet."""
+    from kinderboek.engine import printspec
+
+    monkeypatch.setattr(printspec, "DEFAULT_SPEC", dataclasses.replace(printspec.DEFAULT_SPEC, page_step=4))
+    make_book(backend, project, ["spread"] * 12, page_count=26)
+    plan = engine.build_plan(backend, project.id)
+
+    assert plan.page_count == 26
+    assert codes(plan.errors) == ["page_count_invalid"]
+    assert "in stappen van 4" in plan.errors[0].message
+    assert [engine.blocks_output(finding, kind) for finding in plan.errors for kind in ("review", "released", "final")] == [
+        False,
+        False,
+        True,
+    ]
 
 
 def test_closing_text_gets_the_last_page(backend: Backend, project: Project) -> None:
@@ -470,7 +508,10 @@ def test_image_with_a_different_shape_is_cropped_from_the_centre(backend: Backen
     assert "50%" in finding.message
 
 
-def test_text_stays_in_the_safe_zone_and_panels_on_the_page(backend: Backend, project: Project) -> None:
+def test_text_stays_in_the_safe_zone_and_panels_on_the_page(backend: Backend, project: Project, monkeypatch) -> None:
+    # Aangepast (pakket L2, ontwerp N4): dit boekje heeft 12 pagina's, minder dan het minimum van het echte
+    # product. Dat is nu een eigen fout (page_count_below_minimum); deze test gaat over de plaats van de tekst.
+    allow_small_books(monkeypatch)
     scenes = make_book(backend, project, ["spread", "spread", "image_left", "image_right", "page", "page"])
     settings, _saved = engine.current_settings(backend, project.id)
     variants = [("left", "top", "panel"), ("right", "bottom", "light"), ("left", "top", "dark")]
@@ -488,7 +529,10 @@ def test_text_stays_in_the_safe_zone_and_panels_on_the_page(backend: Backend, pr
         for panel in page.panels:
             assert page.guides.trim.contains(panel.box), page.label
     assert checked >= 8
-    assert plan.errors == []
+    # Aangepast (pakket L2, INT2-SR2-02): sinds de contrastcontrole is de zwarte tekst zonder vlak van scène 5
+    # (16 pt op de blauwgroene proefillustratie #2C6E7F, contrast ongeveer 3,6 : 1, minder dan 4,5 : 1) een fout.
+    # Precies waarvoor die controle er is; deze test gaat over de plaats van de tekst.
+    assert [(f.code, f.scene_id, f.page) for f in plan.errors] == [("text_low_contrast", scenes[4].id, 10)]
     # scène 1: tekst op de linkerpagina, bovenaan, op een licht vlak
     first = plan.interior.pages[1]
     assert len(first.panels) == 1
@@ -553,12 +597,25 @@ def test_cover_layouts(backend: Backend, project: Project) -> None:
     assert len(wrapped.panels) == 1  # de tekst op de achterkant krijgt dan een licht vlak
 
 
-def test_cover_without_own_image_uses_the_first_illustration(backend: Backend, project: Project) -> None:
-    _scene, image = add_scene(backend, project, size=SPREAD_300)
-    plan = engine.build_plan(backend, project.id)
+def test_cover_without_own_image_gets_no_illustration_from_the_book(backend: Backend, project: Project) -> None:
+    """Aangescherpt (pakket L2, ontwerp N3; was ``test_cover_without_own_image_uses_the_first_illustration``).
 
-    assert plan.book.cover_image == image
-    assert "cover_image_missing" not in codes(plan.errors)
+    Vroeger kreeg een boek zonder eigen omslagbeeld stilletjes de eerste illustratie als kaft. De kaft is een
+    apart ontworpen beeld: zonder keuze blijft het omslag leeg, met een Nederlandse reden. Dat houdt het
+    vrijgeven en de drukklare bestanden tegen, niet de review-PDF (die toont "Nog geen kaft gekozen").
+    """
+    _scene, _image = add_scene(backend, project, size=SPREAD_300)
+    plan = engine.build_plan(backend, project.id)
+    finding = next(finding for finding in plan.errors if finding.code == "cover_image_missing")
+
+    assert plan.book.cover_image is None
+    assert plan.cover.images == ()
+    assert "Er is nog geen kaft gekozen" in finding.message
+    assert "nooit vanzelf een illustratie uit het boek" in finding.message
+    blocked = {kind: codes(engine.output_blockers(backend, plan, kind)) for kind in ("review", "released", "final")}
+    assert "cover_image_missing" not in blocked["review"]
+    assert "cover_image_missing" in blocked["released"]
+    assert "cover_image_missing" in blocked["final"]
 
 
 @pytest.mark.parametrize(
@@ -568,8 +625,11 @@ def test_cover_without_own_image_uses_the_first_illustration(backend: Backend, p
         (lambda backend, image_id: backend.images.set_status(image_id, "rejected"), "afgekeurd"),
     ],
 )
-def test_chosen_cover_image_is_never_silently_replaced(backend: Backend, project: Project, change, words: str) -> None:
+def test_chosen_cover_image_is_never_silently_replaced(
+    backend: Backend, project: Project, monkeypatch, change, words: str
+) -> None:
     """Valt het gekozen omslagbeeld weg, dan komt er géén ander beeld voor in de plaats: het boek is geblokkeerd."""
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum als fout
     make_book(backend, project, ["spread"])
     cover_id = backend.books.get_layout(project.id).data["cover"]["image_id"]
     assert engine.build_plan(backend, project.id).can_export
@@ -621,7 +681,8 @@ def test_cover_choice_that_does_not_belong_to_the_book_is_not_replaced_either(
 # ------------------------------------------------------------------- controles
 
 
-def test_unconfirmed_dimensions_block_the_export(backend: Backend, project: Project) -> None:
+def test_unconfirmed_dimensions_block_the_export(backend: Backend, project: Project, monkeypatch) -> None:
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum als fout
     make_book(backend, project, ["spread"], confirm=False)
     plan = engine.build_plan(backend, project.id)
 
@@ -634,8 +695,11 @@ def test_unconfirmed_dimensions_block_the_export(backend: Backend, project: Proj
     assert engine.build_plan(backend, project.id).can_export
 
 
-def test_changed_but_unconfirmed_dimensions_are_not_called_portal_values(backend: Backend, project: Project) -> None:
+def test_changed_but_unconfirmed_dimensions_are_not_called_portal_values(
+    backend: Backend, project: Project, monkeypatch
+) -> None:
     """Wie de maten wijzigt zonder te bevestigen, krijgt niet te horen dat ze uit de portal komen."""
+    allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum als fout
     make_book(backend, project, ["spread"], confirm=False)
     backend.books.save_print_spec(DEFAULT_SPEC.product_id, {"page_width_mm": 217.0}, confirmed=False)
     spec = load_spec(backend)
@@ -699,18 +763,24 @@ def test_missing_illustration_blocks_the_export(backend: Backend, project: Proje
 
 def test_illustration_file_that_disappeared_is_reported(backend: Backend, project: Project) -> None:
     scene, image = add_scene(backend, project, size=SPREAD_150, color="#445566")
+    # Aangepast (pakket L2, N3): het omslag neemt niet meer vanzelf de eerste illustratie. Hier kiest de test
+    # hetzelfde beeld uitdrukkelijk als kaft, zodat ook de controle van het omslag het ontbrekende bestand ziet.
+    set_layout(backend, project, {scene.id: {"template": "spread"}}, cover={"image_id": image.id})
     backend.images.path(image).unlink()
     plan = engine.build_plan(backend, project.id)
     finding = next(finding for finding in plan.errors if finding.code == "image_missing")
 
     assert finding.scene_id == scene.id
     assert "ontbreekt" in finding.message
-    assert "cover_image_missing" in codes(plan.errors)  # het omslag zou hetzelfde beeld gebruiken
+    assert "ontbreekt" in next(f.message for f in plan.errors if f.code == "cover_image_missing")
 
 
 def test_illustration_file_that_changed_size_is_reported(backend: Backend, project: Project) -> None:
     """Een afgekapt of vervangen bestand: de vastgelegde maten kloppen dan niet meer met wat er gedrukt zou worden."""
     scene, image = add_scene(backend, project, size=SPREAD_150, color="#445566")
+    # Aangepast (pakket L2, N3): het omslag neemt niet meer vanzelf de eerste illustratie; de test kiest
+    # hetzelfde beeld uitdrukkelijk als kaft, zodat ook de controle van het omslag het andere bestand ziet.
+    set_layout(backend, project, {scene.id: {"template": "spread"}}, cover={"image_id": image.id})
     path = backend.images.path(image)
     path.write_bytes(picture((400, 300), "#aa0000"))  # een ander, veel kleiner beeld op dezelfde plek
     plan = engine.build_plan(backend, project.id)

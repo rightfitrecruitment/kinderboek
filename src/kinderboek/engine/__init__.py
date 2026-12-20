@@ -13,10 +13,14 @@ het Production Lab precies dezelfde boeken als de latere webshop.
 
     backend = Backend()
     plan = engine.build_plan(backend, project_id)       # pagina's + bevindingen
-    if plan.can_export:
-        export = engine.export_final(backend, project_id, actor="Sanne")   # zonder naam: geen export
+    review = engine.export_output(backend, project_id, "review", is_mock=plan.is_mock, actor="Lezer (fictief)")
+    # ... een mens leest de review-PDF en legt zijn oordeel vast:
+    backend.books.record_review(project_id, "approved", review.fingerprint, "Lezer (fictief)")
+    export = engine.export_final(backend, project_id, actor="Lezer (fictief)")   # zonder naam: geen export
 
-Een export gaat altijd door de exportpoort van de kern (``backend.books.begin_export`` en
+Er zijn drie soorten uitvoer (``taxonomy.EXPORT_KINDS``): de review-PDF (om het boek te lezen en te
+beoordelen), het vrijgegeven boek (precies de goedgekeurde versie) en de drukklare bestanden. Een
+export gaat altijd door de exportpoort van de kern (``backend.books.begin_export`` en
 ``complete_export``): de kern controleert zelf nog eens of het boek klaar is en legt elke poging
 vast, ook een tegengehouden of mislukte (``backend.books.list_export_attempts``).
 
@@ -31,7 +35,7 @@ Onderdelen:
 - ``checks``     de controle vóór het drukken (blokkerende fouten en waarschuwingen)
 - ``pdf``        pagina's tekenen als PDF en het resultaat nameten
 - ``preview``    PDF-pagina's als plaatjes naast elkaar leggen
-- ``book``       de ingang: plan maken, PDF's maken, definitieve export vastleggen
+- ``book``       de ingang: plan maken, PDF's maken, de drie soorten uitvoer vastleggen
 """
 
 from .book import (
@@ -39,16 +43,36 @@ from .book import (
     BookPlan,
     ExportBlocked,
     build_plan,
+    check_exact_text,
     current_settings,
     export_filename,
     export_final,
+    export_output,
+    latest_output,
     measure,
+    measure_reading,
+    mock_images,
+    output_banners,
+    output_blockers,
+    page_plan,
+    reading_pages,
     render_cover,
     render_interior,
+    render_reading,
 )
-from .checks import ERROR, WARNING, Finding
+from .checks import ERROR, FINAL_ONLY, REVIEW_BLOCKING, WARNING, Finding, blocks_output
 from .imaging import Tone, ZoneTone, measure_text_zones
-from .layout import FontSizeAdvice, TextFit, Typography, book_typography, master_layout, propose_font_size, story_fits
+from .layout import (
+    TEMPLATE_CHOICES,
+    FontSizeAdvice,
+    TextFit,
+    Typography,
+    book_typography,
+    master_layout,
+    propose_font_size,
+    story_fits,
+)
+from .pdf import page_texts
 from .printspec import DEFAULT_SPEC, PrintSpec, load_spec
 
 __all__ = [
@@ -72,6 +96,7 @@ __all__ = [
 
 # De typografie en de Master-indeling (zie ``layout``).
 __all__ += [
+    "TEMPLATE_CHOICES",
     "FontSizeAdvice",
     "TextFit",
     "Typography",
@@ -83,3 +108,21 @@ __all__ += [
 
 # De meting van de geschilderde zone onder de tekst, zonder oordeel (zie ``imaging``).
 __all__ += ["Tone", "ZoneTone", "measure_text_zones"]
+
+# De drie soorten uitvoer (review-PDF, vrijgegeven boek, drukklaar), het paginaplan en de controle van de tekst.
+__all__ += [
+    "FINAL_ONLY",
+    "REVIEW_BLOCKING",
+    "blocks_output",
+    "check_exact_text",
+    "export_output",
+    "latest_output",
+    "measure_reading",
+    "mock_images",
+    "output_banners",
+    "output_blockers",
+    "page_plan",
+    "page_texts",
+    "reading_pages",
+    "render_reading",
+]

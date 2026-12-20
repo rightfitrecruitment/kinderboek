@@ -11,12 +11,21 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from engine_helpers import STORY, insert_old_layout, make_book, make_master_book, stored_layouts
+from engine_helpers import (
+    PAGE_150,
+    SPREAD_150,
+    STORY,
+    add_scene,
+    insert_old_layout,
+    make_book,
+    make_master_book,
+    stored_layouts,
+)
 from streamlit.testing.v1 import AppTest
 
 from kinderboek import engine
 from kinderboek.config import ENV_DATA_DIR
-from kinderboek.core import Backend, Project
+from kinderboek.core import Backend, Project, taxonomy
 
 pytestmark = pytest.mark.ui
 
@@ -114,3 +123,96 @@ def test_restoring_an_old_version_in_the_lab_brings_back_its_own_typography(
     assert restored.data == old.data
     assert stored_layouts(backend, project.id)[-1]["font_family"] == "andika"  # nu uitgeschreven in de versie
     assert story_styles(backend, project.id) == {("regular", BLACK, "center", 18.0, 1.5)}
+
+
+def test_master_typography_and_text_zone_can_be_set_in_the_lab(
+    backend: Backend, project: Project, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """INT2-SR2-03: de eigenaar kan een Master-boek helemaal in het Lab maken, ook de typografie en het tekstvak.
+
+    Een boek in de standaardtypografie (Andika, zwart, gecentreerd) krijgt met één knop de typografie van de
+    Master ingevuld; pas "Opmaak opslaan" legt haar vast. Daarna kan elke instelling apart worden gekozen.
+    """
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    scenes = make_book(backend, project, ["spread", "spread"], font_size=18)
+    before = backend.books.get_layout(project.id)
+    assert story_styles(backend, project.id) == {("regular", BLACK, "center", 18.0, 1.5)}
+
+    at = open_book(project.id, "layout")
+    widget(at.button, "Typografie van de Master invullen").click()
+    at.run()
+    assert problems(at) == []
+    assert backend.books.get_layout(project.id).version_no == before.version_no  # alleen ingevuld, niet opgeslagen
+    assert widget(at.selectbox, "Lettertype").value == "eb_garamond"
+    widget(at.button, "Opmaak opslaan").click()
+    at.run()
+    assert problems(at) == []
+    master = backend.books.get_layout(project.id)
+    assert {key: master.data[key] for key in taxonomy.MASTER_TYPOGRAPHY} == taxonomy.MASTER_TYPOGRAPHY
+    assert changed_keys(master.data, before.data) == {"font_family", "font_size", "text_color", "text_align", "line_spacing"}
+    assert story_styles(backend, project.id) == {("eb_garamond-regular", BROWN, "left", 20.0, 1.4)}
+
+    # Elke instelling apart: regelafstand, uitlijning en het tekstvak van het boek; en per scène de indeling.
+    prefix = f"book_{project.id}_v{master.version_no}"
+    at = open_book(project.id, "layout")
+    widget(at.number_input, "Regelafstand").set_value(1.3)
+    widget(at.selectbox, "Uitlijning").set_value("center")
+    at.number_input(key=f"{prefix}__zone_right").set_value(30.0)
+    at.selectbox(key=f"{prefix}__scene_{scenes[0].id}_template").set_value("master_spread")
+    widget(at.button, "Opmaak opslaan").click()
+    at.run()
+    assert problems(at) == []
+    latest = backend.books.get_layout(project.id)
+    assert (latest.data["line_spacing"], latest.data["text_align"]) == (1.3, "center")
+    assert latest.data["text_zone"] == {**taxonomy.MASTER_TEXT_ZONE, "right": 30.0}
+    assert latest.data["scenes"][str(scenes[0].id)]["template"] == "master_spread"
+
+
+def test_scenes_show_only_the_choices_their_layout_uses(
+    backend: Backend, project: Project, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """INT2-SR2-03: bij een Master-scène staan Tekst op, Plaats en Stijl er niet (ze doen daar niets); wel een eigen
+    tekstvak. Een scène over twee pagina's heeft alle drie, een illustratie naast de tekst geen enkele."""
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    zone = {"left": 8.0, "right": 34.0, "top": 15.0, "bottom": 85.0}
+    masters = make_master_book(backend, project, [STORY, STORY], zones={1: zone})
+    layout = backend.books.get_layout(project.id)
+    scenes = {**layout.data["scenes"]}
+    others = []
+    for template, color in (("spread", "#8A4B2A"), ("image_left", "#5B3A7A"), ("page", "#2C6E7F")):
+        size = SPREAD_150 if template == "spread" else PAGE_150
+        scene, _image = add_scene(backend, project, f"Extra {template}", STORY, size=size, color=color)
+        others.append(scene)
+        scenes[str(scene.id)] = {**taxonomy.DEFAULT_SCENE_LAYOUT, "template": template}
+    backend.books.save_layout(project.id, {**layout.data, "scenes": scenes})
+    saved = backend.books.get_layout(project.id)
+    prefix = f"book_{project.id}_v{saved.version_no}"
+
+    at = open_book(project.id, "layout")
+    assert problems(at) == []
+    keys = {box.key for box in at.selectbox}
+
+    def choices(scene_id: int) -> set[str]:
+        return {name for name in ("page", "place", "style") if f"{prefix}__scene_{scene_id}_{name}" in keys}
+
+    assert [choices(scene.id) for scene in masters] == [set(), set()]
+    assert [choices(scene.id) for scene in others] == [{"page", "place", "style"}, set(), {"place", "style"}]
+    own = [at.checkbox(key=f"{prefix}__scene_{scene.id}_own_zone").value for scene in masters]
+    assert own == [False, True]
+
+    # Het eigen tekstvak van de tweede Master-scène aanpassen, en de eerste er een geven.
+    at.checkbox(key=f"{prefix}__scene_{masters[0].id}_own_zone").check()
+    at.number_input(key=f"{prefix}__scene_{masters[0].id}_zone_top").set_value(20.0)
+    at.number_input(key=f"{prefix}__scene_{masters[1].id}_zone_left").set_value(10.0)
+    widget(at.button, "Opmaak opslaan").click()
+    at.run()
+    assert problems(at) == []
+    stored = backend.books.get_layout(project.id).data["scenes"]
+    assert stored[str(masters[0].id)]["text_zone"] == {**taxonomy.MASTER_TEXT_ZONE, "top": 20.0}
+    assert stored[str(masters[1].id)]["text_zone"] == {**zone, "left": 10.0}
+    # Wat bij een indeling niet te kiezen is, blijft zoals het was.
+    for scene in (*masters, *others):
+        before = scenes[str(scene.id)]
+        assert {key: stored[str(scene.id)][key] for key in ("text_page", "text_place", "text_style")} == {
+            key: saved.data["scenes"][str(scene.id)][key] for key in ("text_page", "text_place", "text_style")
+        }, before
