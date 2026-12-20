@@ -104,9 +104,8 @@ def counts(backend: Backend) -> dict[str, int]:
 
 
 def check_id_of(backend: Backend, issue_id: int) -> str:
-    # Issue.check_id komt in deze ronde van een ander pakket (L2); de kolom bestaat al (S0).
-    with backend.db.read() as conn:
-        return conn.execute("SELECT check_id FROM issues WHERE id = ?", (issue_id,)).fetchone()[0]
+    # Integratie ronde 4: via het model (Issue.check_id, L2) en de service, niet meer met eigen SQL.
+    return backend.reviews.get_issue(issue_id).check_id
 
 
 def sha256_of(backend: Backend, image_id: int) -> str:
@@ -183,7 +182,7 @@ def test_review_per_image_and_issues(backend: Backend, qa: QAService, world: Wor
         (world.third, "character", "high", third.id),
     ]
     assert {(i.detected_by, i.reported_by, i.status) for i in issues} == {("automatic", ENGINE, "open")}
-    assert [check_id_of(backend, i.id) for i in issues] == ["VQA-HANDS", "VQA-CONTRAST", "VQA-FACE"]
+    assert [i.check_id for i in issues] == ["VQA-HANDS", "VQA-CONTRAST", "VQA-FACE"]
     assert (issues[2].entity_id, issues[2].compared_image_id) == (world.mila_id, world.first)
     assert "Zes vingers" in issues[0].description
     assert [r.issue_id for r in recorded.results] == [issues[0].id, issues[1].id, None, None, issues[2].id, None]
@@ -305,7 +304,7 @@ def test_record_results_links_open_issue(backend: Backend, qa: QAService, world:
     assert summary.details["linked_issue_ids"] == [issue_a]
     assert summary.details["issue_ids"] == list(again.issue_ids)
     hands_on_first = [i for i in backend.reviews.list_issues(world.project_id) if i.image_id == world.first
-                      and check_id_of(backend, i.id) == "VQA-HANDS"]
+                      and i.check_id == "VQA-HANDS"]
     assert [i.id for i in hands_on_first] == [issue_a]
 
     # Een fout van een mens telt niet mee; een afgehandelde fout ook niet: dan komt er een nieuwe.
@@ -480,19 +479,19 @@ def test_add_issue_check_id(backend: Backend, world: World) -> None:
     automatic = backend.reviews.add_issue(world.first, "artifact", "high", "Zes vingers", reported_by=ENGINE,
                                           detected_by="automatic", check_id="VQA-HANDS")
     assert automatic.detected_by == "automatic"
-    assert check_id_of(backend, automatic.id) == "VQA-HANDS"
+    assert automatic.check_id == "VQA-HANDS" == check_id_of(backend, automatic.id)
     assert all_events(backend, "issue.added")[-1].details == {
         "image_id": world.first, "category": "artifact", "severity": "high", "check_id": "VQA-HANDS"
     }
     # Een fout van een mens: geen check_id, en dezelfde logregel als altijd (zonder check_id).
     human = backend.reviews.add_issue(world.first, "clothing", "low", "Sjaal is te kort", reported_by=HUMAN)
-    assert (human.detected_by, check_id_of(backend, human.id)) == ("human", "")
+    assert (human.detected_by, human.check_id, check_id_of(backend, human.id)) == ("human", "", "")
     assert all_events(backend, "issue.added")[-1].details == {
         "image_id": world.first, "category": "clothing", "severity": "low"
     }
     # Een automatische fout zonder check_id blijft mogelijk (zoals vóór deze ronde).
     unnamed = backend.reviews.add_issue(world.first, "other", "low", "Iets", detected_by="automatic")
-    assert check_id_of(backend, unnamed.id) == ""
+    assert unnamed.check_id == "" == check_id_of(backend, unnamed.id)
 
     before = counts(backend)
     with pytest.raises(ValidationError, match="check_id"):

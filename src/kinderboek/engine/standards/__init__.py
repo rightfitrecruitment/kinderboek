@@ -39,7 +39,10 @@ De vier standaarden van pakket ST (andere pakketten voegen er later bestanden bi
     (spec 03 deel 11 punt 10, spec 02 VR-16 en VR-17).
 ``pricing@0.1``
     Prijzen per aanbieder en model, in miljoenste dollars, met ``verified``/``unverified``, bron en datum
-    (spec 04 §2.4 en §3.1).
+    (spec 04 §2.4 en §3.1). De prijstabel van SV1 leest het **hele bestand**: met een ``Standard`` ``s`` is dat
+    ``services.pricing.PriceTable.from_dict({"key": s.key, "version": s.version, "status": s.status,
+    "source": s.source, "data": s.data})``. De vorm ``{"version": s.version, **s.data}`` weigert de prijstabel
+    (onbekende sleutels ``currency``, ``unit``, ...; bevinding ST-M8, getest in tests/test_coherence_round4.py).
 
 De vorm van een inzending (ontwerp §7.4)::
 

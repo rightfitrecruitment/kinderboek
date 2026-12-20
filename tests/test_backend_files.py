@@ -7,8 +7,10 @@ van een ander project wordt gemeld, ook als hij buiten de bewaking om is geschre
 productie en de luie eigenschappen ``artifacts``, ``ledger``, ``decisions``, ``improvements``, ``intake``,
 ``references`` en ``qa``.
 
-Wat nog van een ander pakket moet komen (een merkmaster importeren, een aanroep afronden), maakt hier een kleine
-nep met gewone SQL (``tests/schema_rows.py``); bij elke nep staat wat hem vervangt. Alle gegevens en beelden zijn
+Sinds de integratie van ronde 4 komen merkmasters, inzendingen, documenten, uitkomsten van controles,
+referenties, review-PDF's en beoordelingen van de echte services. Wat nog van een later pakket moet komen (een
+aanroep afronden: EF; een verbeterkandidaat: E-FB), maakt hier een kleine nep met gewone SQL
+(``tests/schema_rows.py``); bij elke nep staat wat hem vervangt. Alle gegevens en beelden zijn
 fictief (effen gekleurde vlakken). Er gaat niets over het netwerk.
 """
 
@@ -35,7 +37,8 @@ from kinderboek.core.backend import _PRODUCTION_CROSS_PROJECT_CHECKS
 from kinderboek.core.db import utc_now
 from kinderboek.core.filestore import StoredFile
 from kinderboek.core.production import ProductionService
-from test_production import BOOK_V1, HUMAN, RUNNER, finish, new_job, review_pdf, start, submit, take
+from kinderboek.core.qa import QAFinding
+from test_production import BOOK_V1, HUMAN, RUNNER, finish, new_job, new_project, review_pdf, start, submit, take
 
 MASTER_COLOR = "#2f6f4f"
 RESPONSE_COLOR = "#c9a227"
@@ -52,29 +55,24 @@ def png(color: str, size: tuple[int, int] = (40, 30)) -> bytes:
 
 
 def add_master(backend: Backend, stored: StoredFile, key: str = "STYLE-FICTIEF") -> int:
-    """Een merkmaster met een echt bestand in de opslag.
+    """Een merkmaster met een echt bestand in de opslag, via de echte ``ReferenceService.import_master`` (C2).
 
-    INTEGRATIE: vervang deze nep door core/references.py (ReferenceService.import_master, pakket C2).
+    Tot de integratie van ronde 4 was dit een SQL-insert (nep van C2). De import slaat dezelfde bytes op onder
+    dezelfde hash als ``stored``.
     """
-    with backend.db.write() as conn:
-        return rows.brand_master(
-            conn,
-            key,
-            "style_master",
-            sha256=stored.sha256,
-            file_ext=stored.ext,
-            mime_type=stored.mime_type,
-            byte_size=stored.byte_size,
-            width=stored.width,
-            height=stored.height,
-        )
+    data = backend.files.path(stored.sha256, stored.ext).read_bytes()
+    master = backend.references.import_master(
+        key, "style_master", data, "master.png", source_note="Fictief proefbeeld (test)", imported_by=HUMAN
+    )
+    assert (master.sha256, master.file_ext) == (stored.sha256, stored.ext)
+    return master.id
 
 
 def add_image_call(backend: Backend, stored: StoredFile) -> int:
     """Een gelukte beeldaanroep (nep, in een proefproductie) met het beeld van het antwoord in de opslag.
 
     Er komt ook een tekstaanroep zonder bestand bij: die hoort niet in de back-up.
-    INTEGRATIE: vervang deze nep door core/ledger.py (LedgerService.start_call/finish_call, pakket EF).
+    INTEGRATIE (ronde 5, EF): vervang deze nep door core/ledger.py (LedgerService.start_call/finish_call).
     """
     job = take(backend, new_job(backend))
     run = start(backend, job, "scene_art", "cover")
@@ -237,12 +235,13 @@ def test_check_integrity_reports_reference_to_image_of_other_project(backend: Ba
 def side(backend: Backend, title: str, color: str) -> SimpleNamespace:
     """Een project met van alles wat de nieuwe tabellen aan elkaar koppelen, zoals het hoort.
 
-    De inzending, de review-PDF, de beoordeling, de documenten, de aanroepen, de uitkomsten en oordelen, de
-    referentie en de verbeterkandidaat zijn een nep met gewone SQL. INTEGRATIE: vervang ze door de services
-    van C2 (intake, references, qa), CTX (artifacts), EF (ledger), O1 (decisions), E-FB (improvements) en
-    L2 (export_output).
+    Sinds de integratie van ronde 4 via de echte services: de inzending (C2, ``new_project``), de review-PDF en
+    de beoordeling van het boek (L2), de documenten (CTX ``artifacts.save``), de uitkomsten en het oordeel (C2
+    ``qa``) en de referentie (C2 ``references``). INTEGRATIE (ronde 5, EF): de aanroepen zijn nog een nep met
+    gewone SQL; vervang ze door core/ledger.py (``LedgerService.start_call``/``finish_call``). INTEGRATIE (ronde
+    6, E-FB): de verbeterkandidaat ook; vervang hem door core/improvements.py (``ImprovementService``).
     """
-    project = backend.projects.create(title, "Fictief testproject")
+    project = backend.projects.get(new_project(backend, title))
     entity = backend.bible.create_entity(project.id, "character", "Mila", {"hair": "bruine krullen"})
     scene = backend.scenes.create(project.id, "Scène 1 (fictief)", "Fictieve tekst.")
     image = backend.images.import_reference(project.id, png(color), "proef.png", title="Proefbeeld (fictief)")
@@ -251,48 +250,60 @@ def side(backend: Backend, title: str, color: str) -> SimpleNamespace:
     run = start(backend, job)
     config_id = backend.production.latest_config(job.id).id
     review_pdf(backend, project.id)
-    with backend.db.write() as conn:
-        review_id = rows.book_review(conn, project.id, "approved", BOOK_V1, job_id=job.id)
+    review_id = judge_with_job(backend, project.id, job.id)
     backend.production.ensure_steps(job.id, [("scene_art", f"scene:{scene.id}"), ("feedback", f"review:{review_id}")],
                                     actor=RUNNER)
-    with backend.db.write() as conn:
+    with backend.db.write() as conn:  # INTEGRATIE (ronde 5, EF): aanroepen via LedgerService
         call_id = rows.call(conn, run.id, status="succeeded")
         failed_id = rows.call(conn, run.id, role="checker", status="failed", failure_kind="temporary")
         rows.call(
             conn, run.id, role="checker", fallback_of_call_id=failed_id, requested_model="mock-tekst-2",
             status="succeeded",
         )
-        artifact_id = rows.artifact(conn, project.id, "personalization_analysis", step_run_id=run.id)
-        rows.artifact(conn, project.id, "scene_brief", scope=f"scene:{scene.id}", step_run_id=run.id)
-        rows.artifact(conn, project.id, "image_qa_report", scope=f"image:{image.id}", step_run_id=run.id)
-        rows.artifact(conn, project.id, "feedback_analysis", scope=f"review:{review_id}", step_run_id=run.id)
-        qa_id = rows.qa_result(
-            conn,
-            run.id,
-            provider_call_id=call_id,
-            image_id=image.id,
-            scene_id=scene.id,
-            artifact_id=artifact_id,
-            issue_id=issue.id,
-            outcome="finding",
-            target_type="image",
-        )
-        rows.qa_label(conn, project.id, "confirmed", qa_result_id=qa_id, image_id=image.id, scene_id=scene.id,
-                      issue_id=issue.id)
-        rows.project_reference(conn, project.id, "HELD-MILA", "character", image.id, entity_id=entity.id)
+
+    def document(kind: str, scope: str = "") -> int:
+        return backend.artifacts.save(
+            project.id, kind, {"fictief": f"{kind} {scope}".strip()}, basis="simulated", is_mock=True, scope=scope,
+            job_id=job.id, step_run_id=run.id, actor=RUNNER,
+        ).id
+
+    artifact_id = document("personalization_analysis")
+    document("scene_brief", f"scene:{scene.id}")
+    document("image_qa_report", f"image:{image.id}")
+    document("feedback_analysis", f"review:{review_id}")
+    recorded = backend.qa.record_results(
+        project.id,
+        run.id,
+        [QAFinding(rule_id="VQA-FACE", rule_version="1", level="individual", target_type="image",
+                   outcome="finding", basis="simulated", is_mock=True, severity="reject", category="character",
+                   observed="Fictief: het gezicht wijkt af", image_id=image.id, scene_id=scene.id,
+                   artifact_id=artifact_id, provider_call_id=call_id)],
+        reviewer=RUNNER,
+    )
+    (qa_result,) = recorded.results
+    backend.qa.add_label(project.id, "confirmed", reviewer=HUMAN, qa_result_id=qa_result.id)
+    backend.references.add_reference(project.id, "HELD-MILA", "character", image.id, is_mock=False,
+                                     entity_id=entity.id, actor=HUMAN)
+    with backend.db.write() as conn:  # INTEGRATIE (ronde 6, E-FB): verbeterkandidaat via ImprovementService
         rows.improvement(conn, project.id, book_review_id=review_id)
     return SimpleNamespace(
         project=project.id, entity=entity.id, scene=scene.id, image=image.id, issue=issue.id, job=job.id,
         submission=job.submission_id, config=config_id, step=run.step_id, run=run.id, call=call_id,
-        artifact=artifact_id, qa=qa_id, review=review_id,
+        artifact=artifact_id, qa=qa_result.id, review=review_id,
     )
+
+
+def judge_with_job(backend: Backend, project_id: int, job_id: int) -> int:
+    """Een goedkeuring van de nieuwste review-PDF door een mens, bij deze productie (echte ``record_review``, L2)."""
+    review = next(export for export in backend.books.list_exports(project_id) if export.kind == "review")
+    return backend.books.record_review(project_id, "approved", review.fingerprint, HUMAN, job_id=job_id).id
 
 
 def test_check_integrity_reports_every_production_link_between_projects(backend: Backend) -> None:
     a = side(backend, "Fictief project A", "#aa3333")
     b = side(backend, "Fictief project B", "#3333aa")
     c = backend.projects.create("Fictief project C", "Fictief testproject").id
-    d = backend.projects.create("Fictief project D", "Fictief testproject").id
+    d = new_project(backend, "Fictief project D")  # via de intake (C2), dus met een inzending
     d_submission = submit(backend, d)
     # Alles hoort bij zijn eigen project: geen enkele melding (ook geen onterechte).
     assert backend.check_integrity() == []
@@ -430,6 +441,8 @@ LAZY_SERVICES = {
     "references": ("references", "ReferenceService", ("db", "files"), "C2"),
     "qa": ("qa", "QAService", ("db",), "C2"),
 }
+#: De pakketten waarvan de module na de integratie van ronde 4 bestaat: de test gebruikt hun echte klasse.
+BUILT_LAZY = frozenset({"artifacts", "intake", "references", "qa"})
 
 
 def test_lazy_properties(data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -437,31 +450,52 @@ def test_lazy_properties(data_dir: Path, tmp_path: Path, monkeypatch: pytest.Mon
     # De productie is er meteen, op dezelfde database.
     assert isinstance(backend.production, ProductionService) and backend.production.list_jobs() == []
 
+    # De modules van ronde 4 bestaan (CTX, C2); verdwijnt er een, dan faalt deze test.
+    built = {name for name, (module, *_rest) in LAZY_SERVICES.items()
+             if importlib.util.find_spec(f"kinderboek.core.{module}") is not None}
+    assert built >= BUILT_LAZY
     # Zolang de module van een ander pakket er niet is, geeft gebruik een ImportError, en verder niets.
     for name, (module, _cls, _args, _package) in LAZY_SERVICES.items():
-        if importlib.util.find_spec(f"kinderboek.core.{module}") is None:
+        if name not in built:
             with pytest.raises(ImportError):
                 getattr(backend, name)
 
-    # Met de module erbij (hier een nep): pas bij het eerste gebruik gemaakt, één keer per Backend, met de
-    # database (en de bestandsopslag) van die Backend.
+    # Een echte service (ronde 4): pas bij het eerste gebruik gemaakt, één keer per Backend, met de database
+    # (en de bestandsopslag) van die Backend.
+    fresh = Backend(tmp_path / "andere-datamap")
+    for name in sorted(built):
+        module, cls, args, _package = LAZY_SERVICES[name]
+        assert name not in vars(fresh)  # een Backend maken laadt geen van deze services
+        service = getattr(fresh, name)
+        real = getattr(importlib.import_module(f"kinderboek.core.{module}"), cls)
+        assert type(service) is real
+        assert tuple(getattr(service, f"_{part}") for part in args) == tuple(getattr(fresh, part) for part in args)
+        assert getattr(fresh, name) is service  # één keer gemaakt
+        assert getattr(backend, name) is not service  # elke Backend zijn eigen
+
+    # Met de module van een later pakket erbij (hier een nep): hetzelfde gedrag.
     made: list[tuple[str, tuple]] = []
     for name, (module, cls, _args, package) in LAZY_SERVICES.items():
+        if name in built:
+            continue
         fake = types.ModuleType(f"kinderboek.core.{module}")
 
         def __init__(self: object, *args: object, _name: str = name) -> None:
             self.args = args  # type: ignore[attr-defined]
             made.append((_name, args))
 
-        # INTEGRATIE: vervang deze nep door de echte module core/<module>.py (pakket in LAZY_SERVICES).
+        # INTEGRATIE (ronde 5, EF en O1; ronde 6, E-FB): vervang deze nep door de echte module core/<module>.py
+        # zodra het pakket uit LAZY_SERVICES er is (en zet de eigenschap in BUILT_LAZY).
         setattr(fake, cls, type(cls, (), {"__init__": __init__, "package": package}))
         monkeypatch.setitem(sys.modules, f"kinderboek.core.{module}", fake)
-    fresh = Backend(tmp_path / "andere-datamap")
-    assert made == []  # een Backend maken laadt geen van deze services
-    for name, (_module, cls, args, _package) in LAZY_SERVICES.items():
-        service = getattr(fresh, name)
+    later = Backend(tmp_path / "derde-datamap")
+    assert made == []
+    faked = [name for name in LAZY_SERVICES if name not in built]
+    for name in faked:
+        _module, cls, args, _package = LAZY_SERVICES[name]
+        service = getattr(later, name)
         assert type(service).__name__ == cls
-        assert service.args == tuple(getattr(fresh, part) for part in args)
-        assert getattr(fresh, name) is service  # één keer gemaakt
+        assert service.args == tuple(getattr(later, part) for part in args)
+        assert getattr(later, name) is service  # één keer gemaakt
         assert getattr(backend, name) is not service  # elke Backend zijn eigen
-    assert [name for name, _args in made].count("ledger") == 2 and len(made) == 2 * len(LAZY_SERVICES)
+    assert len(made) == 2 * len(faked)

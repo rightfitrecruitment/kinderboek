@@ -21,7 +21,6 @@ from kinderboek import engine
 from kinderboek.core import Backend, BookExport, NotFoundError, Project, ValidationError
 from kinderboek.core import books as books_module
 from kinderboek.core.books import ExportRefused
-from kinderboek.core.db import utc_now
 from kinderboek.core.taxonomy import DEFAULT_BOOK_LAYOUT, DEFAULT_SCENE_LAYOUT
 
 PRODUCT = "boek_hc_21x21"
@@ -441,21 +440,19 @@ def test_unknown_export_part(backend: Backend, project: Project, monkeypatch) ->
 def test_issue_check_id_mapped(backend: Backend, project: Project) -> None:
     """``Issue.check_id`` zegt welke controle een fout vond (ontwerp N8; de kolom komt uit migratie 0006).
 
-    De automatische fout staat hier met SQL in de database, zoals ontwerp §14 (koppeling 4) voorschrijft:
-    ``add_issue(..., check_id=...)`` komt van pakket C2 in dezelfde ronde. Een fout van een mens heeft er geen.
+    De automatische fout komt via de echte service van pakket C2: ``add_issue(..., detected_by="automatic",
+    check_id=...)`` (tot de integratie van ronde 4 stond hij hier met SQL, ontwerp §9.4). Een fout van een mens
+    heeft er geen.
     """
     image = backend.images.import_generated(project.id, png_bytes("blue"), "tuin.png")
     human = backend.reviews.add_issue(image.id, "clothing", "low", "De sjaal is iets te blauw.")
-    now = utc_now()
-    # INTEGRATIE: vervang deze nep door kinderboek.core.reviews (pakket C2: ``add_issue(..., detected_by="automatic",
-    # check_id="VS05")``), of laat hem staan: ontwerp §9.4 schrijft deze SQL-insert voor zolang C2 er niet is.
-    with backend.db.write() as conn:
-        found_by_check = conn.execute(
-            "INSERT INTO issues (image_id, category, severity, description, detected_by, check_id, created_at,"
-            " updated_at) VALUES (?, 'clothing', 'high', 'De sjaal heeft een andere kleur dan in de Story Bible.',"
-            " 'automatic', 'VS05', ?, ?)",
-            (image.id, now, now),
-        ).lastrowid
+    found_by_check = backend.reviews.add_issue(
+        image.id, "clothing", "high", "De sjaal heeft een andere kleur dan in de Story Bible.",
+        detected_by="automatic", check_id="VS05",
+    ).id
+    [logged] = [event for event in backend.projects.events(project.id)
+                if event.action == "issue.added" and event.subject_id == found_by_check]
+    assert logged.details["check_id"] == "VS05"
 
     issue = backend.reviews.get_issue(found_by_check)
     assert (issue.check_id, issue.detected_by, issue.severity) == ("VS05", "automatic", "high")

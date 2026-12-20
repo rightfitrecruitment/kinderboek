@@ -2,8 +2,11 @@
 
 De prijzen zelf staan in de standaard ``pricing`` (``engine/standards/data/pricing@<versie>.json``, pakket ST), met per
 provider en model een status (``verified``/``unverified``), een bron en een datum. Deze module leest die tabel en
-rekent; ze bevat zelf geen prijzen. Een vaste rekenregel staat wel hier: wat een token uit de prompt-cache kost
-ten opzichte van de invoerprijs (spec 04 §3.1, VERIFIED).
+rekent; ze bevat zelf geen prijzen. ``PriceTable.from_dict`` krijgt het **hele bestand** van de standaard
+(``{"key", "version", "status", "source", "data"}``; met een ``Standard`` ``s`` van ST dus
+``{"key": s.key, "version": s.version, "status": s.status, "source": s.source, "data": s.data}``), niet
+``{"version": s.version, **s.data}``: die vorm weigert de lader (bevinding ST-M8). Een vaste rekenregel staat
+wel hier: wat een token uit de prompt-cache kost ten opzichte van de invoerprijs (spec 04 §3.1, VERIFIED).
 
 Een schatting (``estimate_*_micros``) is een **bovengrens**: de gateway reserveert hem vóór de aanroep tegen het
 budget. Ontbreekt een prijs die nodig is, dan weigert de schatting (``ValueError``) in plaats van te raden; de

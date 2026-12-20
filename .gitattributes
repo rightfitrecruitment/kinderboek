@@ -1,0 +1,12 @@
+# Regeleinden en binaire bestanden (bevinding ST-M3 van ronde 4).
+#
+# Van deze bestanden is de sha256 vastgepind (standaarden, proefprofielen) of hangt de database ervan af
+# (migraties). Ze moeten op elk platform byte voor byte gelijk blijven, ook op Windows met core.autocrlf=true:
+# in de repository en bij het uitchecken altijd LF, nooit CRLF.
+src/kinderboek/engine/standards/data/*.json text eol=lf
+src/kinderboek/profiles/data/*.json text eol=lf
+src/kinderboek/core/migrations/*.sql text eol=lf
+
+# Lettertypen zijn binair (ingesloten in de PDF, met licentie): nooit regeleinden omzetten of als tekst vergelijken.
+*.ttf binary
+*.otf binary

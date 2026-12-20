@@ -1,10 +1,11 @@
 """Producties, instellingen, budget, stappen en uitvoeringen (``core/production.py``, ontwerp §3 en §4.2).
 
-Alles gaat via de echte ``Backend`` op een echte database met schema 6. Wat nog van een ander pakket moet
-komen (een inzending, een review-PDF, de beoordeling van het boek, een regel in het grootboek), maakt hier
-een kleine nep met gewone SQL (``tests/schema_rows.py``); bij elke nep staat wat hem gaat vervangen. Alle
-gegevens zijn fictief. Er gaat niets over het netwerk en er is geen betaalde aanroep: een "echte" productie
-('live') is hier alleen een rij in de database.
+Alles gaat via de echte ``Backend`` op een echte database met schema 6. Sinds de integratie van ronde 4 komen
+de inzending (``IntakeService``, C2), de review-PDF en het vrijgegeven boek (``engine.export_output``, L2) en de
+beoordeling van het boek (``BookService.record_review``, L2) van de echte services. Wat nog van een later pakket
+moet komen (een regel in het grootboek, EF), maakt hier een kleine nep met gewone SQL (``tests/schema_rows.py``);
+bij elke nep staat wat hem gaat vervangen. Alle gegevens zijn fictief. Er gaat niets over het netwerk en er is
+geen betaalde aanroep: een "echte" productie ('live') is hier alleen een rij in de database.
 """
 
 from __future__ import annotations
@@ -14,7 +15,10 @@ import sqlite3
 import pytest
 
 import schema_rows as rows
-from kinderboek.core import Backend
+from engine_helpers import make_book
+
+from kinderboek import engine
+from kinderboek.core import Backend, BookExport
 from kinderboek.core import production as production_module
 from kinderboek.core.canonical import canonical_json, sha256_text
 from kinderboek.core.errors import ConflictError, NotFoundError, ValidationError
@@ -24,6 +28,8 @@ from kinderboek.core.taxonomy import JOB_TRANSITIONS
 
 #: Een mens (fictief) en twee runners van de engine.
 HUMAN = "Tester"
+#: Wie het boek beoordeelt (een mens, fictief).
+REVIEWER = "Beoordelaar (fictief)"
 RUNNER = "engine:runner-1"
 OTHER_RUNNER = "engine:runner-2"
 #: Vingerafdrukken van de invoer van een stap en een versie van het boek (fictief).
@@ -51,17 +57,47 @@ INPUTS = [["document", "intake_normalized", 1, FP_B]]
 # ----------------------------------------------------------------------------
 
 
-def submit(backend: Backend, project_id: int, **columns: object) -> int:
-    """Een (nieuwe intakeversie van een) inzending van een fictieve klant.
+def intake_payload(version: int) -> dict:
+    """De inhoud van een fictieve inzending (geen echte klant)."""
+    return {"child": {"first_name": "Fictief kind"}, "note": f"fictieve testinzending, versie {version}"}
 
-    INTEGRATIE: vervang deze nep door core/intake.py (IntakeService.receive, pakket C2).
+
+def submit(backend: Backend, project_id: int) -> int:
+    """Een nieuwe intakeversie van de inzending van een project, via de echte ``IntakeService.receive`` (C2).
+
+    Het project komt uit ``new_project`` (dus uit de intake); elke aanroep stuurt de volgende versie van dezelfde
+    inzending. Tot de integratie van ronde 4 was dit een SQL-insert (nep van C2).
     """
-    with backend.db.write() as conn:
-        return rows.submission(conn, project_id, **columns)
+    latest = backend.intake.latest(project_id)
+    assert latest is not None, "submit: dit project kwam niet uit de intake; maak het met new_project()."
+    receipt = backend.intake.receive(
+        source=latest.source,
+        external_id=latest.external_id,
+        intake_version=latest.intake_version + 1,
+        contract_version=latest.contract_version,
+        payload=intake_payload(latest.intake_version + 1),
+        title=backend.projects.get(project_id).title,
+        actor=HUMAN,
+    )
+    assert receipt.created and receipt.submission.project_id == project_id
+    return receipt.submission.id
 
 
 def new_project(backend: Backend, title: str = "Fictief project") -> int:
-    return backend.projects.create(title, "Fictief testproject").id
+    """Een nieuw project zoals de intake het maakt: ``IntakeService.receive`` met versie 1 van een fictieve
+    inzending met een nieuw nummer (pakket C2)."""
+    number = len(backend.projects.list(include_archived=True)) + 1
+    receipt = backend.intake.receive(
+        source="test",
+        external_id=f"fictief-{number}",
+        intake_version=1,
+        contract_version="1.1",
+        payload=intake_payload(1),
+        title=title,
+        actor=HUMAN,
+    )
+    assert receipt.project_created, "new_project: dit nummer van een inzending bestond al."
+    return receipt.submission.project_id
 
 
 def new_job(
@@ -119,41 +155,47 @@ def finish(
     return backend.production.complete_run(run.id, owner=owner, status=status, actor=owner, **kwargs)
 
 
-def pdf_bytes(label: str) -> bytes:
-    return f"%PDF-1.4\n% {label} (testbestand, fictief)\n%%EOF\n".encode()
+def book_of(backend: Backend, project_id: int) -> None:
+    """Een klein, compleet boek in het project (één scène met illustratie, een omslag en de opmaak), als het
+    project nog geen scène heeft: de echte exports van pakket L2 hebben een boek nodig. Fictief: effen proefbeelden."""
+    if not backend.scenes.list(project_id):
+        make_book(backend, backend.projects.get(project_id), confirm=False)
 
 
-def review_pdf(backend: Backend, project_id: int, fingerprint: str = BOOK_V1) -> int:
-    """Een review-PDF van deze versie van het boek.
+def latest_export(backend: Backend, project_id: int, kind: str) -> BookExport:
+    """De nieuwste export van deze soort (``review``, ``released`` of ``final``) van een project."""
+    return next(export for export in backend.books.list_exports(project_id) if export.kind == kind)
 
-    INTEGRATIE: vervang deze nep door engine.export_output(kind='review') (pakket L2).
+
+def review_pdf(backend: Backend, project_id: int) -> int:
+    """Een review-PDF van het boek van het project, via de echte ``engine.export_output(kind='review')`` (L2).
+
+    Tot de integratie van ronde 4 was dit een SQL-insert met een vaste vingerafdruk (nep van L2); nu draagt de
+    export de echte versie van het boek. Een proefproductie: ``is_mock=True`` (met de MOCK-balk).
     """
-    stored = backend.files.store_pdf(pdf_bytes(f"review-PDF {fingerprint[:12]}"))
-    with backend.db.write() as conn:
-        return rows.book_export(
-            conn, project_id, kind="review", sha256=stored.sha256, byte_size=stored.byte_size, fingerprint=fingerprint
-        )
+    book_of(backend, project_id)
+    return engine.export_output(backend, project_id, "review", is_mock=True, actor=HUMAN).id
 
 
-def judge(backend: Backend, project_id: int, decision: str, fingerprint: str = BOOK_V1) -> int:
-    """De beoordeling van het hele boek door een mens.
+def judge(backend: Backend, project_id: int, decision: str) -> int:
+    """De beoordeling van het hele boek door een mens, van de versie van de nieuwste review-PDF.
 
-    INTEGRATIE: vervang deze nep door core/decisions.py (DecisionService.submit_review, pakket O1).
+    De beoordeling zelf legt de echte ``BookService.record_review`` (L2) vast. INTEGRATIE (ronde 5, O1): vervang
+    deze helper door core/decisions.py (``DecisionService.submit_review``: beoordeling en statuswissel van de
+    productie in één transactie); de tests zetten de status nu zelf apart.
     """
-    with backend.db.write() as conn:
-        return rows.book_review(conn, project_id, decision, fingerprint)
+    feedback = [] if decision == "approved" else [{"target_type": "general", "target_id": None,
+                                                    "comment": "Fictieve opmerking: de tuin mag lichter."}]
+    fingerprint = latest_export(backend, project_id, "review").fingerprint
+    return backend.books.record_review(project_id, decision, fingerprint, REVIEWER, feedback).id
 
 
-def release_pdf(backend: Backend, project_id: int, fingerprint: str = BOOK_V1) -> int:
-    """Het vrijgegeven boek van de goedgekeurde versie.
+def release_pdf(backend: Backend, project_id: int) -> int:
+    """Het vrijgegeven boek van de goedgekeurde versie, via de echte ``engine.export_output(kind='released')``.
 
-    INTEGRATIE: vervang deze nep door engine.export_output(kind='released') (pakket L2).
+    Tot de integratie van ronde 4 was dit een SQL-insert (nep van L2). Een proefproductie: ``is_mock=True``.
     """
-    stored = backend.files.store_pdf(pdf_bytes(f"vrijgegeven boek {fingerprint[:12]}"))
-    with backend.db.write() as conn:
-        return rows.book_export(
-            conn, project_id, kind="released", sha256=stored.sha256, byte_size=stored.byte_size, fingerprint=fingerprint
-        )
+    return engine.export_output(backend, project_id, "released", is_mock=True, actor=HUMAN).id
 
 
 def reach(backend: Backend, status: str) -> JobRecord:
@@ -301,8 +343,12 @@ def test_create_job_checks_project_and_submission(backend: Backend) -> None:
     assert (job.submission_id, job.project_id) == (newer, mila)
     done = reach(backend, "completed")
     assert project_status(backend, done.project_id) == "completed"
+    # Integratie ronde 4: de echte intake (C2) neemt al geen nieuwere versie aan voor een afgerond project; de
+    # productie weigert het afgeronde project zelf ook, ook met de nieuwste inzending die er al was.
     with pytest.raises(ValidationError, match="afgerond"):
-        create(done.project_id, submit(backend, done.project_id))
+        submit(backend, done.project_id)
+    with pytest.raises(ValidationError, match="afgerond"):
+        create(done.project_id, done.submission_id)
     assert production.list_jobs(done.project_id) == [done]
 
 
@@ -922,7 +968,7 @@ def test_job_summary_costs_duration_switches(backend: Backend, monkeypatch: pyte
     changed = production.add_config_version(
         job.id, change_note="Een ander schrijfmodel (fictief).", actor=HUMAN, config={**MOCK_CONFIG, "roles": new_roles}
     )
-    # INTEGRATIE: vervang deze nep door core/ledger.py (LedgerService.start_call/finish_call, pakket EF).
+    # INTEGRATIE (ronde 5, EF): vervang deze nep door core/ledger.py (LedgerService.start_call/finish_call).
     # Rijen in het grootboek van een proefproductie: er is geen dienst en er gaat niets over het netwerk.
     with backend.db.write() as conn:
         rows.call(conn, first.id, status="succeeded", estimated_cost_micros=500, cost_micros=300)
@@ -1024,7 +1070,7 @@ def test_job_summary_costs_duration_switches(backend: Backend, monkeypatch: pyte
     production.set_project_budget(live_project, 10_000, actor=HUMAN)
     live = take(backend, new_job(backend, live_project, mode="live", budget=5_000, approver=HUMAN))
     live_run = start(backend, live)
-    with backend.db.write() as conn:  # INTEGRATIE: vervang deze nep door LedgerService (pakket EF).
+    with backend.db.write() as conn:  # INTEGRATIE (ronde 5, EF): vervang deze nep door LedgerService.
         rows.call(conn, live_run.id, status="succeeded", estimated_cost_micros=1_000, cost_micros=900)
     live_summary = production.job_summary(live.id)
     assert (live_summary.mock_calls, live_summary.live_calls, live_summary.cost_micros) == (0, 1, 900)

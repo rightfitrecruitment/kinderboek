@@ -14,13 +14,14 @@ import math
 import pytest
 import schema_rows
 from helpers import png_bytes
-from step_helpers import FakeStandardSet, NoGateway, finish_run, make_book_review, make_context, sibling_context
+from step_helpers import NoGateway, finish_run, make_book_review, make_context, sibling_context
 
 from kinderboek import engine
 from kinderboek.core import Backend, taxonomy
 from kinderboek.core.canonical import sha256_json, sha256_text
 from kinderboek.core.errors import KinderboekError, ValidationError
 from kinderboek.engine import context
+from kinderboek.engine.standards import StandardSet, default_pins
 from kinderboek.engine.context import (
     ROLES,
     BudgetExceeded,
@@ -232,8 +233,11 @@ def test_make_context_running_run(backend: Backend) -> None:
     assert isinstance(ctx, StepContext)
     assert (ctx.step_key, ctx.scope, ctx.is_mock, ctx.config.mode) == ("personalization", "", True, "mock")
     assert ctx.actor.startswith(taxonomy.ENGINE_ACTOR_PREFIX)
-    assert isinstance(ctx.gateway, NoGateway) and isinstance(ctx.standards, FakeStandardSet)
-    assert ctx.config == JobConfig.default("mock", standards={}, engine_version=engine.ENGINE_VERSION)
+    # Integratie ronde 4: zonder eigen standaarden krijgt de context de echte set van ST (eerst een lege nep-set);
+    # de instellingen leggen precies die versies vast.
+    assert isinstance(ctx.gateway, NoGateway) and isinstance(ctx.standards, StandardSet)
+    assert ctx.standards.pins() == default_pins() and set(default_pins()) >= {"intake_contract", "pricing"}
+    assert ctx.config == JobConfig.default("mock", standards=default_pins(), engine_version=engine.ENGINE_VERSION)
     with backend.db.read() as conn:
         run = conn.execute("SELECT * FROM step_runs WHERE id = ?", (ctx.run_id,)).fetchone()
         step = conn.execute("SELECT * FROM production_steps WHERE id = ?", (run["step_id"],)).fetchone()

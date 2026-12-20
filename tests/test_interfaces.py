@@ -55,7 +55,9 @@ ROUNDS = {
 }
 
 # Gebouwd en gemerged vóór of met deze test: hun signaturen worden altijd vergeleken, ook als alles ontbreekt.
-ALWAYS = frozenset({"L1", "S0", "CTX"})
+# Na de integratie van ronde 4 ook C1, C2, SV1, ST en L2: verdwijnt zo'n pakket, dan faalt de test in plaats van
+# het als "nog niet gebouwd" te melden.
+ALWAYS = frozenset({"L1", "S0", "CTX", "C1", "C2", "SV1", "ST", "L2"})
 
 # Namen die er al waren voordat hun pakket begon (A14: export_final blijft zo heten). Ze worden altijd vergeleken,
 # maar tellen niet mee om te zien of het pakket er is.

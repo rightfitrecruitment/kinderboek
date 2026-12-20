@@ -147,6 +147,8 @@ def test_release_lease_wrong_owner_conflict(backend: Backend) -> None:
     job = take(backend, new_job(backend))
     noor = take(backend, new_job(backend, new_project(backend, "Noor (fictief)")), OTHER_RUNNER)
     run = start(backend, job)
+    # De echte intake (C2) schrijft een logregel; daarom komt de nieuwere versie vóór de vergelijking hieronder.
+    later_submission = submit(backend, job.project_id)
     before = state(backend, job)
     with pytest.raises(ConflictError, match=f"van runner '{RUNNER}', niet van '{OTHER_RUNNER}'"):
         production.release_lease(job.id, OTHER_RUNNER, status="queued")
@@ -154,7 +156,6 @@ def test_release_lease_wrong_owner_conflict(backend: Backend) -> None:
         production.renew_lease(job.id, OTHER_RUNNER)
     with pytest.raises(ConflictError, match="overgenomen"):
         finish(backend, run, owner=OTHER_RUNNER)
-    later_submission = submit(backend, job.project_id)  # nep van C2, zonder logregel
     with pytest.raises(ConflictError, match="Alleen die\\s+runner"):
         production.supersede(job.id, later_submission, config=MOCK_CONFIG, budget_micros=0, actor=HUMAN,
                              owner=OTHER_RUNNER)
@@ -228,7 +229,7 @@ def test_expired_lease_recovery_order(backend: Backend) -> None:
     job = take(backend, new_job(backend, budget=1_000_000), now=at(0), seconds=60)
     finish(backend, start(backend, job, "personalization"))
     run = start(backend, job, "story_brief")
-    # INTEGRATIE: vervang deze nep door core/ledger.py (LedgerService.start_call/finish_call, pakket EF).
+    # INTEGRATIE (ronde 5, EF): vervang deze nep door core/ledger.py (LedgerService.start_call/finish_call).
     with backend.db.write() as conn:
         open_calls = (
             rows.call(conn, run.id, estimated_cost_micros=40),

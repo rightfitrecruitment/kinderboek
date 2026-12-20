@@ -11,25 +11,28 @@ geeft een nieuw, fictief project. ``sibling_context`` maakt een tweede stap in d
 ``finish_run`` rondt een uitvoering af zoals de runner (O1) dat later doet.
 
 Een gateway is er alleen als de test er een meegeeft (bijvoorbeeld ``services.testing.ScriptedGateway``);
-zonder gateway weigert elke aanroep, zodat een stap nooit ongemerkt een model aanroept. Alle gegevens zijn
-fictief.
+zonder gateway weigert elke aanroep, zodat een stap nooit ongemerkt een model aanroept. Heeft de gateway
+``error_types`` (zoals ``ScriptedGateway``), dan gooit hij in deze context de ``GatewayError``-klassen van
+``engine/context.py`` (``ENGINE_GATEWAY_ERRORS``, per ``block_reason``): zo komt een gescripte weigering bij de stap
+aan als ``ProviderRejected``, net als later bij de echte gateway. Zonder ``standards`` gebruikt de context de echte
+standaarden van ST (``load_set(default_pins())``). Alle gegevens zijn fictief.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 import schema_rows
 
 from kinderboek.core import Backend
-from kinderboek.core.artifacts import ArtifactService
 from kinderboek.core.canonical import canonical_json, sha256_text
 from kinderboek.core.db import utc_now
 from kinderboek.core.errors import ValidationError
 from kinderboek.engine import ENGINE_VERSION, context
+from kinderboek.engine import standards as engine_standards
 from kinderboek.engine.context import Gateway, JobConfig, StepContext
 
 #: Titel en omschrijving van een project dat ``make_context`` zelf maakt (herkenbaar als testvoorbeeld).
@@ -37,25 +40,31 @@ PROJECT_TITLE = "Fictief project voor een staptest"
 PROJECT_DESCRIPTION = "Fictief: gemaakt door tests/step_helpers.make_context, geen echte klant."
 
 
-@dataclass(frozen=True)
-class FakeStandardSet:
-    """INTEGRATIE: vervang deze nep door kinderboek.engine.standards (ST): ``load_set(default_pins())`` als
-    ``standards`` ontbreekt. Volgt ``StandardSet`` van ontwerp §4.7: ``get`` (``ValidationError`` als de
-    sleutel er niet in zit), ``pins`` en ``not_approved``. Een test kan eigen standaarden meegeven (objecten met
-    ``key``, ``version``, ``status``, ``data`` en ``sha256``)."""
+#: Per ``block_reason`` de fout van de engine die een nep-gateway in een staptest gooit (bevinding SV1-F1).
+#: ``services`` mag de engine niet importeren; daarom koppelt deze testhulp de klassen van ``engine/context.py`` aan
+#: ``ScriptedGateway.error_types``. ``needs_human_decision`` staat er bewust niet in: twee klassen delen die reden
+#: (``PriceUnknown`` en ``ProvisionalStandards``, de ``cause`` zegt welke), en de nep-gateway gooit hem niet.
+ENGINE_GATEWAY_ERRORS: Mapping[str, type[context.GatewayError]] = MappingProxyType({
+    error.block_reason: error
+    for error in (
+        context.BudgetExceeded,
+        context.PaidCallsDisabled,
+        context.CredentialsMissing,
+        context.ProviderUnavailable,
+        context.ProviderRejected,
+        context.ProviderNeedsHuman,
+    )
+})
 
-    standards: Mapping[str, Any] = field(default_factory=dict)
 
-    def get(self, key: str) -> Any:
-        if key not in self.standards:
-            raise ValidationError(f"De standaard {key!r} zit niet in deze set (nep-set van een test).")
-        return self.standards[key]
-
-    def pins(self) -> dict[str, dict[str, str]]:
-        return {key: {"version": item.version, "sha256": item.sha256} for key, item in self.standards.items()}
-
-    def not_approved(self) -> tuple[str, ...]:
-        return tuple(key for key, item in self.standards.items() if item.status != "approved")
+def with_engine_errors(gateway: Gateway) -> Gateway:
+    """Laat een nep-gateway met ``error_types`` (``services.testing.ScriptedGateway``) per ``block_reason`` de
+    ``GatewayError``-klasse van de engine gooien in plaats van zijn eigen ``ScriptedGatewayError``. Wat de test zelf
+    al heeft gekoppeld, blijft staan. Een gateway zonder ``error_types`` blijft zoals hij is. Geeft dezelfde gateway
+    terug."""
+    if hasattr(gateway, "error_types"):
+        gateway.error_types = {**ENGINE_GATEWAY_ERRORS, **dict(gateway.error_types)}
+    return gateway
 
 
 class NoGateway:
@@ -82,15 +91,19 @@ def make_context(
 ) -> StepContext:
     """Een context van een lopende uitvoering van ``step_key`` met ``scope`` (zie de module-uitleg).
 
+    ``standards`` ``None`` = de echte standaarden van ST (``load_set(default_pins())``); een test kan een eigen set
+    meegeven (iets met ``get``, ``pins`` en ``not_approved``, zoals ``engine.standards.StandardSet``).
     ``config`` ``None`` = ``JobConfig.default(mode, ...)`` met de pins van ``standards``; een gegeven
     ``config`` moet dezelfde soort productie hebben als ``mode``.
     """
-    _attach_artifacts(backend)
     context._check_step(step_key, scope)
     context._check_mode(mode)
     if config is not None and (not isinstance(config, JobConfig) or config.mode != mode):
         raise ValidationError(f"make_context: de instellingen horen bij soort {mode!r} (geef mode mee).")
-    standard_set = FakeStandardSet() if standards is None else standards
+    if standards is None:
+        standard_set = engine_standards.load_set(engine_standards.default_pins())
+    else:
+        standard_set = standards
     if config is None:
         config = JobConfig.default(mode, standards=standard_set.pins(), engine_version=ENGINE_VERSION)
     project_id = _project_of_scope(backend, scope)
@@ -109,7 +122,7 @@ def make_context(
         run_id=run_id,
         config=config,
         job_config_id=config_id,
-        gateway=NoGateway() if gateway is None else gateway,
+        gateway=NoGateway() if gateway is None else with_engine_errors(gateway),
         standards=standard_set,
         actor=schema_rows.RUNNER,
         is_mock=mode == "mock",
@@ -132,7 +145,7 @@ def sibling_context(ctx: StepContext, *, step_key: str, scope: str = "", gateway
         run_id=run_id,
         config=ctx.config,
         job_config_id=ctx.job_config_id,
-        gateway=ctx.gateway if gateway is None else gateway,
+        gateway=ctx.gateway if gateway is None else with_engine_errors(gateway),
         standards=ctx.standards,
         actor=ctx.actor,
         is_mock=ctx.is_mock,
@@ -167,14 +180,6 @@ def finish_run(ctx: StepContext, *, status: str = "succeeded", outputs: Mapping[
 # ----------------------------------------------------------------------------
 # Hulpfuncties
 # ----------------------------------------------------------------------------
-
-
-def _attach_artifacts(backend: Backend) -> None:
-    """INTEGRATIE: vervang deze nep door kinderboek.core.backend.Backend.artifacts (C1, een luie eigenschap
-    die ``ArtifactService(self.db)`` geeft); daarna kan deze functie weg. Tot dan krijgt de backend van de test
-    hier dezelfde service."""
-    if not hasattr(type(backend), "artifacts") and "artifacts" not in vars(backend):
-        backend.artifacts = ArtifactService(backend.db)
 
 
 def _project_of_scope(backend: Backend, scope: str) -> int | None:

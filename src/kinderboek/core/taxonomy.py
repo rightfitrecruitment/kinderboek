@@ -989,7 +989,8 @@ DECISION_KINDS: dict[str, str] = {
 
 # --- Stappen en uitvoeringen (production_steps, step_runs) ---------------------------------------
 
-#: De stappen van de keten, in de volgorde van de pijplijn.
+#: De stappen van de keten, in de volgorde van de pijplijn (ontwerp §5.1 en ``orchestrator.pipeline.PIPELINE``:
+#: ``feedback`` vóór ``release``). Alleen de volgorde is na ronde 4 gelijkgetrokken; de sleutels veranderen nooit.
 STEP_KEYS: dict[str, str] = {
     "intake_validate": "Intake controleren",
     "personalization": "Personalisatie",
@@ -1006,8 +1007,8 @@ STEP_KEYS: dict[str, str] = {
     "layout": "Opmaak",
     "book_assemble": "Boek samenstellen",
     "await_review": "Wacht op beoordeling",
-    "release": "Vrijgeven",
     "feedback": "Feedback verwerken",
+    "release": "Vrijgeven",
 }
 
 STEP_STATUSES: dict[str, str] = {
@@ -1467,6 +1468,7 @@ EVENT_LABELS: dict[str, str] = {
     "reference.added": "Referentie toegevoegd",
     "reference.status_changed": "Status van een referentie gewijzigd",
     "reference.archived": "Referentie gearchiveerd",
+    "reference.unarchived": "Referentie teruggezet",
     "qa.results_recorded": "Uitkomsten van controles vastgelegd",
     "qa.labelled": "Oordeel over een controle vastgelegd",
     "improvement.proposed": "Verbeterkandidaat voorgesteld",
