@@ -1,0 +1,52 @@
+{
+ "name": "mila",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.7",
+ "original": {
+  "contract_version": "1.1",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Mila", "source_text": "Mila"},
+   "child_age": {"state": "answered", "value": 4},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "broertje op komst"},
+   "child_informed": {"state": "answered", "value": "yes", "source_text": "geïnformeerd ja"},
+   "sibling_kind": {"state": "answered", "value": "brother", "source_text": "broertje"},
+   "usage_moment": {"state": "answered", "value": "after_news_preparation", "source_text": "boek ter voorbereiding op geboorte"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "role": "papa", "called_by_child": "papa"}, {"id": "oma", "kind": "person", "role": "oma", "called_by_child": "oma"}], "source_text": "Mama/papa/oma"},
+   "birth_care_persons": {"state": "answered", "value": {"refs": ["oma"], "plan_certainty": "expected"}, "source_text": "een paar nachtjes bij oma tijdens de bevalling"},
+   "first_meeting_place": {"state": "unknown", "source_text": "eerste ontmoeting onbekend"},
+   "child_feelings": {"state": "answered", "value": ["happy"], "source_text": "Heel enthousiast"},
+   "feelings_observation": {"state": "answered", "value": "Vraagt steeds wanneer de baby komt.", "source_text": "Vraagt steeds wanneer de baby komt."},
+   "child_expectation": {"state": "answered", "value": "samen dingen doen", "source_text": "Verwachting samen dingen doen"},
+   "baby_knowledge": {"state": "answered", "value": ["other"], "source_text": "Een beetje", "markers": ["vague"]},
+   "child_concerns": {"state": "answered", "value": ["nothing_noticed"], "source_text": "geen specifieke zorgen"},
+   "parent_goals": {"state": "answered", "value": ["other"], "source_text": "voorbereiden op een paar nachtjes bij oma tijdens de bevalling"},
+   "interests": {"state": "answered", "value": [{"source_text": "bakken"}, {"source_text": "dinosaurussen"}], "source_text": "bakken, dinosaurussen"},
+   "special_moment": {"state": "answered", "value": "zondag samen iets bakken", "source_text": "zondag samen iets bakken"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "favourite_toy.name": {"state": "answered", "value": "Dikkie", "source_text": "dinosaurusknuffel Dikkie"},
+   "favourite_toy.description": {"state": "answered", "value": "dinosaurusknuffel", "source_text": "dinosaurusknuffel Dikkie"},
+   "favourite_color": {"state": "answered", "value": "geel", "source_text": "geel"},
+   "favourite_food": {"state": "answered", "value": "aardbeien", "source_text": "aardbeien"},
+   "appearance.hair_color": {"state": "answered", "value": "donkerblond", "source_text": "donkerblond krullend haar"},
+   "appearance.hair_style": {"state": "answered", "value": "krullend", "source_text": "donkerblond krullend haar"},
+   "appearance.eye_color": {"state": "answered", "value": "bruin", "source_text": "bruine ogen"},
+   "must_include": {"state": "answered", "value": "Graag een grappig verhaal.", "source_text": "Graag een grappig verhaal."},
+   "must_avoid": {"state": "answered", "value": "Niet te veel over het ziekenhuis.", "source_text": "Niet te veel over het ziekenhuis."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "child_address_form": {"state": "answered", "value": "she"},
+   "wish_interpretations": {"state": "answered", "value": [{"field": "must_avoid", "source_text": "Niet te veel over het ziekenhuis.", "interpretation": "Het ziekenhuis komt hooguit kort ter sprake; geen ziekenhuisscènes en geen medische details.", "confirmed": true}]},
+   "appearance.skin_tone": {"state": "design_freely"},
+   "illustrative_design_consent": {"state": "answered", "value": [{"subject": "child", "consent": "yes"}, {"subject": "mama", "consent": "yes"}, {"subject": "papa", "consent": "yes"}, {"subject": "oma", "consent": "yes"}, {"subject": "favourite_toy", "consent": "yes"}]}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-18T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "expected": {
+  "original": {"outcome": "needs_input", "reason": "De aanspreekvorm ontbreekt; de uitleg van \"niet te veel\" is niet bevestigd; huidtint en het uiterlijk van het gezin en de knuffel ontbreken en de samenvatting is niet bevestigd.", "rules": ["IV-03", "IV-11", "IV-13", "IV-15"], "questions": ["de aanspreekvorm"], "notes": "IV-11 geldt de wens bij must_avoid (\"Niet te veel over het ziekenhuis.\"); \"Graag een grappig verhaal.\" gaat over de toon en gaat niet af. Deze Mila is niet de Mila van het voorbeeldproject."},
+  "confirmed": {"outcome": "pass", "reason": "De bevestigde testvariant lost elk open punt van het oorspronkelijke profiel op; de samenvatting is bevestigd en de hash hoort bij deze antwoorden.", "rules": [], "questions": [], "notes": "Het logeren bij oma blijft een verwacht plan zonder datum of duur; de eerste ontmoeting blijft unknown (testaanname: aanspreekvorm she, zoals het tekstprototype schrijft)."}
+ }
+}

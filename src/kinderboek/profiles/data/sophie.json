@@ -1,0 +1,50 @@
+{
+ "name": "sophie",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.2",
+ "original": {
+  "contract_version": "1.1",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Sophie", "source_text": "Sophie"},
+   "child_age": {"state": "answered", "value": 5},
+   "child_address_form": {"state": "answered", "value": "she", "source_text": "Sophie (5, zij)"},
+   "baby_phase": {"state": "answered", "value": "born", "source_text": "Baby zusje al geboren"},
+   "child_informed": {"state": "not_applicable"},
+   "sibling_kind": {"state": "answered", "value": "sister", "source_text": "zusje"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "role": "papa", "called_by_child": "papa"}], "source_text": "mama/papa/zusje"},
+   "birth_care_persons": {"state": "not_applicable"},
+   "first_meeting_place": {"state": "not_applicable"},
+   "child_feelings": {"state": "answered", "value": ["happy", "angry_or_frustrated", "sad"], "source_text": "blij/boos/soms verdrietig"},
+   "feelings_observation": {"state": "answered", "value": "Ze zegt vaak dat mama nooit meer tijd heeft.", "source_text": "Ze zegt vaak dat mama nooit meer tijd heeft."},
+   "baby_knowledge": {"state": "answered", "value": ["other"], "source_text": "Ze snapt wel wat een baby nodig heeft."},
+   "child_concerns": {"state": "answered", "value": ["sharing_attention", "nothing_noticed"], "source_text": "aandacht delen én geen specifieke zorgen", "markers": ["conflict"]},
+   "parent_goals": {"state": "answered", "value": ["feel_loved"], "source_text": "geliefd blijven voelen"},
+   "interests": {"state": "answered", "value": [{"source_text": "tekenen"}, {"source_text": "dieren"}], "source_text": "tekenen, dieren"},
+   "special_moment": {"state": "answered", "value": "Met mama naar bed. Dat lukt nu niet altijd.", "source_text": "Met mama naar bed. Dat lukt nu niet altijd."},
+   "special_moment_with": {"state": "answered", "value": {"refs": ["mama"]}},
+   "favourite_food": {"state": "answered", "value": "pannenkoeken", "source_text": "pannenkoeken"},
+   "pet": {"state": "answered", "value": {"id": "bo", "kind": "pet", "role": "hond", "name": "Bo"}, "source_text": "Hond Bo (uiterlijk onbekend)"},
+   "appearance.hair_color": {"state": "answered", "value": "bruin", "source_text": "bruin haar tot schouders"},
+   "appearance.hair_style": {"state": "answered", "value": "tot schouders", "source_text": "bruin haar tot schouders"},
+   "appearance.eye_color": {"state": "answered", "value": "groen", "source_text": "groen"},
+   "appearance.distinguishing_features": {"state": "answered", "value": "bril", "source_text": "bril"},
+   "must_include": {"state": "answered", "value": "Ze moet begrijpen dat ze nu de grote zus is en niet zo jaloers hoeft te zijn.", "source_text": "Ze moet begrijpen dat ze nu de grote zus is en niet zo jaloers hoeft te zijn."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "child_concerns": {"state": "answered", "value": ["sharing_attention"]},
+   "usage_moment": {"state": "answered", "value": "daily_life"},
+   "wish_interpretations": {"state": "answered", "value": [{"field": "must_include", "source_text": "Ze moet begrijpen dat ze nu de grote zus is en niet zo jaloers hoeft te zijn.", "interpretation": "Sophie blijft geliefd en gezien. Erkenning en nabijheid; geen boodschap dat ze iets moet verdienen of niet jaloers mag zijn.", "confirmed": true}]},
+   "appearance.skin_tone": {"state": "design_freely"},
+   "illustrative_design_consent": {"state": "answered", "value": [{"subject": "child", "consent": "yes"}, {"subject": "mama", "consent": "yes"}, {"subject": "papa", "consent": "yes"}, {"subject": "baby", "consent": "yes"}, {"subject": "bo", "consent": "yes"}]}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-18T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "expected": {
+  "original": {"outcome": "needs_input", "reason": "Het gebruiksmoment ontbreekt, de zorgen spreken elkaar tegen, de uitleg van de wens is niet bevestigd, uiterlijk en toestemming ontbreken (huidtint, gezin, hond) en de samenvatting is niet bevestigd.", "rules": ["IV-07", "IV-12", "IV-11", "IV-13", "IV-15"], "questions": ["Klopt het dat Sophie het lastig vindt om aandacht te delen, of hebben jullie niets gemerkt?"], "notes": "IV-11 geldt de wens bij must_include (\"niet zo jaloers hoeft te zijn\"). De hond Bo staat bij vraaggroep 15 (pet), niet ook als kaart bij family_members. De baby is geen kaart."},
+  "confirmed": {"outcome": "pass", "reason": "De bevestigde testvariant lost elk open punt van het oorspronkelijke profiel op; de samenvatting is bevestigd en de hash hoort bij deze antwoorden.", "rules": [], "questions": [], "notes": "Bevestigd: alleen sharing_attention, gebruiksmoment daily_life, de uitleg van de wens, huidtint design_freely en toestemming voor Sophie, mama, papa, de baby en Bo (testaanname, niet uit Notion)."}
+ }
+}

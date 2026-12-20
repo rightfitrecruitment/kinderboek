@@ -1,0 +1,42 @@
+{
+ "name": "noah",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.3",
+ "original": {
+  "contract_version": "1.1",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Noah", "source_text": "Noah"},
+   "child_age": {"state": "answered", "value": 2},
+   "child_address_form": {"state": "answered", "value": "he", "source_text": "Noah (2, hij)"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "Baby op komst"},
+   "child_informed": {"state": "answered", "value": "unclear", "source_text": "op de hoogte niet helemaal duidelijk"},
+   "sibling_kind": {"state": "unknown", "source_text": "geslacht onbekend"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "role": "papa", "called_by_child": "papa"}], "source_text": "Mama/papa"},
+   "birth_care_persons": {"state": "unknown", "source_text": "Opvang en ontmoeting onbekend."},
+   "first_meeting_place": {"state": "unknown", "source_text": "Opvang en ontmoeting onbekend."},
+   "child_feelings": {"state": "unknown", "source_text": "weet ik niet"},
+   "baby_knowledge": {"state": "answered", "value": ["little"], "source_text": "Nog weinig"},
+   "child_concerns": {"state": "unknown", "source_text": "Geen idee"},
+   "parent_goals": {"state": "answered", "value": ["other"], "source_text": "Dat hij eraan went."},
+   "interests": {"state": "answered", "value": [{"source_text": "auto's"}], "source_text": "auto's"},
+   "appearance.hair_color": {"state": "answered", "value": "bruin", "source_text": "Bruin haar"}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "child_informed": {"state": "answered", "value": "yes"},
+   "usage_moment": {"state": "answered", "value": "after_news_preparation"},
+   "appearance.hair_style": {"state": "design_freely"},
+   "appearance.skin_tone": {"state": "design_freely"},
+   "appearance.eye_color": {"state": "design_freely"},
+   "illustrative_design_consent": {"state": "answered", "value": [{"subject": "child", "consent": "yes"}, {"subject": "mama", "consent": "yes"}, {"subject": "papa", "consent": "yes"}]}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-18T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "expected": {
+  "original": {"outcome": "needs_input", "reason": "Niet duidelijk of Noah het weet en geen gebruiksmoment (onthullingspoort); uiterlijk en toestemming ontbreken en de samenvatting is niet bevestigd.", "rules": ["IV-10", "IV-07", "IV-13", "IV-15"], "questions": ["Willen jullie dit boek gebruiken om Noah te vertellen dat er een baby komt, of pas nadat jullie hem dat zelf hebben verteld?"], "notes": "De vraag is die uit Notion (spec 01 §3.3). Minimale invoer is geen afkeuring."},
+  "confirmed": {"outcome": "pass", "reason": "De bevestigde testvariant lost elk open punt van het oorspronkelijke profiel op; de samenvatting is bevestigd en de hash hoort bij deze antwoorden.", "rules": [], "questions": [], "notes": "Het geslacht van de baby blijft unknown; de rest blijft leeg. Het profiel voor minimale personalisatie (testaanname: de ouders hebben het nieuws zelf verteld)."}
+ }
+}

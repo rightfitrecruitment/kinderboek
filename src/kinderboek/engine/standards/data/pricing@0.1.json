@@ -1,0 +1,87 @@
+{
+ "key": "pricing",
+ "version": "0.1",
+ "status": "provisional",
+ "source": "docs/specs/04-externe-diensten.md §2.4 (Google, niet bevestigd) en §3.1 (Anthropic, bevestigd)",
+ "data": {
+  "currency": "USD",
+  "unit": "micro_usd",
+  "unit_note": "Bedragen in miljoenste dollars (1 dollar = 1.000.000), als heel getal. Per miljoen tokens (_per_mtok) of per beeld per formaat (image_micros).",
+  "price_ref_format": "pricing@<versie van dit bestand>:<provider>:<model>",
+  "prices": [
+   {
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "status": "verified",
+    "input_micros_per_mtok": 4000000,
+    "output_micros_per_mtok": 20000000,
+    "image_micros": {},
+    "source": "docs/specs/04-externe-diensten.md §3.1: officiële prijspagina van Anthropic, $4 / $20 per miljoen tokens",
+    "checked_on": "2026-12-18"
+   },
+   {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "status": "verified",
+    "input_micros_per_mtok": 2000000,
+    "output_micros_per_mtok": 10000000,
+    "image_micros": {},
+    "source": "docs/specs/04-externe-diensten.md §3.1: officiële prijspagina van Anthropic, $2 / $10 per miljoen tokens",
+    "checked_on": "2026-12-18"
+   },
+   {
+    "provider": "anthropic",
+    "model": "claude-fable-5-2",
+    "status": "verified",
+    "input_micros_per_mtok": 8000000,
+    "output_micros_per_mtok": 40000000,
+    "image_micros": {},
+    "source": "docs/specs/04-externe-diensten.md §3.1: officiële prijspagina van Anthropic, $8 / $40 per miljoen tokens",
+    "checked_on": "2026-12-18"
+   },
+   {
+    "provider": "google",
+    "model": "gemini-nano-banana-3",
+    "status": "unverified",
+    "input_micros_per_mtok": null,
+    "output_micros_per_mtok": 30000000,
+    "image_micros": {"1K": 33600, "2K": 50400, "4K": 113400, "8K": 340200},
+    "source": "docs/specs/04-externe-diensten.md §2.4: zoekfragment, in geen leesbare bron te bevestigen; $30 per miljoen beeldtokens, 1K = 1.120, 2K = 1.680, 4K = 3.780, 8K = 11.340 tokens per beeld; invoerprijs niet gevonden",
+    "checked_on": "2026-12-18"
+   },
+   {
+    "provider": "google",
+    "model": "gemini-nano-banana-2.1",
+    "status": "unverified",
+    "input_micros_per_mtok": null,
+    "output_micros_per_mtok": 30000000,
+    "image_micros": {"1K": 33600, "2K": 50400, "4K": 113400},
+    "source": "docs/specs/04-externe-diensten.md §2.4: zoekfragment 'zelfde prijs als Nano Banana 3'; bedragen per formaat overgenomen van Nano Banana 3 (dit model gaat tot 4K); invoerprijs niet gevonden",
+    "checked_on": "2026-12-18"
+   },
+   {
+    "provider": "google",
+    "model": "gemini-3-pro-image",
+    "status": "unverified",
+    "input_micros_per_mtok": null,
+    "output_micros_per_mtok": 120000000,
+    "image_micros": {"1K": 134400, "2K": 134400, "4K": 240000},
+    "source": "docs/specs/04-externe-diensten.md §2.4: zoekfragment, niet te bevestigen; $120 per miljoen beeldtokens, 1K en 2K = 1.120, 4K = 2.000 tokens per beeld; invoerprijs niet gevonden",
+    "checked_on": "2026-12-18"
+   }
+  ],
+  "not_priced": [
+   {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "reason": "De prijs hangt af van de lengte van de prompt ($0,10 / $0,50 tot 100.000 tokens, daarboven $0,50 / $2,50); één tarief zou te laag of te hoog rekenen. Zonder prijs weigert een echte aanroep (PriceUnknown) tot een mens een plafond zet.",
+    "source": "docs/specs/04-externe-diensten.md §3.1",
+    "checked_on": "2026-12-18"
+   }
+  ],
+  "not_included": [
+   "Korting voor batch, flex en de prompt-cache: de engine gebruikt ze niet; een schatting zonder korting is een bovengrens.",
+   "inference_geo 'us' (1,1x): de engine stuurt de standaard 'global'."
+  ]
+ }
+}

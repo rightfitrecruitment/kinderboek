@@ -1,0 +1,69 @@
+{
+ "name": "lucas",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.5",
+ "original": {
+  "contract_version": "1.1",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Lucas", "source_text": "Lucas"},
+   "child_age": {"state": "answered", "value": 3},
+   "child_address_form": {"state": "answered", "value": "he", "source_text": "hij"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "Baby op komst"},
+   "child_informed": {"state": "answered", "value": "yes", "source_text": "op de hoogte ja"},
+   "sibling_kind": {"state": "unknown", "source_text": "geslacht onbekend"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}, {"id": "mami", "kind": "person", "role": "mami", "called_by_child": "mami"}], "source_text": "Mama en mami"},
+   "birth_care_persons": {"state": "answered", "value": {"other_text": "Oma misschien", "plan_certainty": "uncertain"}, "source_text": "Oma misschien"},
+   "first_meeting_place": {"state": "unknown", "source_text": "Geen idee"},
+   "child_feelings": {"state": "answered", "value": ["insecure_or_afraid", "happy"], "source_text": "onzeker/soms blij"},
+   "feelings_observation": {"state": "answered", "value": "Vraagt veel of hij ook nog bij mama mag zitten.", "source_text": "Vraagt veel of hij ook nog bij mama mag zitten."},
+   "child_expectation": {"state": "unknown", "source_text": "Geen idee eigenlijk"},
+   "baby_knowledge": {"state": "answered", "value": ["other"], "source_text": "Een beetje", "markers": ["vague"]},
+   "child_concerns": {"state": "answered", "value": ["sharing_attention"], "source_text": "aandacht delen"},
+   "parent_goals": {"state": "answered", "value": ["other"], "source_text": "geruststellen"},
+   "interests": {"state": "answered", "value": [{"source_text": "voetbal"}], "source_text": "voetbal"},
+   "special_moment": {"state": "answered", "value": "Samen buiten spelen", "source_text": "Samen buiten spelen"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "favourite_toy.name": {"state": "answered", "value": "Beer", "source_text": "Beer", "markers": ["vague"]},
+   "favourite_color": {"state": "answered", "value": "blauw", "source_text": "blauw"},
+   "appearance.hair_color": {"state": "answered", "value": "donker", "source_text": "donker haar"},
+   "appearance.eye_color": {"state": "answered", "value": "bruin", "source_text": "bruine ogen"},
+   "must_include": {"state": "answered", "value": "Wel vrolijk houden, niet te spannend.", "source_text": "Wel vrolijk houden, niet te spannend."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "usage_moment": {"state": "answered", "value": "after_news_preparation"},
+   "appearance.hair_style": {"state": "design_freely"},
+   "appearance.skin_tone": {"state": "design_freely"},
+   "illustrative_design_consent": {"state": "answered", "value": [{"subject": "child", "consent": "yes"}, {"subject": "mama", "consent": "yes"}, {"subject": "mami", "consent": "yes"}, {"subject": "favourite_toy", "consent": "yes"}]}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-18T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [
+  {
+   "external_id": "tegenvoorbeeld-oudere-lucas",
+   "intake_version": 1,
+   "basis": "De oudere Lucas (3,5 jaar), alleen uit [03·Status] in spec 01 §7.5: een ander profiel, alleen als tegenvoorbeeld voor de test op profielscheiding (PL-14, GAP-27). Nooit samenvoegen met Lucas (3).",
+   "payload": {
+    "contract_version": "1.1",
+    "answers": {
+     "child_name": {"state": "answered", "value": "Lucas", "source_text": "Lucas"},
+     "child_age": {"state": "answered", "value": 3},
+     "child_age_note": {"state": "answered", "value": "3,5 jaar", "source_text": "3,5 jaar"},
+     "baby_phase": {"state": "answered", "value": "expected", "source_text": "zusje op komst"},
+     "sibling_kind": {"state": "answered", "value": "sister", "source_text": "zusje op komst"},
+     "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "role": "mama", "called_by_child": "mama"}]},
+     "birth_care_persons": {"state": "answered", "value": {"other_text": "opa/oma tijdens bevalling", "plan_certainty": "uncertain"}, "source_text": "opa/oma tijdens bevalling"},
+     "interests": {"state": "answered", "value": [{"source_text": "voetbal"}, {"source_text": "Playmobil"}], "source_text": "voetbal, Playmobil"},
+     "special_moment": {"state": "answered", "value": "voorlezen met mama", "source_text": "voorlezen met mama"},
+     "special_moment_with": {"state": "answered", "value": {"refs": ["mama"]}}
+    }
+   }
+  }
+ ],
+ "expected": {
+  "original": {"outcome": "needs_input", "reason": "Het gebruiksmoment ontbreekt; uiterlijk en toestemming ontbreken (kapsel en huidtint, beide moeders, de beer) en de samenvatting is niet bevestigd.", "rules": ["IV-07", "IV-13", "IV-15"], "questions": ["het gebruiksmoment"], "notes": "het onzekere plan wordt gemarkeerd, niet gevraagd (\"Oma misschien\": oma is geen kaart). De wens \"Wel vrolijk houden, niet te spannend.\" gaat over de toon: IV-11 gaat niet af. De oudere Lucas staat alleen in counterexamples."},
+  "confirmed": {"outcome": "pass", "reason": "De bevestigde testvariant lost elk open punt van het oorspronkelijke profiel op; de samenvatting is bevestigd en de hash hoort bij deze antwoorden.", "rules": [], "questions": [], "notes": "Twee moeders: wie zwanger is, blijft ongevraagd. Het geslacht van de baby blijft unknown. \"Oma misschien\" blijft een onzeker plan en komt niet in het verhaal."}
+ }
+}
