@@ -6,15 +6,16 @@ De eigenaar leert tijdens het bouwen: leg belangrijke beslissingen kort en begri
 
 ## Centrale architectuur
 
-Het systeem bestaat uit vijf samenhangende onderdelen. Alleen wat **nu** bestaat is gebouwd. Het ontwerp voor
-ronde 3-8 (`docs/ONTWERP-PRODUCTIE-ENGINE.md`) is gepland, niet gebouwd: beschrijf het nooit als bestaand.
+Het systeem bestaat uit vijf samenhangende onderdelen. Alleen wat **nu** bestaat is gebouwd. Van het ontwerp
+(`docs/ONTWERP-PRODUCTIE-ENGINE.md`) is ronde 3 gebouwd (schema 0006, nog zonder services); ronde 4-8 is gepland,
+niet gebouwd: beschrijf dat nooit als bestaand.
 
 | # | Onderdeel | Status | Plek in de code |
 |---|-----------|--------|-----------------|
 | 1 | Interface: intern Production Lab (later ook webshop) | Lab bestaat | `src/kinderboek/lab/` |
 | 2 | Orchestrator: aansturing van productieprocessen | nog niet | later `src/kinderboek/orchestrator/` |
 | 3 | Production Engine: personalisatie, verhaal, storyboard, generatie, QC, opmaak, PDF | alleen opmaak (ook Master) + PDF-export | `src/kinderboek/engine/` |
-| 4 | Centrale gegevensopslag: versieerbare Story Bible per project | bestaat (met databasebewaking, exportpoort, back-up) | `src/kinderboek/core/` |
+| 4 | Centrale gegevensopslag: versieerbare Story Bible per project | bestaat (met databasebewaking, exportpoort, back-up; schema van de productie-engine zonder services) | `src/kinderboek/core/` |
 | 5 | Externe diensten: taalmodellen, beeldmodellen, betalingen, print-on-demand | nog niet (alleen specificatie) | later `src/kinderboek/services/` |
 
 **Harde regel:** elke interface gebruikt dezelfde backend (`kinderboek.core.Backend`) en dezelfde
@@ -62,8 +63,10 @@ src/kinderboek/
     backend.py                 Backend: bundelt alle services; check_integrity, volledige back-up en terugzetten
     db.py                      verbindingen (foreign_keys en recursive_triggers aan), transacties, migratie-runner
     migrations/NNNN_*.sql      het databaseschema (alleen toevoegen, nooit wijzigen): 0001 basis, 0002 opmaak/drukmaten/
-                               exports, 0003 bewaking + projectgrens, 0004 statusregels + slot, 0005 exportpogingen
+                               exports, 0003 bewaking + projectgrens, 0004 statusregels + slot, 0005 exportpogingen,
+                               0006 productie-engine (14 tabellen, begintoestand, NULL-bewaking; deel 10 op ronde 1)
     _shared.py                 gedeelde regels: record_event, require_editable (het slot), record_file_repair
+    canonical.py               canonical_json en sha256 van JSON: één vaste schrijfwijze voor hashes (ontwerp §4.1)
     filestore.py               afbeeldingen en PDF-exports op schijf, inhoud-geadresseerd (sha256)
     taxonomy.py                woordenlijsten: onderdelen + velden, statussen + overgangen, QC-categorieen, opmaak
     models.py                  onveranderlijke dataclasses die de services teruggeven
@@ -88,7 +91,9 @@ src/kinderboek/
     views/*.py                 een bestand per scherm, elk met render()
 tests/                         pytest; elke test een eigen lege datamap; adversarial/ = geparkeerd, nagelopen
   engine_helpers.py            make_book, make_master_book (met PROEFBEELD), NOT_SQUARE, TEST_ACTOR, confirm_spec
-docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3-8, gepland), IMPLEMENTATIELOGBOEK.md,
+  schema_rows.py               testrijen voor 0006 met gewone SQL, zonder logregel; statussen zoals de services dat gaan doen
+  test_schema_production.py    elke trigger van 0006 met zijn eigen melding geraakt; CHECK's, overgangen, begintoestand
+docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3 gebouwd, 4-8 gepland), IMPLEMENTATIELOGBOEK.md,
                                specs/ (01-03 uit Notion, dat de bron blijft; 04 externe diensten), audit-2026-12-18/
 data/                          database + bestanden (niet in git); back-ups in data/backups/
 ```
@@ -122,7 +127,11 @@ data/                          database + bestanden (niet in git); back-ups in d
   project verplaatsen en elke verwijzing naar iets van een ander project.
 - **Nieuwe tabel met geschiedenis:** in haar migratie de bewaking als in 0005 deel 2: een regel in `id_watermarks`
   (eerst `id_watermarks_no_insert` weg, dan letterlijk terug), `<tabel>_no_replace`, `_id_ascending`, `_no_delete`; mag
-  een rij veranderen: `_id_immutable` en `_project_immutable`, anders `_no_update`; geen verwijzing buiten het project.
+  een rij veranderen: `_id_immutable` en `_project_immutable` (in 0006 zet `_identity_immutable` het project vast, met
+  de andere vaste kolommen), anders `_no_update`; geen verwijzing buiten het project. `<tabel>_no_replace` weigert ook
+  NULL in elke NOT NULL-kolom met een standaardwaarde (anders vult SQLite die pas ná de triggers in). Heeft ze
+  statussen: een begintoestand bij het toevoegen (`<tabel>_initial_status`, `taxonomy.INITIAL_STATUSES`) en elke
+  volgende status via een bewaakte wijziging; een overgangstrigger weigert ook NULL.
 - **Elke schrijvende bewerking** = een transactie + een regel in `events` (logboek) via `record_event`. Namen van
   logregels veranderen nooit: triggers lezen `image.imported`, `image.status_changed` en `review.added`.
 - **Een beschadigd of ontbrekend bestand** wordt alleen hersteld met precies dezelfde bytes (opnieuw importeren of

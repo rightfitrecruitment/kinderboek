@@ -2579,7 +2579,7 @@ Omvang = geschatte regels nieuw of gewijzigd, tests en JSON meegeteld.
 - **Levert:** het volledige schema voor alle latere pakketten; `EVIDENCE_LABELS`, `evidence_label`, `evidence_note`,
   alle sleutels van §2.5 (ook `DECISION_KINDS`, `NEEDS_HUMAN_CAUSES`, de sleutels van de redactie en de
   feedbackroutes, `MOCK_GENERATOR_PREFIX = "mock:"`).
-- **Acceptatie:** `test_schema_production.py::test_every_trigger_hit_with_own_message` (105 triggers),
+- **Acceptatie:** `test_schema_production.py::test_every_trigger_hit_with_own_message` (105 triggers; na de bouw 115, zie het slot van §16),
   `::test_checks` (de CHECK-proeven), `::test_integrity_and_foreign_keys`, `::test_taxonomy_mirrors_checks`
   (elke CHECK-lijst = de taxonomie), `::test_history_tables_guarded` (geen DELETE, geen REPLACE, id stijgt),
   `::test_project_budget_guard` (zonder budget geen echte aanroep; opgeteld over twee producties),
@@ -3429,6 +3429,15 @@ stale` meer in deel 5.
 
 Bijlage A: 1637 regels, sha256 `0c04e8197c8456d9d14b0f900233f84b880b8847d6dae0d96f244656946554cb` (105 triggers,
 14 tabellen, 1 view, 23 indexen, 1 `ALTER TABLE`).
+
+**Stand na de bouw (20-12-2026).** De migratie in de code wijkt bewust af van bijlage A:
+`src/kinderboek/core/migrations/0006_production_engine.sql` heeft 1821 regels, sha256
+`59bdd9164f87752937b25bf172329f42118184f4585113a183b78a64105513a2` en 115 triggers met 206 meldingen (bijlage A: 184).
+In deel 8 liet S0 zelf drie meldingen weg: die regels dwingt 0005 al af. Erbij gekomen na de controles van S0: een
+begintoestand bij het toevoegen voor de zeven tabellen met statussen (`<tabel>_initial_status`,
+`taxonomy.INITIAL_STATUSES`), NULL-bewaking in de `_no_replace`-triggers, in `book_exports_kind_rules` en in de vijf
+overgangstriggers, en een deel 10 met drie triggers op tabellen van ronde 1. De redenen staan in
+`docs/IMPLEMENTATIELOGBOEK.md` (20-12-2026). Wat de code doet, gaat voor bijlage A.
 
 ## Bijlage A. De migratie `NNNN_production_engine.sql` (pakket S0)
 

@@ -316,14 +316,30 @@ productkwaliteit* (of het als echt boek goed genoeg is, weten we nog niet; er is
   *Gesimuleerd*: de illustraties in tests en renders zijn zelfgemaakte proefbeelden ("PROEFBEELD").
   *Nog onbewezen productkwaliteit*: er is geen proefdruk en geen echte Master-illustratie, en het
   voorbeeldboek gebruikt de Master nog niet (het heeft de vier oudere indelingen, met Andika).
+- **Databaseschema van de productie-engine** (ronde 3, op 20 december 2026 in de hoofdtak): migratie 0006
+  met 14 nieuwe tabellen voor de automatische productie, van de ingevulde vragenlijst tot het vrijgegeven
+  boek: inzendingen, producties met hun stappen en uitvoeringen, aanroepen van taal- en beeldmodellen met
+  hun kosten en budget, documenten, kwaliteitscontroles, merkmasters, referenties, beoordelingen van het
+  boek en verbeterkandidaten. De database bewaakt zelf de regels: een nieuwe productie begint altijd in de
+  wachtrij en elke volgende status loopt via een toegestane overgang; een reservemodel mag alleen na een
+  technische storing en wordt vastgelegd; een betaalde aanroep kan alleen als de geschatte kosten nog binnen
+  het budget passen; een lege waarde kan geen regel omzeilen. Een database van ronde 1 gaat er zonder
+  verlies naar over.
+  *Aantoonbaar werkend*: de regels op databaseniveau, met tests en met een proef die de hele keten van het
+  ontwerp met losse opdrachten doorloopt.
+  *Gesimuleerd*: die keten zelf (losse opdrachten in plaats van services, nagebootste in plaats van echte
+  modellen).
+  *Nog niet gebouwd*: de services, de orchestrator en de stappen die deze tabellen gaan vullen (ronde 4
+  t/m 6). Er wordt dus nog niets automatisch gemaakt.
 - **Production Lab** (`src/kinderboek/lab/`): de veertien schermen uit de tabel hierboven.
 - **Voorbeelden**: `python -m kinderboek.demo` (onaf project) en `python -m kinderboek.demo_book`
   (compleet boek). Fictief, met getekende placeholders die duidelijk als "geen AI" zijn gemarkeerd
   (*gesimuleerd*).
-- **Automatische tests** (`python -m pytest`): 811 tests, alle geslaagd (zelf gemeten op 19 december
-  2026). 346 voor de beveiliging uit ronde 1 en de reparaties uit de stresstestanalyse, 157 voor opslag,
-  versiebeheer en de regels van het datamodel, 258 voor opmaak (ook de Master), controle en PDF, en 50 voor
-  de schermen (waaronder één die via het scherm een compleet boek exporteert).
+- **Automatische tests** (`python -m pytest`): 843 tests, alle geslaagd (zelf gemeten op 20 december
+  2026). 378 voor de beveiliging en het databaseschema (ronde 1, de reparaties uit de stresstestanalyse en
+  het nieuwe schema van ronde 3), 157 voor opslag, versiebeheer en de regels van het datamodel, 258 voor
+  opmaak (ook de Master), controle en PDF, en 50 voor de schermen (waaronder één die via het scherm een
+  compleet boek exporteert).
 - **Maten uit de portal** (17 december 2026): de standaardmaten zijn nu de waarden van de productpagina
   in de portal van Print API (binnenwerk 216 × 216 mm, omslag 478 × 254 mm, omvouw 19 mm). Ze moeten
   nog door een mens worden bevestigd. Omdat een bestaand boek er daardoor anders uitkomt, is de versie
@@ -373,14 +389,14 @@ Dit zijn documenten, geen code: niets hiervan is *aantoonbaar werkend*.
   01 t/m 03 komen uit Notion (dat blijft de bron); 04 is gebaseerd op de officiële documentatie van de
   diensten en proeven tegen een nagebootste server, zonder één model aan te roepen of iets te betalen.
   Elke specificatie is door een onafhankelijke controleur nagekeken.
-- **Ontwerp van de productie-engine** (`docs/ONTWERP-PRODUCTIE-ENGINE.md`, 5.076 regels): hoe de
+- **Ontwerp van de productie-engine** (`docs/ONTWERP-PRODUCTIE-ENGINE.md`, 5.085 regels): hoe de
   automatische productie wordt gebouwd, in 23 pakketten verdeeld over ronde 3 t/m 8. Nagelezen door
-  twee tegenlezers en goedgekeurd in een eindcontrole. Ronde 3 (het nieuwe databaseschema) wordt nu op
-  een eigen tak gebouwd en zit nog niet in de hoofdtak.
+  twee tegenlezers en goedgekeurd in een eindcontrole. Ronde 3 (het nieuwe databaseschema) is gebouwd en
+  zit in de hoofdtak; ronde 4 (de eerste services) wordt nu gebouwd.
 
 ### Nog niet gebouwd
 
-- Alles uit het ontwerp (ronde 3 t/m 8), waaronder: koppelingen met taal- en beeldmodellen (er wordt
+- Alles uit het ontwerp na het databaseschema (ronde 4 t/m 8), waaronder: koppelingen met taal- en beeldmodellen (er wordt
   niets gegenereerd), de orchestrator, intake en personalisatie, verhaal en storyboard, automatische
   kwaliteitscontrole van de illustraties, en een goedgekeurde beoordeling van het boek vóór de
   definitieve export.

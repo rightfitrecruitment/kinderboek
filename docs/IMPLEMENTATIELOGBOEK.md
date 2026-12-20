@@ -58,8 +58,8 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 |---|---|---|
 | 1 | Kern beveiligen (§4): database (`3794989`), statusregels en strenge velden (`514ce39`), exportpoort (`2c74e4e`), herstel na de eindcontrole van de hele laag (`c07b12e`); specificaties `docs/specs/01..04`; documentatie van de modellen | klaar: elke eenheid en daarna de hele laag onafhankelijk goedgekeurd en vastgelegd |
 | 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | klaar: ontwerp vastgelegd; opmaak deel 1 samengevoegd (`70b3d05`); stresstestanalyse samengevoegd (`e7091fd`) |
-| 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | gebouwd en goedgekeurd (`53a8b2b`, tak `wt/r3-s0`); herstel van de controlepunten loopt; daarna samenvoegen |
-| 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | nog niet |
+| 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | klaar: S0 (`53a8b2b`) en S0-herstel (`34baa94`) elk onafhankelijk goedgekeurd; samengevoegd (`641e87d`) en de samenhang goedgekeurd (`e7ac5a6`) |
+| 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | loopt: alle zes tegelijk gestart op 20-12 vanaf `641e87d`, elk in een eigen werkkopie |
 | 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | nog niet |
 | 6 | E-BRIEF Story Brief en Story Bible; E-STORY2 schrijven, beoordelen, herzien; E-REF referenties; E-ART illustraties, kaft, gerichte correctie; E-BOOK opmaak, integrale controle, reviewpakket; E-FB feedback en verbeterkandidaten. Eerste volledige mock-productie tot "wacht op beoordeling" | nog niet |
 | 7 | SV2 echte adapters; LAB productieoverzicht en beoordelen; T14 scenario's, CLI en demo | nog niet |
@@ -275,3 +275,58 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
 - **Later in een eigen migratie (na S0):** gaten die alleen op databaseniveau te dichten zijn: geen bewaking tegen
   twee actieve beelden met hetzelfde bestand in een scène, geen verplichte logregel bij een statuswijziging van
   een beeld, en een naam van alleen tabs bij bevestigde maten (EXP-F4).
+
+### 20-12-2026 (nacht) — S0 hersteld, ronde 3 samengevoegd, ronde 4 gestart
+
+- **S0-herstel** (`34baa94` op `wt/r3-s0`): de vijf punten die vóór het samenvoegen moesten worden opgelost, zijn
+  opgelost. De nieuwe controle vond daarna nog twee echte gaten (N1, N2). Het waren oudere gaten, al aanwezig in
+  de eerste S0, en dit herstel heeft ze niet veroorzaakt. Na één herstelronde goedgekeurd.
+  - Een nieuwe rij begint altijd in de begintoestand: een productie in de wachtrij, een stap als nog niet
+    begonnen, een uitvoering als bezig, een aanroep als verstuurd, een master als geïmporteerd, een referentie als
+    kandidaat, een verbeterkandidaat als voorgesteld. Elke latere toestand loopt via een bewaakte wijziging. Zo kan
+    niemand meer een productie aanmaken die meteen "afgerond" of "goedgekeurd" is.
+  - N1 en N2: met een lege waarde (NULL) in een kolom met een standaardwaarde konden `INSERT OR REPLACE` en
+    `UPDATE OR REPLACE` een vastgelegde rij stil vervangen of een status terugzetten. Een goedgekeurde productie
+    kon zo weer in de wachtrij komen, of een vrijgegeven master weer op "geïmporteerd". De database weigert dat nu
+    met een Nederlandse melding, ook op een verbinding die de applicatie omzeilt.
+  - Hetzelfde NULL-pad bestond bij drie tabellen van ronde 1: een afgerond project kon weer op "concept", een
+    goedgekeurde promptversie weer op "experimenteel", en er kon een bevestigde maat zonder naam ontstaan. Een
+    nieuw deel 10 van 0006 sluit die drie gaten.
+  - Tests leggen vast dat de regels over de projectgrens ook een koppeling naar iets wat niet bestaat weigeren. Van
+    30 kunstmatig ingebouwde fouten (mutanten) in die regels vingen de oude tests er 1, de nieuwe tests alle 30.
+  - De beschrijving van `canonical_json` klopt nu precies, met voorbeelden die als test draaien.
+- **Bewuste afwijkingen van bijlage A van het ontwerp** (het ontwerp verwijst nu naar dit logboek):
+  - 0006 heeft 115 triggers met 206 meldingen in plaats van 105 met 184. In deel 8 liet de eerste S0 al drie
+    meldingen weg, omdat 0005 die regels al afdwingt; er bleven er 181 over. Daarna zijn er 7 begintoestand-triggers
+    en 3 triggers in deel 10 bijgekomen, plus een NULL-melding in 15 bestaande triggers.
+  - Een expliciete NULL in een kolom met een standaardwaarde geeft bij het toevoegen aan een nieuwe tabel nu een
+    Nederlandse melding in plaats van SQLite's Engelse "NOT NULL constraint failed".
+  - `INSERT OR IGNORE` met zo'n NULL slaat de rij niet meer stil over, maar weigert haar.
+  - Nieuw is `taxonomy.INITIAL_STATUSES`.
+  - 0006 is ter plekke aangepast. Dat mocht, want hij was nog nergens buiten de tests toegepast; na het
+    samenvoegen kan dat niet meer.
+- **Samengevoegd in de hoofdtak** (`641e87d`), zonder conflicten. De onafhankelijke controle van de samenhang keurde
+  het in één keer goed (`e7ac5a6`, alleen twee hernoemingen in tests).
+  - Gemeten: 843 tests geslaagd, en de geparkeerde stresstests 284 geslaagd, 80 verwacht-falend, 0 mislukt. Met
+    `--runxfail` falen de 80 om precies dezelfde redenen als vóór S0.
+  - Het voorbeeldboek is pixel voor pixel gelijk.
+  - Een echte database van ronde 1 (met export, bevestigde maten, afgerond project) gaat zonder verlies naar
+    schema 6, met back-up en terugzetten.
+  - Alle 14 schermen openen erop zonder fout.
+  - De hele keten van het ontwerp, met losse opdrachten in de volgorde van de services (*gesimuleerd*, want de
+    services bestaan nog niet), wordt aanvaard; 46 kortere routes worden geweigerd.
+- **Kleine punten met een eigenaar:**
+  - L2: een drukklare export na een boekbeoordeling met een andere vingerafdruk geeft nog een kale databasefout.
+    Alleen het bevestigen van de maten verandert die vingerafdruk al; volgens het ontwerp mag dat een goedkeuring
+    niet ongeldig maken.
+  - C1: bij het overnemen van een productie moet eerst het herstel van de onderbroken uitvoering komen, want de
+    database weigert een eigenaarswissel met een lopende uitvoering niet zelf.
+  - CTX: een document met een echt of gesimuleerd modeloordeel mag alleen uit een lopende uitvoering komen (besluit
+    van de lead). De databaseregel daarvoor komt later.
+  - EF: twee schemaregels voor het projectbudget en het reservemodel krijgen een vastzettende test.
+  - Een latere migratie: een project of promptversie kan nog direct in een latere status worden toegevoegd. Die
+    komt samen met de gaten bij beelden en EXP-F4.
+- **Ronde 4 gestart:** de zes pakketten (C1, C2, CTX, SV1, ST, L2) zijn tegelijk begonnen vanaf `641e87d`, elk in
+  een eigen werkkopie met een eigen bouwer en daarna een eigen onafhankelijke controleur. L2 neemt de open punten
+  uit ronde 1 en 2 mee, plus de kale databasefout bij een review- of vrijgave-export (F4); C1 de
+  integriteitscontrole en back-up van de nieuwe tabellen (F7).
