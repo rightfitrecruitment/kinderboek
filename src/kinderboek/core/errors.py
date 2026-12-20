@@ -18,3 +18,12 @@ class NotFoundError(KinderboekError):
 
 class ValidationError(KinderboekError):
     """De invoer is ongeldig; er is niets opgeslagen."""
+
+
+class ConflictError(KinderboekError):
+    """Iemand anders was eerder; er is niets opgeslagen.
+
+    Bijvoorbeeld: de reservering (lease) van een productie is van een andere runner, of de stand
+    veranderde intussen (een uitvoering die een ander al heeft afgerond). Opnieuw proberen met
+    dezelfde gegevens helpt niet; eerst de nieuwe stand lezen.
+    """

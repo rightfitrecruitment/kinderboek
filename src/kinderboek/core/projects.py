@@ -7,17 +7,23 @@ reden die in het logboek komt. Een gearchiveerd project verandert niet van statu
 
 Titel en omschrijving zijn de interne naam van het project, niet de inhoud van het boek. Die mogen
 altijd worden aangepast, ook bij een afgerond project.
+
+Loopt er een productie (``core/production.py``), dan volgt de status van het project die van de
+productie, in dezelfde transactie: ``apply_job_status`` (ontwerp §3.8).
 """
 
 from __future__ import annotations
 
 import sqlite3
+from collections import deque
 
 from ._shared import archive_choice, clean_name, clean_text, edit_lock, record_event, require_project
-from .db import Database, utc_now
+from .db import SQLITE_INTEGERS, Database, utc_now
 from .errors import ValidationError
 from .models import Event, Project, ProjectStats, event_from_row, project_from_row
 from .taxonomy import (
+    JOB_STATUSES,
+    LOCKED_PROJECT_STATUSES,
     PROJECT_REOPEN,
     PROJECT_STATUS_TRANSITIONS,
     PROJECT_STATUSES,
@@ -184,6 +190,8 @@ class ProjectService:
 
     def find(self, project_id: int) -> Project | None:
         """Zoals ``get``, maar geeft ``None`` als het project niet bestaat."""
+        if isinstance(project_id, int) and project_id not in SQLITE_INTEGERS:
+            return None  # zo'n getal kan de database niet eens zoeken (bevinding GEH-X1)
         with self._db.read() as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             return project_from_row(row) if row else None
@@ -204,6 +212,8 @@ class ProjectService:
 
     def events(self, project_id: int, *, limit: int = 50) -> list[Event]:
         """Het logboek van een project, het nieuwste eerst."""
+        if isinstance(project_id, int) and project_id not in SQLITE_INTEGERS:
+            return []  # zo'n project kan niet bestaan (bevinding GEH-X1)
         with self._db.read() as conn:
             rows = conn.execute(
                 "SELECT * FROM events WHERE project_id = ? ORDER BY id DESC LIMIT ?",
@@ -213,6 +223,110 @@ class ProjectService:
 
 
 _ARCHIVED_STATUS_MESSAGE = "Dit project is gearchiveerd en verandert niet van status. Zet het eerst terug (Projecten)."
+
+
+# ----------------------------------------------------------------------------
+# Het project volgt de productie (ontwerp §3.8)
+# ----------------------------------------------------------------------------
+
+#: Welke projectstatus hoort bij een status van de productie. Een geannuleerde productie laat het project
+#: staan, en staat daarom niet in deze tabel.
+JOB_PROJECT_STATUS: dict[str, str] = {
+    "queued": "in_production",
+    "running": "in_production",
+    "needs_input": "in_production",
+    "blocked": "in_production",
+    "revision_requested": "in_production",
+    "awaiting_human_review": "in_review",
+    "approved": "in_review",
+    "completed": "completed",
+}
+
+
+def project_status_for_job(project_status: str, job_status: str) -> str | None:
+    """De status die het project volgens de productie moet krijgen, of ``None`` als er niets verandert.
+
+    Niets verandert als het project die status al heeft, als de productie is geannuleerd, als het project
+    is afgerond (dat gaat nooit vanzelf terug: heropenen blijft een handeling van een mens, met een reden)
+    en bij een productie in de wachtrij van een project dat nog een concept is: dat gaat pas "in productie"
+    bij de eerste reservering (``acquire_lease``, status 'running').
+    """
+    target = JOB_PROJECT_STATUS.get(job_status)
+    if target is None or target == project_status or project_status in LOCKED_PROJECT_STATUSES:
+        return None
+    if job_status == "queued" and project_status == "draft":
+        return None
+    return target
+
+
+def _project_status_path(current: str, target: str) -> list[str]:
+    """De kortste weg van ``current`` naar ``target`` langs de toegestane overgangen, zonder ``current``.
+
+    Heropenen (``PROJECT_REOPEN``) telt niet mee: dat doet alleen een mens. Leeg als er geen weg is.
+    """
+    paths: dict[str, list[str]] = {current: []}
+    waiting = deque([current])
+    while waiting:
+        here = waiting.popleft()
+        for there in PROJECT_STATUS_TRANSITIONS.get(here, ()):
+            if (here, there) == PROJECT_REOPEN or there in paths:
+                continue
+            paths[there] = [*paths[here], there]
+            waiting.append(there)
+    return paths.get(target, [])
+
+
+def apply_job_status(conn: sqlite3.Connection, project_id: int, job_status: str, *, actor: str) -> str | None:
+    """Zet het project op de status die bij ``job_status`` van zijn productie hoort (ontwerp §3.8).
+
+    Een bouwsteen op een open verbinding: de aanroeper (``core/production.py``) wijzigt de productie en het
+    project in dezelfde transactie, eerst de productie en dan het project. Wachtrij, bezig, wacht op invoer,
+    tegengehouden en herziening gevraagd = "in productie"; wacht op beoordeling en goedgekeurd = "ter
+    beoordeling"; afgerond = "afgerond". Ligt de gewenste status verder dan één stap (bijvoorbeeld van
+    concept naar ter beoordeling), dan loopt het project de toegestane overgangen af, met per overgang een
+    regel ``project.updated`` in het logboek. Zie ``project_status_for_job`` voor wanneer er niets verandert.
+
+    Een gearchiveerd project verandert niet van status (migratie 0004 weigert het ook); dat blijft dan
+    zoals het is, en ``ProductionService.reconcile`` zet het later recht.
+
+    Geeft de nieuwe projectstatus, of ``None`` als er niets veranderde.
+    """
+    if not isinstance(job_status, str):
+        raise ValidationError(f"Ongeldige waarde voor de status van de productie: {job_status!r}.")
+    require_choice(job_status, JOB_STATUSES, "de status van de productie")
+    project = require_project(conn, project_id)
+    current = project["status"]
+    target = project_status_for_job(current, job_status)
+    if target is None or project["is_archived"]:
+        return None
+    path = _project_status_path(current, target)
+    if not path:
+        return None
+    for new_status in path:
+        try:
+            # Bewaakt: alleen als het project nog precies zo staat als hierboven gelezen.
+            changed = conn.execute(
+                "UPDATE projects SET status = ? WHERE id = ? AND status = ? AND is_archived = 0",
+                (new_status, project_id, current),
+            ).rowcount
+        except sqlite3.IntegrityError as exc:
+            raise ValidationError(
+                f"De database weigert de status '{new_status}' voor project {project_id} ({exc})."
+                " Er is niets vastgelegd."
+            ) from exc
+        if changed != 1:
+            raise ValidationError(f"Project {project_id} veranderde intussen van status. Er is niets vastgelegd.")
+        record_event(
+            conn,
+            project_id=project_id,
+            action="project.updated",
+            subject_type="project",
+            subject_id=project_id,
+            details={"status": {"old": current, "new": new_status}, "job_status": job_status},
+            actor=actor,
+        )
+        current = new_status
+    return current
 
 
 def _status_problem(current: sqlite3.Row, new_status: str) -> str:
