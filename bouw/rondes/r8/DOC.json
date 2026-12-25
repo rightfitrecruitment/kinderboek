@@ -1,0 +1,40 @@
+{
+ "id": "DOC",
+ "title": "Documentatie en dekkingsmatrix",
+ "round": 8,
+ "depends_on": [
+  "S0",
+  "C1",
+  "C2",
+  "CTX",
+  "SV1",
+  "ST",
+  "L2",
+  "EF",
+  "E-IN",
+  "E-STORY1",
+  "E-VQA",
+  "E-VIS1",
+  "O1",
+  "E-BRIEF",
+  "E-STORY2",
+  "E-REF",
+  "E-ART",
+  "E-BOOK",
+  "E-FB",
+  "SV2",
+  "LAB",
+  "T14"
+ ],
+ "files_owned": [
+  "README.md",
+  "CLAUDE.md",
+  "docs/DEKKINGSMATRIX.md",
+  "docs/ARCHITECTUUR-PRODUCTIE.md",
+  "tests/test_docs.py"
+ ],
+ "migration": "none",
+ "design_sections": "dit hele document, §10, de opdracht §16.",
+ "delivers": "de architectuur zoals gebouwd, de matrix eis → mechanisme → test (uit §10), de commando's, de grens tussen bewezen, gesimuleerd en onbewezen.",
+ "acceptance": "`test_docs.py::test_matrix_tests_exist` (elke genoemde test bestaat, via AST), `::test_every_requirement_has_a_test`, `::test_readme_commands_importable`, `::test_no_secrets_or_contact_data`."
+}

@@ -1,0 +1,21 @@
+{
+ "id": "E-BRIEF",
+ "title": "Story Brief en Story Bible",
+ "round": 6,
+ "depends_on": [
+  "CTX",
+  "ST",
+  "E-IN"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/storybrief.py",
+  "src/kinderboek/engine/storybible.py",
+  "src/kinderboek/engine/standards/data/story_brief@0.1.json",
+  "tests/test_storybrief.py",
+  "tests/test_storybible.py"
+ ],
+ "migration": "none",
+ "design_sections": "§2.3, §4.9 (E-BRIEF), §5.8, spec 01 §5-§6, spec 02 §2.",
+ "delivers": "`BRIEF_STEP`, `build_brief`, `BIBLE_STEP`, `personalization_fields`, `character_entities`.",
+ "acceptance": "`test_storybrief.py::test_ten_fields_with_sources`, `::test_open_decision_waits_input`, `::test_unknowns_become_uncertainties`, `::test_length_target_from_profile`; `test_storybible.py::test_mapping_table` (elke rij van §5.8), `::test_every_contract_field_mapped_or_explained`, `::test_pronouns_empty_for_die_by_name_other`, `::test_unasked_fields_stay_empty`, `::test_character_per_depicted_member`, `::test_snapshot_created`, `::test_only_own_keys_updated`."
+}

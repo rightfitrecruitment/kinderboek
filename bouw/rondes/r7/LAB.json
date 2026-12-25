@@ -1,0 +1,39 @@
+{
+ "id": "LAB",
+ "title": "Productieoverzicht en beoordelen in het Lab",
+ "round": 7,
+ "depends_on": [
+  "O1",
+  "CTX",
+  "ST",
+  "L2",
+  "EF",
+  "E-IN",
+  "E-STORY1",
+  "E-VQA",
+  "E-VIS1",
+  "E-BRIEF",
+  "E-STORY2",
+  "E-REF",
+  "E-ART",
+  "E-BOOK",
+  "E-FB"
+ ],
+ "files_owned": [
+  "src/kinderboek/lab/views/production.py",
+  "src/kinderboek/lab/views/new_production.py",
+  "src/kinderboek/lab/views/masters.py",
+  "src/kinderboek/lab/views/improvements.py",
+  "src/kinderboek/lab/views/qa_labels.py",
+  "src/kinderboek/lab/views/prompts.py",
+  "src/kinderboek/lab/app.py",
+  "src/kinderboek/lab/ui.py",
+  "src/kinderboek/lab/nav.py",
+  "tests/test_ui.py",
+  "tests/test_ui_production.py"
+ ],
+ "migration": "none",
+ "design_sections": "§4.10, §4.11, §0.3, CLAUDE.md (Streamlit-regels).",
+ "delivers": "de schermen van §4.11.",
+ "acceptance": "`test_ui_production.py::test_new_production_from_profile`, `::test_overview_sections` (intake, status, manuscript, boek, beelden en kaft, bevindingen met bewijslabel, revisies, kosten en tijd), `::test_approve_and_targeted_reject`, `::test_decisions`, `::test_mock_label_visible`, `::test_masters_human_only`, `::test_provisional_standards_banner`, `::test_evidence_note_shown_for_human`, `::test_background_run_started_not_inline`; rooktests in `test_ui.py`; een blik in een echte browser."
+}

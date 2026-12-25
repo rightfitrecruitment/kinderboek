@@ -15,6 +15,10 @@ Het systeem bestaat uit vijf samenhangende onderdelen. Alleen wat **nu** bestaat
 nagebootste diensten, standaarden, opmaak deel 2); ronde 5-8 is gepland, niet gebouwd: beschrijf dat nooit als bestaand.
 Er is nog geen uitvoerder (runner) en geen enkele stap: `pipeline.resolve` geeft voor elke stap `None`.
 
+**Verder bouwen:** sinds 25-12-2026 gaat de bouw (ronde 5-8) verder met Claude Code op de pc van de eigenaar (VS Code).
+Lees voordat je verder bouwt `bouw/LEESMIJ.md`: waar de bouw staat, de vaste werkwijze, en het ongecontroleerde halve
+werk van ronde 5.
+
 | # | Onderdeel | Status | Plek in de code |
 |---|-----------|--------|-----------------|
 | 1 | Interface: intern Production Lab (later ook webshop) | Lab bestaat | `src/kinderboek/lab/` |
@@ -112,6 +116,8 @@ docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ron
                                specs/ (01-03 afgeleid uit Notion; 04 externe diensten), audit-2026-12-18/,
                                START-HIER.md (begin hier), notion/ (letterlijke export van alle Notion-pagina's)
 data/                          database + bestanden (niet in git); back-ups in data/backups/
+bouw/                          overdracht naar de pc: LEESMIJ, pakketkaarten ronde 5-8, aanwijzingen, half werk ronde 5,
+                               workflowscripts (geen productcode: de software gebruikt niets hieruit)
 ```
 
 ## Regels van het datamodel

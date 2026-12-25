@@ -1,0 +1,23 @@
+{
+ "id": "E-IN",
+ "title": "Inputvalidatie en personalisatieanalyse",
+ "round": 5,
+ "depends_on": [
+  "CTX",
+  "ST",
+  "C2",
+  "SV1"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/intake.py",
+  "src/kinderboek/engine/personalization.py",
+  "src/kinderboek/engine/standards/data/intake_rules@1.1.json",
+  "src/kinderboek/engine/standards/data/personalization_rules@0.2.json",
+  "tests/test_intake_rules.py",
+  "tests/test_personalization.py"
+ ],
+ "migration": "none",
+ "design_sections": "§2.3, §4.9 (E-IN), §5.1, §5.8, §7, §8.2, spec 01 §3-§7.",
+ "delivers": "`VALIDATE_STEP`, `IntakeFinding`, `IntakeOutcome`, `validate`, `mock_judgement`, `PERSONALIZATION_STEP`, `analyse`.",
+ "acceptance": "`test_intake_rules.py::test_rule[IV-01]` … `[IV-17]` (per regel een minimaal eigen geval), `::test_judgement_rules_record_basis` (IV-11, IV-14), `::test_one_question_per_open_point`, `::test_stop_mens_blocks`, `::test_original_profiles_expected_rules`, `::test_confirmed_profiles_pass`, de gevallen van §7.5 (`::test_pl14_wrong_profile_source_refused`, `::test_pl14_current_profile_allowed`, `::test_pl14_latest_levi_correction_used`, `::test_empty_field_in_later_version_is_not_a_deletion`, `::test_reveal_yes_not_decided_asks_confirmation`); `test_personalization.py::test_pl_rules_from_standard`, `::test_fact_provenance`, `::test_unknown_never_invented`, `::test_minimal_vs_rich`, `::test_unknown_sex_neutral`, `::test_reveal_route`."
+}

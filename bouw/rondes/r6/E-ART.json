@@ -1,0 +1,22 @@
+{
+ "id": "E-ART",
+ "title": "Illustraties, kaft, vergelijkende QA, gerichte correctie",
+ "round": 6,
+ "depends_on": [
+  "CTX",
+  "C2",
+  "SV1",
+  "E-VQA",
+  "E-VIS1"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/illustration.py",
+  "src/kinderboek/engine/autorevise.py",
+  "tests/test_illustration.py",
+  "tests/test_autorevise.py"
+ ],
+ "migration": "none",
+ "design_sections": "§4.9 (E-ART), §5.4-5.6, §6.2 (twee stappen per poging), §6.5, §8.3-8.5, spec 03 §6-§8.",
+ "delivers": "`ART_STEP` (scene-uitvoer `selected_image_id`; kaft `proposed_cover_image_id`), `COMPARE_STEP`, `correction_for`, `regression`, `choose`, `can_keep`.",
+ "acceptance": "`test_illustration.py::test_selects_first_without_blocking`, `::test_failed_attempt_requests_correction`, `::test_attempt_limit_blocks`, `::test_resume_after_import_no_duplicate`, `::test_cover_proposed_not_chosen`, `::test_comparative_groups_of_four_overlap_one`, `::test_comparative_send_back_bounded`, `::test_artwork_only_request`, `::test_accept_findings_selects_rejected_attempt`, `::test_keep_image_when_only_title_changed`, `::test_kept_image_after_failed_first_attempt`, `::test_retry_starts_new_window`, `::test_compare_send_back_stales_prompt_compile_only`, `::test_revision_after_selected_image_imports_new_image`, `::test_resolve_superseded_issues_after_select`; `test_autorevise.py::test_correction_only_from_findings`, `::test_regression_vs10`, `::test_choose_without_total_score`."
+}

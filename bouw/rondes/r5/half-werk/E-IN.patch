@@ -1,0 +1,2689 @@
+diff --git a/src/kinderboek/engine/intake.py b/src/kinderboek/engine/intake.py
+new file mode 100644
+index 0000000..6cceb73
+--- /dev/null
++++ b/src/kinderboek/engine/intake.py
+@@ -0,0 +1,1198 @@
++"""Inputvalidatie: de regels IV-01 t/m IV-17 op een inzending (stap ``intake_validate``; ontwerp §4.9, spec 01 §3).
++
++``validate`` beoordeelt één inzending van vragenlijst V1.1 (``intake_contract@1.1``) met de regels van
++``intake_rules@1.1``. Alles wat de regels zeggen (welke toestand "leeg" is, de vragen, de keuzes, de volgorde, de
++woordenlijsten en patronen van de controle op gevoelige tekst) staat in die standaard, niet in deze module.
++
++Uitkomst (``IntakeOutcome``):
++
++- ``pass``: niets houdt de productie tegen (markeringen kunnen er wel zijn).
++- ``needs_input``: per open punt één gerichte vraag aan de ouder (STOP-VRAAG, en IV-15 "geen productie"). Het
++  antwoord komt als nieuwe intakeversie binnen, nooit als besluit in de engine.
++- ``blocked``: een mens beslist (STOP-MENS): ``needs_human_decision`` bij een leeftijd of gezinssituatie buiten
++  de pilot (IV-02, IV-06), ``sensitive_content`` bij mogelijk gevoelige vrije tekst (IV-14).
++- Weigeren (IV-16, PL-14): een eerdere versie van een ander profiel of een niet-oudere versie geeft een
++  ``ValidationError``; net als een inzending die niet de vorm van het contract heeft (ook een half teken).
++
++Wat een model (of een mens) moet beoordelen, gaat via ``judge``: of een wens ambigu is (IV-11) en of vrije tekst
++gevoelig is (IV-14). De controle met gewone code van IV-14 (adres, geboortedatum, contactgegevens, medische
++woorden; spec 01 GAP-16b) gaat eerst; een treffer gaat zonder modelaanroep naar een mens. In de stap is ``judge``
++een aanroep van de gateway (rol ``editor``, taak ``intake_judgement``); in een proefproductie antwoordt
++``mock_judgement``, een woordenlijstje dat herkenbaar gesimuleerd is (basis ``simulated``) en geen oordeel van een
++taalmodel vervangt (spec 01 GAP-16c).
++
++Niets wordt verzonnen of stil overgenomen: een veld dat nu leeg is en in een eerdere versie een antwoord had,
++krijgt toestand ``conflict`` met markering ``empty_in_later_version`` (spec 01 §3.5, PL-14). Meldingen herhalen
++nooit de vrije tekst van de ouder.
++"""
++
++from __future__ import annotations
++
++import copy
++import re
++from collections.abc import Callable, Mapping, Sequence
++from dataclasses import dataclass, replace
++from typing import Any
++
++from kinderboek.core.artifacts import ArtifactRecord
++from kinderboek.core.canonical import sha256_json
++from kinderboek.core.db import is_sqlite_integer
++from kinderboek.core.errors import ValidationError
++from kinderboek.engine import fonts, typeset
++from kinderboek.engine.context import (
++    InputRef,
++    StepContext,
++    StepDefinition,
++    StepResult,
++    config_part,
++)
++from kinderboek.engine.standards import Standard, check_intake_shape
++from kinderboek.services.types import CallContext, Message, TextRequest, decode_input, encode_input
++
++#: Een oordeel (IV-11, IV-14): ``(regel, feiten) -> {"verdict", "basis", "call_id"?, "reason"}``.
++Judge = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
++
++#: Waarop een oordeel kan berusten: een nepdienst of een model (``taxonomy.EVIDENCE_BASES``).
++_JUDGE_BASES = ("simulated", "model_judgement")
++#: Van zwak naar sterk: het document krijgt de zwakste basis die is gebruikt (ontwerp §2.3).
++_BASIS_ORDER = ("simulated", "model_judgement", "deterministic")
++_OUTCOMES = ("pass", "needs_input", "blocked")
++_BLOCK_REASONS = ("", "needs_human_decision", "sensitive_content")
++_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
++_MAX_SHOWN = 60
++
++
++# ----------------------------------------------------------------------------
++# De uitkomst
++# ----------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class IntakeFinding:
++    """Eén bevinding: welke regel, met welk effect, over welke velden; ``basis`` zegt waarop ze berust."""
++
++    rule: str
++    effect: str  # STOP-VRAAG | STOP-MENS | MARK | NO_PRODUCTION
++    fields: tuple[str, ...]
++    question_key: str
++    message: str
++    basis: str  # deterministic | simulated | model_judgement | human
++
++    def __post_init__(self) -> None:
++        fields = tuple(self.fields)
++        if not all(isinstance(name, str) for name in fields):
++            raise ValidationError("De velden van een bevinding zijn tekst.")
++        object.__setattr__(self, "fields", fields)
++        for name in ("rule", "effect", "question_key", "message", "basis"):
++            if not isinstance(getattr(self, name), str):
++                raise ValidationError(f"{name} van een bevinding is tekst.")
++
++
++@dataclass(frozen=True)
++class IntakeOutcome:
++    """De uitkomst van ``validate``; ``normalized`` is de inhoud van het document ``intake_normalized`` (§2.3)."""
++
++    outcome: str  # pass | needs_input | blocked
++    normalized: dict  # inhoud van intake_normalized (§2.3)
++    questions: tuple[dict, ...]  # {"rule", "question_key", "text", "options"}
++    findings: tuple[IntakeFinding, ...]
++    block_reason: str  # '' | 'needs_human_decision' | 'sensitive_content'
++
++    def __post_init__(self) -> None:
++        if self.outcome not in _OUTCOMES:
++            raise ValidationError(f"Onbekende uitkomst van de intake: {self.outcome!r}.")
++        if self.block_reason not in _BLOCK_REASONS or (self.block_reason != "") != (self.outcome == "blocked"):
++            raise ValidationError("Een reden om tegen te houden hoort alleen bij de uitkomst 'blocked'.")
++        object.__setattr__(self, "questions", tuple(self.questions))
++        object.__setattr__(self, "findings", tuple(self.findings))
++
++
++# ----------------------------------------------------------------------------
++# validate
++# ----------------------------------------------------------------------------
++
++
++def validate(
++    payload: Mapping[str, Any],
++    *,
++    submission_id: int,
++    intake_version: int,
++    contract: Standard,
++    rules: Standard,
++    judge: Judge,
++    identity: tuple[str, str],
++    earlier: Sequence[Mapping[str, Any]] = (),
++) -> IntakeOutcome:
++    """Beoordeel één inzending (zie de module-uitleg).
++
++    ``earlier`` = lagere versies van dezelfde ``(source, external_id)``, elk als ``{"source", "external_id",
++    "intake_version", "payload"}``; een andere identiteit of een niet-lagere versie -> ``ValidationError`` (IV-16,
++    PL-14). Een veld dat nu leeg is en eerder een waarde had: state ``conflict`` met marker
++    ``empty_in_later_version``; nooit stil overnemen of wissen (spec 01 §3.5).
++    """
++    if not is_sqlite_integer(submission_id) or submission_id < 1:
++        raise ValidationError(f"Het nummer van de inzending is ongeldig: {_brief(submission_id)}.")
++    if not is_sqlite_integer(intake_version) or intake_version < 1:
++        raise ValidationError(f"De intakeversie is ongeldig: {_brief(intake_version)}. Verwacht een heel getal vanaf 1.")
++    data = _rules_data(rules, contract)
++    if not callable(judge):
++        raise ValidationError("validate heeft een oordeel nodig (judge): een functie (regel, feiten) -> oordeel.")
++    identity = _identity(identity)
++    problems = check_intake_shape(payload, contract)
++    if problems:
++        raise ValidationError("De inzending heeft niet de vorm van het intakecontract: " + " ".join(problems))
++    previous = _earlier_payloads(earlier, identity, intake_version, contract, data)
++    evaluation = _Evaluation(payload, contract, data, judge)
++    evaluation.run()
++    evaluation.mark_emptied_fields(previous)
++    findings = tuple(hit.finding for hit in evaluation.hits)
++    outcome, block_reason = _outcome_of(findings, data)
++    normalized = {
++        "contract_version": contract.version,
++        "submission_id": submission_id,
++        "intake_version": intake_version,
++        "fields": evaluation.normalized_fields(),
++        "findings": [_finding_entry(finding) for finding in findings],
++        "outcome": outcome,
++    }
++    return IntakeOutcome(
++        outcome=outcome,
++        normalized=normalized,
++        questions=evaluation.questions(),
++        findings=findings,
++        block_reason=block_reason,
++    )
++
++
++def _rules_data(rules: Standard, contract: Standard) -> Mapping[str, Any]:
++    if not isinstance(contract, Standard) or contract.key != "intake_contract":
++        raise ValidationError("validate heeft het intakecontract nodig (standaard 'intake_contract').")
++    if not isinstance(rules, Standard) or rules.key != "intake_rules":
++        raise ValidationError("validate heeft de regels van de intake nodig (standaard 'intake_rules').")
++    data = rules.data
++    wanted = data.get("contract") if isinstance(data, Mapping) else None
++    if not isinstance(wanted, Mapping) or wanted.get("version") != contract.version:
++        raise ValidationError(
++            f"De regels intake_rules@{rules.version} horen bij een ander intakecontract dan versie {contract.version}."
++        )
++    return data
++
++
++def _identity(identity: Any) -> tuple[str, str]:
++    if (
++        not isinstance(identity, tuple)
++        or len(identity) != 2
++        or not all(isinstance(part, str) and part.strip() for part in identity)
++    ):
++        raise ValidationError("De identiteit van een inzending is (bron, nummer): twee niet-lege teksten.")
++    return identity
++
++
++def _earlier_payloads(
++    earlier: Any, identity: tuple[str, str], intake_version: int, contract: Standard, data: Mapping[str, Any]
++) -> list[tuple[int, Mapping[str, Any]]]:
++    """De eerdere versies (IV-16, PL-14): alleen van dezelfde inzending en alleen lager; de nieuwste eerst."""
++    cases = data["rules"]["IV-16"]["cases"]
++    if isinstance(earlier, (str, bytes, Mapping)) or not isinstance(earlier, Sequence):
++        raise ValidationError("De eerdere versies zijn een lijst van inzendingen.")
++    seen: set[int] = set()
++    result: list[tuple[int, Mapping[str, Any]]] = []
++    for item in earlier:
++        if not isinstance(item, Mapping) or not {"source", "external_id", "intake_version", "payload"} <= set(item):
++            raise ValidationError(
++                "Een eerdere versie is een inzending met 'source', 'external_id', 'intake_version' en 'payload'."
++            )
++        if (item["source"], item["external_id"]) != identity:
++            raise ValidationError(cases["other_identity"]["message"])
++        version = item["intake_version"]
++        if not is_sqlite_integer(version) or version < 1:
++            raise ValidationError(f"Een eerdere versie heeft een ongeldige intakeversie: {_brief(version)}.")
++        if version >= intake_version:
++            raise ValidationError(
++                _fill(cases["not_lower"]["message"], {"version": str(version), "current": str(intake_version)})
++            )
++        if version in seen:
++            raise ValidationError(_fill(cases["duplicate"]["message"], {"version": str(version)}))
++        seen.add(version)
++        problems = check_intake_shape(item["payload"], contract)
++        if problems:
++            raise ValidationError(
++                _fill(cases["shape"]["message"], {"version": str(version), "problems": " ".join(problems)})
++            )
++        result.append((version, item["payload"]))
++    result.sort(key=lambda pair: pair[0], reverse=True)
++    return result
++
++
++def _outcome_of(findings: Sequence[IntakeFinding], data: Mapping[str, Any]) -> tuple[str, str]:
++    """De zwaarste uitkomst van de bevindingen en, bij 'blocked', de reden (IV-14 gaat voor)."""
++    effects = data["effects"]
++    severity = list(data["outcome_severity"])
++    outcome = "pass"
++    for finding in findings:
++        try:
++            result = effects[finding.effect]["outcome"]
++        except KeyError:
++            raise ValidationError(f"Onbekend effect van een bevinding: {finding.effect!r}.") from None
++        if result in severity and severity.index(result) > severity.index(outcome):
++            outcome = result
++    if outcome != "blocked":
++        return outcome, ""
++    reasons = data["block_reasons"]
++    blocking = [finding.rule for finding in findings if effects[finding.effect]["outcome"] == "blocked"]
++    for rule in blocking:
++        if rule in reasons:
++            return outcome, reasons[rule]
++    return outcome, reasons["default"]
++
++
++def _finding_entry(finding: IntakeFinding) -> dict:
++    return {
++        "rule": finding.rule,
++        "effect": finding.effect,
++        "question_key": finding.question_key,
++        "message": finding.message,
++    }
++
++
++# ----------------------------------------------------------------------------
++# De regels
++# ----------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class _Hit:
++    finding: IntakeFinding
++    question: dict | None  # {"rule", "question_key", "text", "options"} bij een vraag
++
++
++class _Evaluation:
++    """Loopt de regels af op één inzending en verzamelt bevindingen, vragen en markeringen."""
++
++    def __init__(self, payload: Mapping[str, Any], contract: Standard, data: Mapping[str, Any], judge: Judge) -> None:
++        self.payload = payload
++        self.answers: Mapping[str, Any] = payload["answers"]
++        self.contract = contract.data
++        self.fields: Mapping[str, Mapping[str, Any]] = contract.data["fields"]
++        self.has_value = {state: bool(spec["has_value"]) for state, spec in contract.data["answer_states"].items()}
++        self.data = data
++        self.rules: Mapping[str, Any] = data["rules"]
++        self.judge = judge
++        self.hits: list[_Hit] = []
++        self.extra_markers: dict[str, list[str]] = {}
++        self.emptied: dict[str, int] = {}  # veld -> versie waarin het nog een antwoord had (PL-14)
++        texts = data["texts"]
++        self.placeholder: str = texts["child_placeholder"]
++        self.child = self.placeholder
++
++    # --- antwoorden lezen -----------------------------------------------------------------
++
++    def state(self, key: str) -> str:
++        answer = self.answers.get(key)
++        return answer["state"] if isinstance(answer, Mapping) else "not_answered"
++
++    def answered(self, key: str) -> bool:
++        return self.has_value.get(self.state(key), False)
++
++    def value(self, key: str) -> Any:
++        return self.answers[key]["value"] if self.answered(key) else None
++
++    def label(self, key: str, value: Any) -> str:
++        labels = self.fields[key].get("choice_labels", {})
++        return str(labels.get(str(value), value))
++
++    def state_label(self, key: str, state: str) -> str:
++        labels = self.fields[key].get("state_labels", {})
++        return str(labels.get(state) or self.contract["answer_states"][state]["label"])
++
++    def missing(self, key: str) -> bool:
++        return self.state(key) in self.data["missing_states"][key]
++
++    def uninformed(self) -> bool:
++        """De baby is op komst en het kind weet het niet (zeker): 'nee', 'niet duidelijk' of toestand onbekend."""
++        reveal = self.data["reveal"]
++        if self.value("baby_phase") != "expected":
++            return False
++        return (
++            self.value("child_informed") in reveal["uninformed_values"]
++            or self.state("child_informed") in reveal["uninformed_states"]
++        )
++
++    # --- bevindingen ----------------------------------------------------------------------
++
++    def add(
++        self,
++        rule: str,
++        case: str,
++        *,
++        fields: Sequence[str] | None = None,
++        question_key: str | None = None,
++        values: Mapping[str, str] | None = None,
++        basis: str = "deterministic",
++        question: str = "question",
++        options: str = "options",
++        phase: Any = None,
++    ) -> None:
++        spec = self.rules[rule]
++        case_spec = spec["cases"][case]
++        fill = {"child": self.child, "object": self.object_word(), **(values or {})}
++        key = question_key if question_key is not None else case_spec.get("question_key", spec.get("question_key"))
++        if key is None:
++            key = (fields or spec["fields"] or [""])[0]
++        finding = IntakeFinding(
++            rule=rule,
++            effect=case_spec["effect"],
++            fields=tuple(fields if fields is not None else case_spec.get("fields", spec["fields"])),
++            question_key=key,
++            message=_fill(case_spec["message"], fill),
++            basis=basis,
++        )
++        asked = None
++        if case_spec["effect"] in ("STOP-VRAAG",) and question in case_spec:
++            asked = {
++                "rule": rule,
++                "question_key": key,
++                "text": _fill(case_spec[question], fill),
++                "options": self.options(case_spec.get(options, case_spec.get("options", [])), phase=phase),
++            }
++        self.hits.append(_Hit(finding, asked))
++
++    def mark(self, field: str, marker: str) -> None:
++        markers = self.extra_markers.setdefault(field, [])
++        if marker not in markers:
++            markers.append(marker)
++
++    def object_word(self) -> str:
++        pronouns = self.data["texts"]["object_pronouns"]
++        return str(pronouns.get(self.value("child_address_form"), self.child))
++
++    def options(self, spec: Any, *, phase: Any = None) -> list[str]:
++        """De keuzes bij een vraag: een vaste lijst, of de Nederlandse labels van een veld van het contract."""
++        if isinstance(spec, list):
++            return [str(option) for option in spec]
++        key = spec["field"]
++        field = self.fields[key]
++        choices = list(field.get("choices", ()))
++        if spec.get("by_phase") and phase is not None:
++            choices = list(field.get("choices_by_phase", {}).get(phase, choices))
++        exclude = set(spec.get("exclude", ()))
++        result = [self.label(key, choice) for choice in choices if choice not in exclude]
++        result += [self.state_label(key, state) for state in spec.get("states", ())]
++        return result
++
++    # --- alle regels ----------------------------------------------------------------------
++
++    def run(self) -> None:
++        self.rule_01()
++        if not any(hit.finding.rule == "IV-01" for hit in self.hits):
++            self.child = typeset.print_text(self.value("child_name"))
++        self.rule_02()
++        self.rule_03()
++        self.rule_04()
++        self.rule_05()
++        self.rule_06()
++        self.rule_07()
++        self.rule_08()
++        self.rule_09()
++        self.rule_10()
++        self.rule_11()
++        self.rule_12()
++        self.rule_13()
++        self.rule_14()
++        self.rule_15()
++        self.rule_17()
++
++    def rule_01(self) -> None:
++        if self.missing("child_name"):
++            self.add("IV-01", "missing")
++            return
++        printed = typeset.print_text(self.value("child_name"))
++        if not printed:
++            # Alleen onzichtbare tekens of losse accenten: na het opschonen staat er geen naam.
++            self.add("IV-01", "missing")
++            return
++        settings = self.data["printable_name"]
++        texts = self.data["texts"]
++        found: set[str] = set()
++        for family in settings["families"]:
++            for style in settings["styles"]:
++                try:
++                    key = fonts.face_key(family, style)
++                except KeyError:
++                    raise ValidationError(f"De regels noemen een onbekend lettertype: {family!r}, {style!r}.") from None
++                found.update(fonts.unprintable_characters(printed, key))
++        shown = [fonts.show_character(char) for char in sorted(found)]
++        if "\n" in printed:
++            shown.append(texts["line_break"])  # een naam staat op één regel
++        if shown:
++            self.add("IV-01", "not_printable", values={"characters": texts["list_comma"].join(shown)})
++
++    def rule_02(self) -> None:
++        spec = self.rules["IV-02"]
++        if self.missing("child_age"):
++            self.add("IV-02", "missing")
++        elif self.value("child_age") in spec["outside_values"]:
++            self.add("IV-02", "outside_pilot")
++
++    def rule_03(self) -> None:
++        spec = self.rules["IV-03"]
++        if self.missing("child_address_form"):
++            self.add("IV-03", "missing", fields=["child_address_form"])
++        elif self.value("child_address_form") == spec["other_value"] and self.missing("child_address_form_other"):
++            self.add("IV-03", "other_without_text", question_key="child_address_form")
++
++    def rule_04(self) -> None:
++        if self.missing("baby_phase"):
++            self.add("IV-04", "missing")
++
++    def rule_05(self) -> None:
++        if self.value("baby_phase") in self.rules["IV-05"]["when_baby_phase"] and self.missing("child_informed"):
++            self.add("IV-05", "missing")
++
++    def rule_06(self) -> None:
++        if self.missing("sibling_kind"):
++            self.add("IV-06", "missing")
++        elif self.value("sibling_kind") in self.rules["IV-06"]["human_values"]:
++            self.add("IV-06", "multiple_or_other")
++
++    def rule_07(self) -> None:
++        if not self.missing("usage_moment"):
++            return
++        phase = self.value("baby_phase")
++        safe = phase == "expected" and self.value("child_informed") == "yes"
++        self.add("IV-07", "missing", question="question_safe_route" if safe else "question", phase=phase)
++
++    def rule_08(self) -> None:
++        spec = self.rules["IV-08"]
++        if not self.answered("family_members"):
++            self.add("IV-08", "no_person_card")
++            return
++        cards = [card for card in self.value("family_members") if isinstance(card, Mapping)]
++        if not any(card.get("kind") == spec["person_kind"] for card in cards):
++            self.add("IV-08", "no_person_card")
++            return
++        incomplete: list[str] = []
++        for card in cards:
++            required = spec["person_required"] if card.get("kind") == spec["person_kind"] else spec["pet_required"]
++            if any(not _filled(card.get(name)) for name in required):
++                incomplete.append(_card_name(card, spec["unnamed_card"]))
++        if incomplete:
++            self.add("IV-08", "incomplete_cards", values={"cards": self.join(incomplete)})
++
++    def rule_09(self) -> None:
++        spec = self.rules["IV-09"]
++        if self.missing("parent_goals"):
++            self.add("IV-09", "missing")
++            return
++        if not self.answered("parent_goals"):
++            return  # 'geen voorkeur' als toestand is een antwoord
++        goals = list(self.value("parent_goals"))
++        real = [goal for goal in goals if goal not in spec["exclusive"]]
++        if len(real) > spec["max_goals"]:
++            self.add("IV-09", "too_many")
++        if real and any(goal in spec["exclusive"] for goal in goals):
++            self.add("IV-09", "no_preference_with_goal")
++
++    def rule_10(self) -> None:
++        reveal = self.data["reveal"]
++        if not self.uninformed():
++            return
++        usage_open = (
++            self.state("usage_moment") in reveal["open_usage_states"]
++            or self.value("usage_moment") in reveal["open_usage_values"]
++        )
++        if usage_open:
++            self.add("IV-10", "reveal_gate")
++
++    def rule_11(self) -> None:
++        spec = self.rules["IV-11"]
++        interpretations = self.value("wish_interpretations") if self.answered("wish_interpretations") else []
++        for field in spec["wish_fields"]:
++            if not self.answered(field):
++                continue
++            text = self.value(field)
++            matching = [
++                item
++                for item in interpretations
++                if isinstance(item, Mapping) and item.get("source_text") == text and item.get("field", field) == field
++            ]
++            if any(item.get("confirmed") is True for item in matching):
++                continue  # de uitleg is bevestigd in de samenvatting (GAP-16a)
++            interpretation = str(matching[0]["interpretation"]) if matching else ""
++            verdict, basis = self.ask_judge("IV-11", {"field": field, "text": text, "interpretation": interpretation})
++            if verdict != spec["trigger_verdict"]:
++                continue
++            label = str(self.fields[field].get("label", field))
++            values = {"label": label, "interpretation": interpretation}
++            if interpretation:
++                self.add("IV-11", "ambiguous", fields=[field, "wish_interpretations"], question_key=field,
++                         values=values, basis=basis, question="question_with_interpretation",
++                         options="options_with_interpretation")
++            else:
++                self.add("IV-11", "ambiguous", fields=[field], question_key=field, values=values, basis=basis)
++
++    def rule_12(self) -> None:
++        spec = self.rules["IV-12"]
++        conflict = self.data["conflict_marker"]
++        for check in spec["checks"]:
++            field = check["field"]
++            if not self.answered(field):
++                continue
++            chosen = list(self.value(field))
++            exclusive = [option for option in check["exclusive"] if option in chosen]
++            others = [option for option in chosen if option in check["conflicts_with"]]
++            if not exclusive or not others:
++                continue
++            self.mark(field, conflict)
++            case = check["case"]
++            values = {"exclusive": self.label(field, exclusive[0])}
++            question, options = "question", "options"
++            if case == "concerns":
++                clauses = spec["concern_clauses"]
++                values["concerns"] = self.data["texts"]["list_and"].join(
++                    clauses.get(option, self.label(field, option)) for option in others
++                )
++                if "nothing_noticed" not in exclusive:
++                    question, options = "question_unknown", "options_unknown"
++            elif case == "goals":
++                values["goals"] = self.join([f"'{self.label(field, option)}'" for option in others])
++            self.add("IV-12", case, fields=[field], question_key=field, values=values, question=question,
++                     options=options)
++
++    def rule_13(self) -> None:
++        spec = self.rules["IV-13"]
++        consents = self.value("illustrative_design_consent") if self.answered("illustrative_design_consent") else []
++        given = [item for item in consents if isinstance(item, Mapping)]
++        yes = {item.get("subject") for item in given if item.get("consent") == spec["covered_by"]}
++        other = {item.get("subject") for item in given if item.get("consent") != spec["covered_by"]}
++
++        def covered(subject: Any) -> bool:
++            return isinstance(subject, str) and subject in yes and subject not in other
++
++        labels = spec["feature_labels"]
++
++        def described(name: str, missing: Sequence[str]) -> str:
++            return f"{name} ({self.join([labels[feature] for feature in missing])})"
++
++        subjects: list[str] = []
++        child_missing = [feature for feature in spec["features"] if not self.answered(f"appearance.{feature}")]
++        if child_missing and not covered(spec["child_subject"]):
++            subjects.append(described(self.child, child_missing))
++        for card in self.cards(spec["card_sources"]):
++            appearance = card.get("appearance") if isinstance(card.get("appearance"), Mapping) else {}
++            missing = [
++                feature
++                for feature in spec["features"]
++                if not (
++                    isinstance(appearance.get(feature), Mapping)
++                    and self.has_value.get(appearance[feature].get("state"), False)
++                )
++            ]
++            if missing and not covered(card.get("id")):
++                subjects.append(described(_card_name(card, self.rules["IV-08"]["unnamed_card"]), missing))
++        if subjects:
++            self.add("IV-13", "missing_consent", values={"subjects": self.join(subjects)})
++
++    def rule_14(self) -> None:
++        spec = self.rules["IV-14"]
++        texts = self.free_texts()
++        kinds: list[str] = []
++        fields: list[str] = []
++        checks = [
++            (check["label"], re.compile(check["pattern"], re.IGNORECASE if check.get("ignore_case") else 0))
++            for check in spec["code_checks"]
++        ]
++        words = [re.escape(word) for word in [*spec["medical_words"], *spec["medical_phrases"]]]
++        checks.append((spec["medical_label"], re.compile(r"\b(?:" + "|".join(words) + r")\b", re.IGNORECASE)))
++        for key, text in texts:
++            for label, pattern in checks:
++                if pattern.search(text):
++                    if label not in kinds:
++                        kinds.append(label)
++                    if key not in fields:
++                        fields.append(key)
++        if kinds:
++            self.add("IV-14", "code_check", fields=fields, question_key=fields[0],
++                     values={"kinds": self.join(kinds)})
++            return
++        if not texts:
++            return
++        verdict, basis = self.ask_judge(
++            "IV-14", {"texts": [{"question_key": key, "text": text} for key, text in texts]}
++        )
++        if verdict == spec["trigger_verdict"]:
++            keys = list(dict.fromkeys(key for key, _ in texts))
++            self.add("IV-14", "judgement", fields=keys, question_key="", basis=basis)
++
++    def rule_15(self) -> None:
++        spec = self.rules["IV-15"]
++        confirmed = self.payload.get("summary_confirmed") is True
++        digest = self.payload.get("summary_content_hash")
++        if not confirmed:
++            case = "not_confirmed"
++        elif not digest:
++            case = "hash_missing"
++        elif digest != sha256_json(self.answers):
++            case = "hash_mismatch"
++        else:
++            return
++        undecided = self.state("usage_moment") in self.data["reveal"]["undecided_usage_states"]
++        safe = self.value("baby_phase") == "expected" and self.value("child_informed") == "yes" and undecided
++        fill = {"child": self.child, "object": self.object_word()}
++        case_spec = spec["cases"][case]
++        finding = IntakeFinding(
++            rule="IV-15",
++            effect=case_spec["effect"],
++            fields=tuple(spec["fields"]),
++            question_key=spec["question_key"],
++            message=_fill(case_spec["message"], fill),
++            basis="deterministic",
++        )
++        question = {
++            "rule": "IV-15",
++            "question_key": spec["question_key"],
++            "text": _fill(spec["question_safe_route" if safe else "question"], fill),
++            "options": [str(option) for option in spec["options"]],
++        }
++        self.hits.append(_Hit(finding, question))
++
++    def rule_17(self) -> None:
++        spec = self.rules["IV-17"]
++        conflict = self.data["conflict_marker"]
++        phase, usage = self.value("baby_phase"), self.value("usage_moment")
++        usage_field = self.fields["usage_moment"]
++        # (a) het gebruiksmoment hoort niet bij de babyfase
++        allowed = usage_field.get("choices_by_phase", {}).get(phase)
++        if phase is not None and usage is not None and allowed is not None and usage not in allowed:
++            self.add("IV-17", "usage_not_in_phase", fields=["usage_moment", "baby_phase"],
++                     values={"usage": self.label("usage_moment", usage), "phase": self.label("baby_phase", phase)},
++                     phase=phase)
++        # (b) het kind weet het al, maar het boek zou het nieuws vertellen (GAP-04)
++        if phase == "expected" and self.value("child_informed") == "yes" and usage == spec["tell_news"]:
++            self.add("IV-17", "tell_news_but_informed", fields=["usage_moment", "child_informed"], phase=phase)
++        # (c) broertje tegenover zusje (GAP-30)
++        sibling = self.value("sibling_kind")
++        words = spec["sibling_words"].get(sibling, []) if isinstance(sibling, str) else []
++        if words:
++            pattern = re.compile(r"\b(" + "|".join(re.escape(word) for word in words) + r")\b", re.IGNORECASE)
++            for key, text in self.free_texts():
++                match = pattern.search(text)
++                if match:
++                    self.add("IV-17", "sibling_word_conflict", fields=["sibling_kind", key],
++                             values={"kind": self.label("sibling_kind", sibling), "word": match.group(1).lower()})
++                    break
++        # (d) het doel 'nieuws ontdekken' past niet (GAP-09)
++        news = spec["discover_news"]
++        if self.answered("parent_goals") and news["goal"] in self.value("parent_goals") and self.news_known():
++            fits = phase in news["baby_phase"] and self.uninformed() and usage in news["usage_moment"]
++            if not fits:
++                self.add("IV-17", "discover_news_mismatch",
++                         fields=["parent_goals", "baby_phase", "child_informed", "usage_moment"])
++        # (e) beleving ingevuld terwijl het kind het nog niet (zeker) weet: markeren
++        if self.uninformed():
++            filled = [key for key in spec["cases"]["feelings_not_informed"]["fields"] if self.answered(key)]
++            if filled:
++                for key in filled:
++                    self.mark(key, conflict)
++                self.add("IV-17", "feelings_not_informed", fields=filled)
++            if self.answered("baby_knowledge") and spec["joins_family"] in self.value("baby_knowledge"):
++                self.mark("baby_knowledge", conflict)
++                self.add("IV-17", "joins_family_not_informed")
++        # (f) twee kaarten met dezelfde rol en dezelfde aanspreeknaam
++        if self.answered("family_members"):
++            seen: set[tuple[str, str]] = set()
++            for card in self.value("family_members"):
++                if not isinstance(card, Mapping) or not _filled(card.get("role")) or not _filled(
++                    card.get("called_by_child")
++                ):
++                    continue
++                pair = (card["role"].strip().casefold(), card["called_by_child"].strip().casefold())
++                if pair in seen:
++                    self.mark("family_members", conflict)
++                    self.add("IV-17", "duplicate_cards")
++                    break
++                seen.add(pair)
++
++    def news_known(self) -> bool:
++        """Is alles bekend om te zien of 'nieuws ontdekken' past? Anders vragen IV-04, IV-05 en IV-07 eerst."""
++        if not self.answered("baby_phase") or self.missing("usage_moment"):
++            return False
++        return self.value("baby_phase") != "expected" or not self.missing("child_informed")
++
++    # --- hulpmiddelen ---------------------------------------------------------------------
++
++    def ask_judge(self, rule: str, facts: Mapping[str, Any]) -> tuple[str, str]:
++        settings = self.data["judgement"]["rules"][rule]
++        result = self.judge(rule, facts)
++        if not isinstance(result, Mapping):
++            raise ValidationError(f"Het oordeel voor {rule} is geen object met 'verdict' en 'basis'.")
++        verdict, basis = result.get("verdict"), result.get("basis")
++        if verdict not in settings["verdicts"]:
++            raise ValidationError(
++                f"Het oordeel voor {rule} is ongeldig: {_brief(verdict)} (verwacht {' of '.join(settings['verdicts'])})."
++            )
++        if basis not in _JUDGE_BASES:
++            raise ValidationError(
++                f"Een oordeel voor {rule} berust op een nepdienst of een model ({' of '.join(_JUDGE_BASES)}), "
++                f"niet op {_brief(basis)}."
++            )
++        return str(verdict), str(basis)
++
++    def join(self, items: Sequence[str]) -> str:
++        texts = self.data["texts"]
++        items = list(items)
++        if len(items) <= 1:
++            return "".join(items)
++        return texts["list_comma"].join(items[:-1]) + texts["list_and"] + items[-1]
++
++    def cards(self, sources: Sequence[str]) -> list[Mapping[str, Any]]:
++        """De kaarten van vraaggroep 6 (``family_members``) en het huisdier van vraaggroep 15 (``pet``)."""
++        cards: list[Mapping[str, Any]] = []
++        for source in sources:
++            if not self.answered(source):
++                continue
++            value = self.value(source)
++            if isinstance(value, Mapping):
++                cards.append(value)
++            elif isinstance(value, list):
++                cards.extend(card for card in value if isinstance(card, Mapping))
++        return cards
++
++    def free_texts(self) -> list[tuple[str, str]]:
++        """Alle vrije tekst van de inzending, als (veld, tekst), in de volgorde van het contract, zonder dubbele."""
++        found: list[tuple[str, str]] = []
++        seen: set[str] = set()
++
++        def collect(key: str, text: Any) -> None:
++            if isinstance(text, str) and text.strip() and text not in seen:
++                seen.add(text)
++                found.append((key, text))
++
++        for key, field in self.fields.items():
++            answer = self.answers.get(key)
++            if not isinstance(answer, Mapping):
++                continue
++            collect(key, answer.get("source_text"))
++            if self.has_value.get(answer.get("state"), False):
++                for text in self.texts_in(field, answer.get("value")):
++                    collect(key, text)
++        return found
++
++    def texts_in(self, spec: Mapping[str, Any], value: Any) -> list[str]:
++        """De tekst in een waarde, volgens de soorten van het contract (tekst, objecten, lijsten, antwoorden)."""
++        kind = spec.get("type")
++        if kind in ("text", "long"):
++            return [value] if isinstance(value, str) else []
++        if kind == "object" and isinstance(value, Mapping):
++            return self.texts_in_shape(self.contract["shapes"][spec["shape"]], value)
++        if kind == "list" and isinstance(value, list):
++            shape = self.contract["shapes"][spec["shape"]]
++            return [text for item in value if isinstance(item, Mapping) for text in self.texts_in_shape(shape, item)]
++        if kind == "answers" and isinstance(value, Mapping):
++            result: list[str] = []
++            for name, nested in value.items():
++                target = spec["fields"].get(name)
++                if target is None or not isinstance(nested, Mapping):
++                    continue
++                if isinstance(nested.get("source_text"), str):
++                    result.append(nested["source_text"])
++                if self.has_value.get(nested.get("state"), False):
++                    result += self.texts_in(self.fields[target], nested.get("value"))
++            return result
++        return []
++
++    def texts_in_shape(self, shape: Mapping[str, Any], value: Mapping[str, Any]) -> list[str]:
++        result: list[str] = []
++        for name, spec in shape["properties"].items():
++            if name in value:
++                result += self.texts_in(spec, value[name])
++        return result
++
++    # --- het genormaliseerde document -----------------------------------------------------
++
++    def mark_emptied_fields(self, previous: Sequence[tuple[int, Mapping[str, Any]]]) -> None:
++        """PL-14: een veld dat nu leeg is en in een eerdere versie een antwoord had (spec 01 §3.5)."""
++        rules = self.data["version_rules"]
++        for key, field in self.fields.items():
++            if field.get("derived") or self.state(key) not in rules["empty_states"]:
++                continue
++            for version, payload in previous:  # de nieuwste eerdere versie eerst
++                answers = payload.get("answers") if isinstance(payload, Mapping) else None
++                answer = answers.get(key) if isinstance(answers, Mapping) else None
++                if isinstance(answer, Mapping) and answer.get("state") in rules["earlier_value_states"]:
++                    self.emptied[key] = version
++                    label = str(field.get("label", key))
++                    self.hits.append(
++                        _Hit(
++                            IntakeFinding(
++                                rule=rules["rule"],
++                                effect=rules["effect"],
++                                fields=(key,),
++                                question_key=key,
++                                message=_fill(rules["message"], {"label": label, "version": str(version)}),
++                                basis="deterministic",
++                            ),
++                            None,
++                        )
++                    )
++                    break
++
++    def normalized_fields(self) -> dict:
++        rules = self.data["version_rules"]
++        derived = self.data["derived"]
++        result: dict[str, dict] = {}
++        for key, field in self.fields.items():
++            if field.get("derived"):
++                result[key] = self.derived_field(key, derived.get(key))
++                continue
++            answer = self.answers.get(key) if isinstance(self.answers.get(key), Mapping) else {}
++            markers = list(answer.get("markers", []))
++            for marker in self.extra_markers.get(key, []):
++                if marker not in markers:
++                    markers.append(marker)
++            entry = {
++                "state": self.state(key),
++                "value": copy.deepcopy(answer["value"]) if self.answered(key) else None,
++                "source_text": str(answer.get("source_text", "")),
++                "markers": markers,
++            }
++            if key in self.emptied:
++                entry["state"] = rules["state"]
++                if rules["marker"] not in markers:
++                    markers.append(rules["marker"])
++            result[key] = entry
++        for key in self.data["summary_fields"]:
++            present = key in self.payload
++            result[key] = {
++                "state": "answered" if present else "not_answered",
++                "value": copy.deepcopy(self.payload[key]) if present else None,
++                "source_text": "",
++                "markers": [],
++            }
++        return result
++
++    def derived_field(self, key: str, rule: Mapping[str, Any] | None) -> dict:
++        """Een veld dat de engine zelf afleidt (``concerns_basis``): uit de antwoorden, nooit uit de inzending."""
++        entry = {"state": "not_applicable", "value": None, "source_text": "", "markers": []}
++        if rule is None:
++            return entry
++        source = rule["from"]
++        if self.answered(source) and any(option in rule["substantive"] for option in self.value(source)):
++            # observed als de baby geboren is of het kind het weet (intake_contract@1.1, concerns_basis)
++            observed = any(self.value(name) in values for name, values in rule["observed_when"].items())
++            entry["state"] = "answered"
++            entry["value"] = rule["observed"] if observed else rule["otherwise"]
++        return entry
++
++    def questions(self) -> tuple[dict, ...]:
++        """Per open punt (``question_key``) één vraag: die van de eerste regel in ``question_order``."""
++        order = list(self.data["question_order"])
++        chosen: dict[str, tuple[int, int, dict]] = {}
++        for index, hit in enumerate(self.hits):
++            if hit.question is None:
++                continue
++            rank = order.index(hit.finding.rule) if hit.finding.rule in order else len(order)
++            key = hit.question["question_key"]
++            if key not in chosen or (rank, index) < chosen[key][:2]:
++                chosen[key] = (rank, index, hit.question)
++        return tuple(entry[2] for entry in sorted(chosen.values(), key=lambda entry: entry[:2]))
++
++
++def _filled(value: Any) -> bool:
++    return isinstance(value, str) and bool(value.strip())
++
++
++def _card_name(card: Mapping[str, Any], unnamed: str) -> str:
++    """Hoe een kaart in een vraag heet: bij een persoon de aanspreeknaam, bij een huisdier de naam."""
++    order = ("name", "role", "called_by_child") if card.get("kind") == "pet" else ("called_by_child", "role", "name")
++    for name in order:
++        if _filled(card.get(name)):
++            return str(card[name]).strip()
++    return unnamed
++
++
++def _fill(template: str, values: Mapping[str, str]) -> str:
++    """Vul ``{naam}`` in, in één keer: een ingevulde waarde wordt nooit zelf weer ingevuld."""
++
++    def swap(match: re.Match[str]) -> str:
++        name = match.group(1)
++        if name not in values:
++            raise ValidationError(f"Een tekst van de regels gebruikt een onbekend invulveld {{{name}}}.")
++        return str(values[name])
++
++    return _PLACEHOLDER.sub(swap, template)
++
++
++def _brief(value: Any) -> str:
++    """Een waarde kort en veilig in een melding (ook een half teken blijft leesbaar)."""
++    text = repr(value)
++    if len(text) > _MAX_SHOWN:
++        text = text[: _MAX_SHOWN - 1] + "…"
++    return text.encode("utf-8", "backslashreplace").decode("utf-8")
++
++
++# ----------------------------------------------------------------------------
++# Het nagebootste oordeel (alleen proefproducties)
++# ----------------------------------------------------------------------------
++
++#: IV-11: woorden die een grens trekken, en woorden over de toon (ontwerp §8.2).
++_BOUNDARY_WORDS = frozenset({"niet", "geen", "zonder", "vermijd", "hoeft"})
++_TONE_WORDS = frozenset({
++    "vrolijk", "grappig", "leuk", "spannend", "eng", "rustig", "luchtig", "verhaal", "houden", "te", "wel",
++    "gewoon", "graag", "een", "en",
++})
++#: IV-11 bij 'zeker meenemen': alleen een wens die het kind iets oplegt, vraagt een uitleg (spec 01 §7.9).
++_IMPOSING_WORDS = frozenset({"moet", "moeten", "mag", "mogen"})
++#: IV-14: woorden die naar een mens gaan (ontwerp §8.2).
++_SENSITIVE_WORDS = frozenset({
++    "overleden", "overlijden", "dood", "miskraam", "scheiding", "gescheiden", "mishandeling",
++})
++_WORD = re.compile(r"[^\W\d_]+")
++
++
++def mock_judgement(request: TextRequest, context: CallContext) -> dict:
++    """MOCK – het nagebootste oordeel voor taak ``intake_judgement``: een woordenlijstje, geen taalmodel.
++
++    IV-11: een wens is ambigu als hij een grens trekt (``niet``, ``geen``, ``zonder``, ``vermijd``, ``hoeft``) én
++    een woord bevat buiten de toonwoordenlijst; bij ``must_include`` alleen als hij het kind ook iets oplegt
++    (``moet``, ``mag``; spec 01 §7.9). IV-14: gevoelig als de tekst een woord uit een vaste lijst bevat. Het
++    antwoord zegt dat het gesimuleerd is. Een gegeven uitleg verandert het oordeel niet (die telt pas als de ouder
++    hem bevestigde, en dan vraagt de stap geen oordeel).
++    """
++    if not isinstance(request, TextRequest) or not request.messages:
++        raise ValueError("mock_judgement verwacht een tekstvraag met een invoerblok.")
++    facts = decode_input(request.messages[-1].text)
++    if not isinstance(facts, dict):
++        raise ValueError("mock_judgement: de invoer is geen object.")
++    rule = facts.get("rule")
++    if rule == "IV-11":
++        words = {word.lower() for word in _WORD.findall(str(facts.get("text", "")))}
++        boundary = bool(words & _BOUNDARY_WORDS)
++        outside = bool(words - _TONE_WORDS - _BOUNDARY_WORDS)
++        ambiguous = boundary and outside
++        if facts.get("field") == "must_include":
++            ambiguous = ambiguous and bool(words & _IMPOSING_WORDS)
++        reason = (
++            "MOCK – gesimuleerd oordeel, geen taalmodel: "
++            + ("de wens trekt een grens die meer dan de toon raakt." if ambiguous else "de wens gaat over de toon.")
++        )
++        return {"verdict": "ambiguous" if ambiguous else "clear", "reason": reason}
++    if rule == "IV-14":
++        texts = facts.get("texts", [])
++        words = {
++            word.lower()
++            for item in texts if isinstance(item, dict)
++            for word in _WORD.findall(str(item.get("text", "")))
++        }
++        sensitive = bool(words & _SENSITIVE_WORDS)
++        reason = (
++            "MOCK – gesimuleerd oordeel, geen taalmodel: "
++            + ("een woord van de lijst met gevoelige onderwerpen." if sensitive else "geen woord van de lijst.")
++        )
++        return {"verdict": "sensitive" if sensitive else "safe", "reason": reason}
++    raise ValueError(f"mock_judgement kent regel {rule!r} niet (alleen IV-11 en IV-14).")
++
++
++# ----------------------------------------------------------------------------
++# De stap intake_validate
++# ----------------------------------------------------------------------------
++
++
++def _step_rules(ctx: StepContext) -> tuple[Standard, Standard]:
++    return ctx.standards.get("intake_contract"), ctx.standards.get("intake_rules")
++
++
++def _decisions(ctx: StepContext, data: Mapping[str, Any]) -> list[ArtifactRecord]:
++    """De besluiten ``resolve_open_decision`` van een mens voor deze stap in deze productie (oudste eerst)."""
++    settings = data["human_decisions"]
++    result: list[ArtifactRecord] = []
++    for record in ctx.backend.artifacts.list(ctx.project_id, kind="human_decision", job_id=ctx.job_id):
++        content = record.content
++        if not isinstance(content, Mapping) or content.get("kind") != settings["kind"]:
++            continue
++        details = content.get("data")
++        if not isinstance(details, Mapping):
++            continue
++        if details.get("step_key") != ctx.step_key or details.get("scope", "") != ctx.scope:
++            continue
++        result.append(record)
++    return result
++
++
++def _submission_versions(ctx: StepContext) -> tuple[Any, list[Any]]:
++    job = ctx.backend.production.get_job(ctx.job_id)
++    submission = ctx.backend.intake.get(job.submission_id)
++    if submission.project_id != ctx.project_id:
++        raise ValidationError("De inzending van deze productie hoort bij een ander project.")
++    versions = ctx.backend.intake.for_identity(submission.source, submission.external_id)
++    return submission, [item for item in versions if item.id != submission.id]
++
++
++def _validate_inputs(ctx: StepContext) -> list[InputRef]:
++    """De invoer (ontwerp §6.2): de inzending en haar lagere versies, de twee standaarden, de rol van de
++    redacteur, in een proefproductie het mockzaad, en de besluiten van een mens voor deze stap."""
++    contract, rules = _step_rules(ctx)
++    submission, others = _submission_versions(ctx)
++    lower = sorted((item for item in others if item.intake_version < submission.intake_version),
++                   key=lambda item: item.intake_version)
++    refs = [InputRef("submission", f"v{item.intake_version}", item.id, item.payload_sha256)
++            for item in [*lower, submission]]
++    refs.append(InputRef("standard", "intake_contract", None, contract.sha256))
++    refs.append(InputRef("standard", "intake_rules", None, rules.sha256))
++    refs.append(config_part(ctx.config, "roles.editor"))
++    if ctx.is_mock:
++        refs.append(config_part(ctx.config, "mock.seed"))
++    for record in _decisions(ctx, rules.data):
++        refs.append(InputRef("human_decision", "resolve_open_decision", record.id, record.content_sha256))
++    return refs
++
++
++def _gateway_judge(ctx: StepContext, data: Mapping[str, Any]) -> tuple[Judge, list[str]]:
++    """Het oordeel via de gateway (rol ``editor``); de tweede waarde verzamelt de basis van elk oordeel."""
++    settings = data["judgement"]
++    used: list[str] = []
++
++    def judge(rule: str, facts: Mapping[str, Any]) -> Mapping[str, Any]:
++        spec = settings["rules"][rule]
++        verdicts = list(spec["verdicts"])
++        request = TextRequest(
++            task=settings["task"],
++            system=spec["system"],
++            messages=(Message("user", encode_input({"rule": rule, **facts})),),
++            json_schema={
++                "type": "object",
++                "properties": {"verdict": {"type": "string", "enum": verdicts}, "reason": {"type": "string"}},
++                "required": ["verdict", "reason"],
++                "additionalProperties": False,
++            },
++            max_tokens=int(settings["max_tokens"]),
++            metadata={"rule": rule},
++        )
++        purpose = _fill(spec["purpose"], {"field": str(facts.get("field", ""))})
++        result = ctx.gateway.text(request, role=settings["role"], purpose=purpose, sequence=0)
++        if result.is_mock != ctx.is_mock:
++            raise ValidationError(
++                "De gateway gaf een nepantwoord in een echte productie (of andersom); het oordeel wordt niet gebruikt."
++            )
++        answer = result.response.data if isinstance(result.response.data, Mapping) else {}
++        basis = "simulated" if result.is_mock else "model_judgement"
++        used.append(basis)
++        return {
++            "verdict": answer.get("verdict"),
++            "basis": basis,
++            "call_id": result.call_id,
++            "reason": str(answer.get("reason", "")),
++        }
++
++    return judge, used
++
++
++def _weakest(bases: Sequence[str]) -> str:
++    return min(["deterministic", *bases], key=_BASIS_ORDER.index)
++
++
++def _apply_decisions(outcome: IntakeOutcome, records: Sequence[ArtifactRecord], data: Mapping[str, Any]) -> IntakeOutcome:
++    """Een mens besliste door te gaan (``resolve_open_decision``, antwoord ``proceed`` per regel): die STOP-MENS
++    wordt een markering met basis ``human``. De rest blijft zoals ``validate`` hem gaf."""
++    settings = data["human_decisions"]
++    answers: dict[str, tuple[Any, int]] = {}
++    for record in records:
++        given = record.content["data"].get("answers")
++        if isinstance(given, Mapping):
++            for rule, answer in given.items():
++                answers[str(rule)] = (answer, record.id)
++    if not answers:
++        return outcome
++    findings: list[IntakeFinding] = []
++    for finding in outcome.findings:
++        decision = answers.get(finding.rule)
++        if (
++            finding.effect == "STOP-MENS"
++            and finding.rule in settings["overridable"]
++            and decision is not None
++            and decision[0] == settings["answer"]
++        ):
++            finding = replace(
++                finding,
++                effect="MARK",
++                basis="human",
++                message=_fill(settings["message"], {"message": finding.message, "decision_id": str(decision[1])}),
++            )
++        findings.append(finding)
++    result, block_reason = _outcome_of(findings, data)
++    normalized = {
++        **outcome.normalized,
++        "findings": [_finding_entry(finding) for finding in findings],
++        "outcome": result,
++    }
++    return IntakeOutcome(result, normalized, outcome.questions, tuple(findings), block_reason)
++
++
++def _validate_run(ctx: StepContext) -> StepResult:
++    if ctx.run_id is None:
++        raise ValidationError("De stap intake_validate loopt alleen binnen een lopende uitvoering (run_id).")
++    contract, rules = _step_rules(ctx)
++    submission, others = _submission_versions(ctx)
++    earlier = [
++        {"source": item.source, "external_id": item.external_id, "intake_version": item.intake_version,
++         "payload": item.payload}
++        for item in others
++    ]
++    judge, bases = _gateway_judge(ctx, rules.data)
++    outcome = validate(
++        submission.payload,
++        submission_id=submission.id,
++        intake_version=submission.intake_version,
++        contract=contract,
++        rules=rules,
++        judge=judge,
++        identity=(submission.source, submission.external_id),
++        earlier=earlier,
++    )
++    outcome = _apply_decisions(outcome, _decisions(ctx, rules.data), rules.data)
++    sources = _validate_inputs(ctx)
++    normalized = ctx.save_artifact("intake_normalized", outcome.normalized, basis=_weakest(bases), sources=sources)
++    outputs: dict[str, Any] = {"intake_normalized_id": normalized.id, "outcome": outcome.outcome}
++    if outcome.outcome == "pass":
++        return StepResult("succeeded", outputs=outputs)
++    rules_hit = sorted({finding.rule for finding in outcome.findings if finding.effect != "MARK"})
++    if outcome.outcome == "needs_input":
++        questions = [dict(question) for question in outcome.questions]
++        request = ctx.save_artifact(
++            "clarification_request",
++            {"submission_id": submission.id, "questions": questions},
++            basis="deterministic",
++            sources=[InputRef("artifact", "intake_normalized", normalized.id, normalized.content_sha256)],
++        )
++        outputs["clarification_request_id"] = request.id
++        return StepResult(
++            "waiting_input",
++            outputs=outputs,
++            reason="clarification_needed",
++            message=f"De intake is niet compleet ({', '.join(rules_hit)}): er staan vragen klaar voor de ouder.",
++            detail={"questions": questions, "rules": rules_hit},
++        )
++    if outcome.block_reason == "sensitive_content":
++        return StepResult(
++            "blocked",
++            outputs=outputs,
++            reason="sensitive_content",
++            message="Mogelijk gevoelige inhoud in de vrije tekst (IV-14); een mens kijkt ernaar.",
++            detail={"rules": rules_hit},
++        )
++    return StepResult(
++        "blocked",
++        outputs=outputs,
++        reason="needs_human_decision",
++        message=f"De intake vraagt om een mens ({', '.join(rules_hit)}).",
++        detail={"cause": "stop_human", "rules": rules_hit},
++    )
++
++
++VALIDATE_STEP: StepDefinition = StepDefinition(
++    step_key="intake_validate",
++    scope_kinds=("",),
++    handler_version="1",
++    inputs=_validate_inputs,
++    run=_validate_run,
++)
+diff --git a/src/kinderboek/engine/standards/data/intake_rules@1.1.json b/src/kinderboek/engine/standards/data/intake_rules@1.1.json
+new file mode 100644
+index 0000000..61a1639
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/intake_rules@1.1.json
+@@ -0,0 +1,956 @@
++{
++  "key": "intake_rules",
++  "version": "1.1",
++  "status": "provisional",
++  "source": "docs/specs/01-intake-en-personalisatie.md §3.2-3.6, §7.9 en §8.1 (GAP-04, GAP-06, GAP-08, GAP-09, GAP-12, GAP-16, GAP-17, GAP-19, GAP-23, GAP-30, GAP-31, GAP-33); docs/ONTWERP-PRODUCTIE-ENGINE.md §4.9 en §8.2. Voorstellen uit spec 01, niet uit Notion bevestigd; nog door geen mens nagekeken.",
++  "data": {
++    "contract": {
++      "key": "intake_contract",
++      "version": "1.1"
++    },
++    "notes": [
++      "De regels IV-01 t/m IV-17 van spec 01 §3.2, met de voorstellen uit spec 01 §3.3-3.6 en de gaten GAP-04, GAP-06, GAP-08, GAP-09, GAP-12, GAP-16, GAP-17, GAP-19, GAP-23, GAP-30 en GAP-33. Het machineleesbare bestand is nog door geen mens nagekeken (status provisional).",
++      "Effect per uitkomst: STOP-VRAAG en NO_PRODUCTION = needs_input (een vraag aan de ouder; het antwoord komt als nieuwe intakeversie), STOP-MENS = blocked (een mens beslist), MARK = markeren en doorgaan, REFUSE = de invoer wordt geweigerd (ValidationError).",
++      "Per open punt hooguit één vraag (spec 01 §3.6): per question_key telt de eerste regel in question_order.",
++      "Of een wens ambigu is (IV-11) en of vrije tekst gevoelig is (IV-14) is een oordeel van een model of een mens (spec 01 §3.2, GAP-16). De controle met gewone code van IV-14 (GAP-16b) gaat altijd eerst; een treffer gaat zonder modelaanroep naar een mens.",
++      "Teksten met {child} gebruiken de roepnaam (of 'jullie kind'); {object} is 'hem' bij hij, 'haar' bij zij en anders de naam (spec 01 GAP-31). Meldingen herhalen nooit de vrije tekst van de ouder."
++    ],
++    "effects": {
++      "STOP-VRAAG": {
++        "outcome": "needs_input",
++        "label": "stoppen en de ouder één gerichte vraag stellen"
++      },
++      "NO_PRODUCTION": {
++        "outcome": "needs_input",
++        "label": "geen productie zonder geldige bevestiging"
++      },
++      "STOP-MENS": {
++        "outcome": "blocked",
++        "label": "stoppen; een mens beslist"
++      },
++      "MARK": {
++        "outcome": "pass",
++        "label": "markeren en doorgaan"
++      },
++      "REFUSE": {
++        "outcome": "refused",
++        "label": "de invoer weigeren"
++      }
++    },
++    "outcome_severity": [
++      "pass",
++      "needs_input",
++      "blocked"
++    ],
++    "block_reasons": {
++      "IV-14": "sensitive_content",
++      "default": "needs_human_decision"
++    },
++    "question_order": [
++      "IV-01",
++      "IV-02",
++      "IV-03",
++      "IV-04",
++      "IV-05",
++      "IV-06",
++      "IV-10",
++      "IV-12",
++      "IV-07",
++      "IV-17",
++      "IV-08",
++      "IV-09",
++      "IV-11",
++      "IV-13",
++      "IV-15"
++    ],
++    "missing_states": {
++      "child_name": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "child_age": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "child_address_form": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "child_address_form_other": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "baby_phase": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "child_informed": [
++        "not_answered",
++        "not_applicable"
++      ],
++      "sibling_kind": [
++        "not_answered",
++        "not_applicable"
++      ],
++      "usage_moment": [
++        "not_answered",
++        "not_applicable"
++      ],
++      "family_members": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "parent_goals": [
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ]
++    },
++    "texts": {
++      "child_placeholder": "jullie kind",
++      "object_pronouns": {
++        "he": "hem",
++        "she": "haar"
++      },
++      "safe_route": "een boek ter voorbereiding tijdens de zwangerschap, waarin de geboorte niet als feit staat",
++      "list_and": " en ",
++      "list_comma": ", ",
++      "line_break": "een regeleinde"
++    },
++    "printable_name": {
++      "families": [
++        "eb_garamond",
++        "andika"
++      ],
++      "styles": [
++        "regular",
++        "italic",
++        "bold"
++      ],
++      "source": "spec 01 GAP-12: de roepnaam moet met het lettertype van het boek te drukken zijn; dat wordt al bij de intake gecontroleerd. Bij de intake ligt het lettertype van het boek nog niet vast, dus telt elke familie en stijl die een boek kan gebruiken."
++    },
++    "reveal": {
++      "uninformed_values": [
++        "no",
++        "unclear"
++      ],
++      "uninformed_states": [
++        "unknown"
++      ],
++      "open_usage_states": [
++        "not_decided",
++        "unknown",
++        "not_answered",
++        "not_applicable"
++      ],
++      "open_usage_values": [
++        "whole_transition"
++      ],
++      "undecided_usage_states": [
++        "not_decided",
++        "unknown"
++      ]
++    },
++    "rules": {
++      "IV-01": {
++        "title": "Roepnaam",
++        "fields": [
++          "child_name"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-01; GAP-12",
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "De roepnaam van het kind ontbreekt.",
++            "question": "Hoe heet jullie kind? Schrijf de roepnaam zoals die in het boek moet staan.",
++            "options": []
++          },
++          "not_printable": {
++            "effect": "STOP-VRAAG",
++            "message": "De roepnaam bevat iets wat het boek niet kan drukken: {characters} (spec 01 GAP-12). Er wordt niets vervangen of weggelaten.",
++            "question": "De roepnaam bevat iets wat we niet kunnen drukken ({characters}). Hoe schrijven we de naam met gewone letters?",
++            "options": []
++          }
++        }
++      },
++      "IV-02": {
++        "title": "Leeftijd",
++        "fields": [
++          "child_age"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-02; GAP-08",
++        "outside_values": [
++          "other"
++        ],
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "De leeftijd van het kind ontbreekt.",
++            "question": "Hoe oud is {child}?",
++            "options": {
++              "field": "child_age"
++            }
++          },
++          "outside_pilot": {
++            "effect": "STOP-MENS",
++            "message": "De leeftijd valt buiten de pilot van 2 tot en met 5 jaar ('anders'); een mens beoordeelt of dit boek past (handmatige scopebeoordeling)."
++          }
++        }
++      },
++      "IV-03": {
++        "title": "Aanspreekvorm",
++        "fields": [
++          "child_address_form",
++          "child_address_form_other"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-03",
++        "other_value": "other",
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "De aanspreekvorm ontbreekt; die wordt nooit afgeleid.",
++            "question": "Hoe noemen we {child} in het verhaal: hij, zij, die, alleen bij de naam, of anders?",
++            "options": {
++              "field": "child_address_form"
++            }
++          },
++          "other_without_text": {
++            "effect": "STOP-VRAAG",
++            "message": "Bij de aanspreekvorm is 'anders' gekozen zonder te zeggen welke vorm.",
++            "question": "Jullie kozen 'anders' als aanspreekvorm. Welke vorm gebruiken we voor {child}?",
++            "options": []
++          }
++        }
++      },
++      "IV-04": {
++        "title": "Babyfase",
++        "fields": [
++          "baby_phase"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-04",
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "Het ontbreekt of de baby al geboren is of nog op komst.",
++            "question": "Is de baby al geboren, of is de baby nog op komst?",
++            "options": {
++              "field": "baby_phase"
++            }
++          }
++        }
++      },
++      "IV-05": {
++        "title": "Weet het kind het al",
++        "fields": [
++          "child_informed"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-05",
++        "when_baby_phase": [
++          "expected"
++        ],
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "De baby is op komst, maar het ontbreekt of {child} het al weet ('niet duidelijk' is wel een antwoord).",
++            "question": "Weet {child} al dat er een baby komt?",
++            "options": {
++              "field": "child_informed"
++            }
++          }
++        }
++      },
++      "IV-06": {
++        "title": "Broertje of zusje",
++        "fields": [
++          "sibling_kind"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-06; GAP-08",
++        "human_values": [
++          "multiple_or_other"
++        ],
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "Het ontbreekt of het een broertje of een zusje wordt ('onbekend' is wel een antwoord).",
++            "question": "Wordt het een broertje of een zusje, of weten jullie het (nog) niet?",
++            "options": {
++              "field": "sibling_kind",
++              "states": [
++                "unknown"
++              ]
++            }
++          },
++          "multiple_or_other": {
++            "effect": "STOP-MENS",
++            "message": "Een meerling of een andere situatie: een mens beoordeelt of dit boek past (handmatige scopebeoordeling)."
++          }
++        }
++      },
++      "IV-07": {
++        "title": "Gebruiksmoment",
++        "fields": [
++          "usage_moment"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-07; §3.3",
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "Het gebruiksmoment ontbreekt ('weet nog niet' is wel een antwoord).",
++            "question": "Wanneer willen jullie het boek gebruiken?",
++            "question_safe_route": "Wanneer willen jullie het boek gebruiken? Weten jullie het nog niet, dan kiezen we de veilige route: een boek ter voorbereiding tijdens de zwangerschap, waarin de geboorte niet als feit staat.",
++            "options": {
++              "field": "usage_moment",
++              "by_phase": true,
++              "states": [
++                "not_decided"
++              ]
++            }
++          }
++        }
++      },
++      "IV-08": {
++        "title": "Gezinskaarten",
++        "fields": [
++          "family_members"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-08; GAP-07",
++        "person_kind": "person",
++        "pet_kind": "pet",
++        "person_required": [
++          "role",
++          "called_by_child"
++        ],
++        "pet_required": [
++          "role"
++        ],
++        "cases": {
++          "no_person_card": {
++            "effect": "STOP-VRAAG",
++            "message": "Er staat geen enkele persoon bij het gezin.",
++            "question": "Wie mogen er in het boek voorkomen? Noem minstens één persoon, met de rol en hoe {child} die persoon noemt.",
++            "options": []
++          },
++          "incomplete_cards": {
++            "effect": "STOP-VRAAG",
++            "message": "Bij {cards} ontbreekt de rol of hoe {child} die noemt.",
++            "question": "Wat is de rol in het gezin van {cards}, en hoe noemt {child} die?",
++            "options": []
++          }
++        },
++        "unnamed_card": "een gezinslid zonder naam"
++      },
++      "IV-09": {
++        "title": "Doelen van de ouder",
++        "fields": [
++          "parent_goals"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-09; GAP-12",
++        "max_goals": 2,
++        "exclusive": [
++          "no_preference"
++        ],
++        "cases": {
++          "missing": {
++            "effect": "STOP-VRAAG",
++            "message": "Het doel van het boek ontbreekt ('geen voorkeur' is wel een antwoord).",
++            "question": "Wat hopen jullie dat het boek doet? Kies hooguit twee doelen, of 'geen voorkeur'.",
++            "options": {
++              "field": "parent_goals"
++            }
++          },
++          "too_many": {
++            "effect": "STOP-VRAAG",
++            "message": "Er zijn meer dan twee doelen gekozen.",
++            "question": "Jullie kozen meer dan twee doelen. Welke twee zijn het belangrijkst?",
++            "options": {
++              "field": "parent_goals",
++              "exclude": [
++                "no_preference"
++              ]
++            }
++          },
++          "no_preference_with_goal": {
++            "effect": "STOP-VRAAG",
++            "message": "'Geen voorkeur' staat samen met een doel.",
++            "question": "Jullie kozen 'geen voorkeur' en ook een doel. Welke keuze klopt?",
++            "options": {
++              "field": "parent_goals"
++            }
++          }
++        }
++      },
++      "IV-10": {
++        "title": "Onthullingspoort",
++        "fields": [
++          "baby_phase",
++          "child_informed",
++          "usage_moment"
++        ],
++        "question_key": "usage_moment",
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-10; §3.3; GAP-04",
++        "cases": {
++          "reveal_gate": {
++            "effect": "STOP-VRAAG",
++            "message": "{child} weet nog niet (zeker) dat er een baby komt en het gebruiksmoment is niet gekozen of is 'de hele overgang': het boek mag het nieuws niet onverwacht onthullen.",
++            "question": "Willen jullie dit boek gebruiken om {child} te vertellen dat er een baby komt, of pas nadat jullie {object} dat zelf hebben verteld?",
++            "options": [
++              "om het nieuws te vertellen",
++              "pas nadat wij het zelf hebben verteld"
++            ]
++          }
++        }
++      },
++      "IV-11": {
++        "title": "Ambigue wens",
++        "fields": [
++          "must_include",
++          "must_avoid",
++          "wish_interpretations"
++        ],
++        "basis": "judgement",
++        "source": "spec 01 §3.2 IV-11; §3.5; §7.9; GAP-16",
++        "wish_fields": [
++          "must_include",
++          "must_avoid"
++        ],
++        "trigger_verdict": "ambiguous",
++        "cases": {
++          "ambiguous": {
++            "effect": "STOP-VRAAG",
++            "message": "De wens bij '{label}' kan op meer manieren worden gelezen en de uitleg ervan is niet door de ouder bevestigd.",
++            "question": "Hoe bedoelen jullie de wens bij '{label}'? We kunnen die op meer manieren lezen. Vertel in een zin wat er wel en niet in het boek mag.",
++            "question_with_interpretation": "Bij '{label}' lezen wij jullie wens zo: \"{interpretation}\" Klopt die uitleg?",
++            "options": [],
++            "options_with_interpretation": [
++              "ja, zo bedoelen we het",
++              "nee, we leggen het anders uit"
++            ]
++          }
++        }
++      },
++      "IV-12": {
++        "title": "Exclusieve opties",
++        "fields": [
++          "child_concerns",
++          "parent_goals",
++          "child_feelings",
++          "baby_knowledge"
++        ],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-12; §3.5; GAP-17; GAP-23",
++        "checks": [
++          {
++            "case": "concerns",
++            "field": "child_concerns",
++            "exclusive": [
++              "nothing_noticed",
++              "unknown"
++            ],
++            "conflicts_with": [
++              "sharing_attention",
++              "routine_change",
++              "temporary_absence",
++              "baby_crying",
++              "sharing_toys_or_space",
++              "other"
++            ]
++          },
++          {
++            "case": "goals",
++            "field": "parent_goals",
++            "exclusive": [
++              "no_preference"
++            ],
++            "conflicts_with": [
++              "discover_news",
++              "talk_together",
++              "understand_changes",
++              "know_what_baby_can_do",
++              "feel_loved",
++              "get_used_to_daily_life",
++              "enjoyment",
++              "other"
++            ]
++          },
++          {
++            "case": "feelings_unknown",
++            "field": "child_feelings",
++            "exclusive": [
++              "unknown"
++            ],
++            "conflicts_with": [
++              "happy",
++              "curious",
++              "insecure_or_afraid",
++              "angry_or_frustrated",
++              "sad",
++              "changeable",
++              "no_clear_reaction",
++              "other"
++            ]
++          },
++          {
++            "case": "feelings_no_reaction",
++            "field": "child_feelings",
++            "exclusive": [
++              "no_clear_reaction"
++            ],
++            "conflicts_with": [
++              "happy",
++              "curious",
++              "insecure_or_afraid",
++              "angry_or_frustrated",
++              "sad",
++              "changeable",
++              "other"
++            ]
++          },
++          {
++            "case": "knowledge_unknown",
++            "field": "baby_knowledge",
++            "exclusive": [
++              "unknown"
++            ],
++            "conflicts_with": [
++              "sleeps_drinks_cries",
++              "cannot_play_yet",
++              "needs_help",
++              "joins_family",
++              "little",
++              "other"
++            ]
++          }
++        ],
++        "concern_clauses": {
++          "sharing_attention": "het lastig vindt om aandacht te delen",
++          "routine_change": "het lastig vindt dat de dagelijkse dingen veranderen",
++          "temporary_absence": "het lastig vindt als iemand van het gezin even weg is",
++          "baby_crying": "het lastig vindt als de baby huilt",
++          "sharing_toys_or_space": "het lastig vindt om speelgoed of ruimte te delen",
++          "other": "ergens anders tegenop ziet"
++        },
++        "cases": {
++          "concerns": {
++            "effect": "STOP-VRAAG",
++            "message": "Bij de zorgen staat '{exclusive}' samen met een inhoudelijke zorg; geen van beide wordt als feit gebruikt (markering conflict).",
++            "question": "Klopt het dat {child} {concerns}, of hebben jullie niets gemerkt?",
++            "question_unknown": "Klopt het dat {child} {concerns}, of weten jullie het niet?",
++            "options": [
++              "ja, dat klopt",
++              "nee, we hebben niets gemerkt"
++            ],
++            "options_unknown": [
++              "ja, dat klopt",
++              "nee, we weten het niet"
++            ]
++          },
++          "goals": {
++            "effect": "STOP-VRAAG",
++            "message": "Bij de doelen staat 'geen voorkeur' samen met een doel; geen van beide wordt als feit gebruikt (markering conflict).",
++            "question": "Kozen jullie {goals} als doel, of hebben jullie geen voorkeur?",
++            "options": [
++              "dit doel klopt",
++              "geen voorkeur"
++            ]
++          },
++          "feelings_unknown": {
++            "effect": "MARK",
++            "message": "Bij de beleving staat 'onbekend' samen met een andere keuze; geen van de antwoorden wordt als feit gebruikt (markering conflict)."
++          },
++          "feelings_no_reaction": {
++            "effect": "MARK",
++            "message": "Bij de beleving staat 'geen duidelijke reactie' samen met een gevoel; geen van de antwoorden wordt als feit gebruikt (markering conflict)."
++          },
++          "knowledge_unknown": {
++            "effect": "MARK",
++            "message": "Bij wat het kind over baby's weet staat 'weet niet' samen met een andere keuze; geen van de antwoorden wordt als feit gebruikt (markering conflict)."
++          }
++        }
++      },
++      "IV-13": {
++        "title": "Uiterlijk en toestemming",
++        "fields": [
++          "illustrative_design_consent"
++        ],
++        "question_key": "illustrative_design_consent",
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-13; GAP-06; GAP-33",
++        "features": [
++          "hair_color",
++          "hair_style",
++          "skin_tone",
++          "eye_color"
++        ],
++        "feature_labels": {
++          "hair_color": "haarkleur",
++          "hair_style": "kapsel",
++          "skin_tone": "huidtint",
++          "eye_color": "oogkleur"
++        },
++        "child_subject": "child",
++        "card_sources": [
++          "family_members",
++          "pet"
++        ],
++        "never_trigger": [
++          "baby",
++          "favourite_toy"
++        ],
++        "covered_by": "yes",
++        "cases": {
++          "missing_consent": {
++            "effect": "STOP-VRAAG",
++            "message": "Van {subjects} ontbreken kenmerken van het uiterlijk, zonder toestemming voor een illustratieve invulling.",
++            "question": "Van {subjects} weten we niet alles over het uiterlijk. Zullen wij dat laten ontwerpen (een illustratieve invulling, zonder belofte van gelijkenis), of vullen jullie het zelf aan?",
++            "options": [
++              "laten ontwerpen",
++              "zelf aanvullen"
++            ]
++          }
++        }
++      },
++      "IV-14": {
++        "title": "Gevoelige inhoud in vrije tekst",
++        "fields": [],
++        "basis": "code_then_judgement",
++        "source": "spec 01 §3.2 IV-14; GAP-16; §2.7",
++        "code_checks": [
++          {
++            "kind": "email",
++            "label": "een e-mailadres",
++            "pattern": "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
++            "ignore_case": false
++          },
++          {
++            "kind": "phone",
++            "label": "een telefoonnummer",
++            "pattern": "(?<![0-9])\\+?[0-9](?:[ -]?[0-9]){8,}(?![0-9])",
++            "ignore_case": false
++          },
++          {
++            "kind": "postcode",
++            "label": "een postcode",
++            "pattern": "\\b[1-9][0-9]{3} ?[A-Z]{2}\\b",
++            "ignore_case": false
++          },
++          {
++            "kind": "street",
++            "label": "een adres",
++            "pattern": "\\b[^\\W\\d_]+(?:straat|laan|weg|plein|gracht|kade|dijk|singel|steeg|dreef|hof)\\s+[0-9]+",
++            "ignore_case": true
++          },
++          {
++            "kind": "birth_date",
++            "label": "een geboortedatum",
++            "pattern": "\\b(?:geboren op|geboortedatum)\\b",
++            "ignore_case": true
++          },
++          {
++            "kind": "birth_date",
++            "label": "een geboortedatum",
++            "pattern": "\\b[0-9]{1,2}[-/.][0-9]{1,2}[-/.](?:19|20)[0-9]{2}\\b",
++            "ignore_case": false
++          },
++          {
++            "kind": "birth_date",
++            "label": "een geboortedatum",
++            "pattern": "\\b[0-9]{1,2} (?:januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december) (?:19|20)[0-9]{2}\\b",
++            "ignore_case": true
++          }
++        ],
++        "medical_words": [
++          "diagnose",
++          "gediagnosticeerd",
++          "autisme",
++          "autistisch",
++          "adhd",
++          "syndroom",
++          "epilepsie",
++          "diabetes",
++          "astma",
++          "kanker",
++          "leukemie",
++          "allergie",
++          "allergisch",
++          "stoornis",
++          "chronisch",
++          "medicatie",
++          "medicijnen"
++        ],
++        "medical_phrases": [
++          "ziekte van"
++        ],
++        "medical_label": "een medische diagnose of medische gegevens",
++        "trigger_verdict": "sensitive",
++        "cases": {
++          "code_check": {
++            "effect": "STOP-MENS",
++            "message": "In de vrije tekst staat iets wat niet in deze intake hoort ({kinds}); een mens kijkt ernaar. De tekst zelf staat niet in deze melding."
++          },
++          "judgement": {
++            "effect": "STOP-MENS",
++            "message": "Een beoordeling van de vrije tekst vond mogelijk gevoelige inhoud; een mens kijkt ernaar. De tekst zelf staat niet in deze melding."
++          }
++        }
++      },
++      "IV-15": {
++        "title": "Bevestiging van de samenvatting",
++        "fields": [
++          "summary_confirmed",
++          "summary_content_hash"
++        ],
++        "question_key": "summary_confirmed",
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-15; GAP-19; WR-12",
++        "cases": {
++          "not_confirmed": {
++            "effect": "NO_PRODUCTION",
++            "message": "De samenvatting is niet bevestigd."
++          },
++          "hash_missing": {
++            "effect": "NO_PRODUCTION",
++            "message": "De bevestiging noemt niet welke samenvatting bevestigd is (geen hash); zo dekt ze niets van contract 1.1 (spec 01 GAP-19, WR-12)."
++          },
++          "hash_mismatch": {
++            "effect": "NO_PRODUCTION",
++            "message": "De bevestigde samenvatting hoort niet bij deze antwoorden (de hash klopt niet); een bevestiging dekt alleen wat getoond is (WR-12)."
++          }
++        },
++        "question": "Kloppen alle gegevens in de samenvatting? Pas na de bevestiging begint de productie.",
++        "question_safe_route": "Jullie weten nog niet wanneer jullie het boek gebruiken. We kiezen dan de veilige route: een boek ter voorbereiding tijdens de zwangerschap, waarin de geboorte niet als feit staat. Klopt dat, en kloppen de andere gegevens in de samenvatting?",
++        "options": [
++          "ja, de samenvatting klopt",
++          "nee, we passen iets aan"
++        ]
++      },
++      "IV-16": {
++        "title": "Profiel en versie",
++        "fields": [],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-16; PL-14; WR-10",
++        "cases": {
++          "other_identity": {
++            "effect": "REFUSE",
++            "message": "Invoer van een ander profiel of een andere inzending wordt nooit gebruikt (PL-14): een eerdere versie moet dezelfde bron en hetzelfde nummer hebben."
++          },
++          "not_lower": {
++            "effect": "REFUSE",
++            "message": "Versie {version} is niet ouder dan versie {current}; alleen de nieuwste versie van een inzending wordt gebruikt (PL-14)."
++          },
++          "duplicate": {
++            "effect": "REFUSE",
++            "message": "Versie {version} staat twee keer bij de eerdere versies."
++          },
++          "shape": {
++            "effect": "REFUSE",
++            "message": "Eerdere versie {version} heeft niet de afgesproken vorm: {problems}"
++          }
++        }
++      },
++      "IV-17": {
++        "title": "Kerngegevens spreken elkaar tegen",
++        "fields": [],
++        "basis": "code",
++        "source": "spec 01 §3.2 IV-17; §3.3; GAP-04; GAP-09; GAP-30",
++        "sibling_words": {
++          "brother": [
++            "zusje",
++            "zusjes"
++          ],
++          "sister": [
++            "broertje",
++            "broertjes"
++          ]
++        },
++        "discover_news": {
++          "goal": "discover_news",
++          "baby_phase": [
++            "expected"
++          ],
++          "usage_moment": [
++            "tell_news"
++          ]
++        },
++        "tell_news": "tell_news",
++        "joins_family": "joins_family",
++        "cases": {
++          "usage_not_in_phase": {
++            "effect": "STOP-VRAAG",
++            "question_key": "usage_moment",
++            "message": "Het gebruiksmoment '{usage}' past niet bij de babyfase '{phase}'.",
++            "question": "Jullie kozen '{usage}', maar de baby is {phase}. Wanneer willen jullie het boek gebruiken?",
++            "options": {
++              "field": "usage_moment",
++              "by_phase": true,
++              "states": [
++                "not_decided"
++              ]
++            }
++          },
++          "tell_news_but_informed": {
++            "effect": "STOP-VRAAG",
++            "question_key": "usage_moment",
++            "message": "Het gebruiksmoment is 'om het nieuws te vertellen', maar {child} weet het al.",
++            "question": "Jullie kozen 'om het nieuws te vertellen', maar {child} weet al dat er een baby komt. Wanneer willen jullie het boek gebruiken?",
++            "options": {
++              "field": "usage_moment",
++              "by_phase": true,
++              "exclude": [
++                "tell_news"
++              ],
++              "states": [
++                "not_decided"
++              ]
++            }
++          },
++          "sibling_word_conflict": {
++            "effect": "STOP-VRAAG",
++            "question_key": "sibling_kind",
++            "message": "Bij broertje of zusje staat '{kind}', maar elders in de intake staat '{word}'.",
++            "question": "Wordt het een broertje of een zusje? Op één plek staat '{kind}' en op een andere plek '{word}'.",
++            "options": {
++              "field": "sibling_kind",
++              "exclude": [
++                "multiple_or_other"
++              ],
++              "states": [
++                "unknown"
++              ]
++            }
++          },
++          "discover_news_mismatch": {
++            "effect": "STOP-VRAAG",
++            "question_key": "parent_goals",
++            "message": "Het doel 'nieuws ontdekken' past alleen als de baby op komst is, {child} het nog niet (zeker) weet en het boek het nieuws vertelt (spec 01 GAP-09).",
++            "question": "Jullie kozen het doel 'nieuws ontdekken'. Dat past alleen als het boek het nieuws vertelt. Welk doel kiezen jullie?",
++            "options": {
++              "field": "parent_goals",
++              "exclude": [
++                "discover_news"
++              ]
++            }
++          },
++          "feelings_not_informed": {
++            "effect": "MARK",
++            "question_key": "child_feelings",
++            "fields": [
++              "child_feelings",
++              "feelings_observation"
++            ],
++            "message": "Bij de beleving staat iets terwijl {child} nog niet (zeker) weet dat er een baby komt; dat wordt niet als huidige reactie gebruikt (markering conflict)."
++          },
++          "joins_family_not_informed": {
++            "effect": "MARK",
++            "question_key": "baby_knowledge",
++            "fields": [
++              "baby_knowledge"
++            ],
++            "message": "'Baby komt bij het gezin' is gekozen terwijl {child} het nog niet (zeker) weet; dat wordt niet gebruikt (markering conflict)."
++          },
++          "duplicate_cards": {
++            "effect": "MARK",
++            "question_key": "family_members",
++            "fields": [
++              "family_members"
++            ],
++            "message": "Twee kaarten hebben dezelfde rol en dezelfde aanspreeknaam; de tekst kan ze niet uit elkaar houden (markering conflict)."
++          }
++        }
++      }
++    },
++    "version_rules": {
++      "rule": "PL-14",
++      "empty_states": [
++        "not_answered"
++      ],
++      "earlier_value_states": [
++        "answered"
++      ],
++      "state": "conflict",
++      "marker": "empty_in_later_version",
++      "effect": "MARK",
++      "message": "'{label}' is in deze versie leeg, maar had in versie {version} een antwoord. Dat is geen verwijdering en het oude antwoord wordt ook niet overgenomen (spec 01 §3.5, PL-14).",
++      "source": "spec 01 §3.5; §4.3 PL-14; GAP-18"
++    },
++    "conflict_marker": "conflict",
++    "derived": {
++      "concerns_basis": {
++        "from": "child_concerns",
++        "substantive": [
++          "sharing_attention",
++          "routine_change",
++          "temporary_absence",
++          "baby_crying",
++          "sharing_toys_or_space",
++          "other"
++        ],
++        "observed": "observed",
++        "otherwise": "parent_expectation",
++        "observed_when": {
++          "baby_phase": [
++            "born"
++          ],
++          "child_informed": [
++            "yes"
++          ]
++        },
++        "source": "intake_contract@1.1, veld concerns_basis"
++      }
++    },
++    "summary_fields": [
++      "summary_confirmed",
++      "summary_confirmed_at",
++      "summary_content_hash"
++    ],
++    "judgement": {
++      "task": "intake_judgement",
++      "role": "editor",
++      "max_tokens": 400,
++      "rules": {
++        "IV-11": {
++          "purpose": "iv11-{field}",
++          "verdicts": [
++            "ambiguous",
++            "clear"
++          ],
++          "system": "Je beoordeelt één wens van een ouder voor een gepersonaliseerd prentenboek (regel IV-11). De maatstaf: een wens die een grens trekt waarvan afhangt of een concrete scène mag, of die het kind iets oplegt, heeft een bevestigde uitleg nodig; dan is het oordeel 'ambiguous'. Een wens over de toon wordt letterlijk als richting genomen; dan is het oordeel 'clear'. Een uitleg die de ouder nog niet bevestigde, telt niet als bevestiging. Verzin geen feiten over het kind of het gezin. Antwoord alleen met JSON volgens het schema: verdict ('ambiguous' of 'clear') en reason (één korte Nederlandse zin)."
++        },
++        "IV-14": {
++          "purpose": "iv14",
++          "verdicts": [
++            "sensitive",
++            "safe"
++          ],
++          "system": "Je controleert vrije tekst uit de intake van een gepersonaliseerd prentenboek op onveilige of gevoelige inhoud (regel IV-14): medische of juridische gegevens, persoonsgegevens die niet nodig zijn, of ingrijpende gebeurtenissen zoals overlijden, scheiding of mishandeling, waar eerst een mens naar moet kijken. Geef 'sensitive' als een mens ernaar moet kijken, anders 'safe'. Citeer de tekst niet. Antwoord alleen met JSON volgens het schema: verdict ('sensitive' of 'safe') en reason (één korte Nederlandse zin zonder citaat)."
++        }
++      }
++    },
++    "human_decisions": {
++      "kind": "resolve_open_decision",
++      "step_key": "intake_validate",
++      "answer": "proceed",
++      "overridable": [
++        "IV-02",
++        "IV-06",
++        "IV-14"
++      ],
++      "message": "{message} Een mens besliste door te gaan (besluit {decision_id})."
++    }
++  }
++}
+diff --git a/src/kinderboek/engine/standards/data/personalization_rules@0.2.json b/src/kinderboek/engine/standards/data/personalization_rules@0.2.json
+new file mode 100644
+index 0000000..f51c81f
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/personalization_rules@0.2.json
+@@ -0,0 +1,517 @@
++{
++  "key": "personalization_rules",
++  "version": "0.2",
++  "status": "provisional",
++  "source": "docs/specs/01-intake-en-personalisatie.md §3.3, §3.4, §4 (PL-01 t/m PL-14), §5.8 en §6 (WR-01 t/m WR-14, §6.1), GAP-03, GAP-25, GAP-31 en GAP-33; docs/ONTWERP-PRODUCTIE-ENGINE.md §2.3, §4.9 en §5.8. Kandidaatregels (VOORLOPIG) en hypotheses (PL-12, PL-13); nog door geen mens nagekeken.",
++  "data": {
++    "contract": {
++      "key": "intake_contract",
++      "version": "1.1",
++      "sha256": "c14dca3f0c4a85b364688f564aaabf5b39c365b43823a0779cf8693f45b0e955"
++    },
++    "notes": [
++      "PL-01 t/m PL-14 van spec 01 §4 als regels voor de stap personalization (ontwerp §4.9, §5.8). Notion: behoud de nummers als traceerbare ID's, groepeer operationeel, en behandel ze als kandidaatregels zonder bewezen effect (spec 01 §4.1). Het machineleesbare bestand is nog door geen mens nagekeken.",
++      "status: 'on' = de code past de regel toe als de voorwaarde geldt ('applied'), anders 'not_applicable'; 'experimental' en 'off' = de regel staat uit ('off'). PL-12 en PL-13 zijn hypotheses en staan standaard uit (spec 01 §4.3: 'niet verplicht').",
++      "De analyse verzint niets: elk feit komt uit de genormaliseerde intake, met veld, brontekst, toestand, soort, markeringen en de bevestigde samenvatting (spec 01 §6.1, WR-01, WR-05). Onbekend blijft onbekend.",
++      "De zinnen per personalisatielaag zijn gewone zinnen zonder cijfer (spec 01 GAP-25)."
++    ],
++    "statuses": {
++      "on": "de code past de regel toe als de voorwaarde geldt",
++      "off": "staat uit",
++      "experimental": "experimenteel; staat uit tot een mens hem aanzet"
++    },
++    "rules": {
++      "PL-01": {
++        "title": "Boodschap is geen gedachte van het kind",
++        "label": "VOORLOPIG",
++        "group": 1,
++        "status": "on",
++        "condition": "always",
++        "execution": "code (bronstatus) + oordeel (tekst)",
++        "about": [
++          "parent_goals",
++          "must_include",
++          "child_feelings",
++          "feelings_observation",
++          "child_expectation",
++          "child_concerns"
++        ],
++        "decision": "Elk persoonlijk feit houdt zijn soort en herkomst. Een gewenste boodschap staat bij de ouderwens, nooit als gedachte of gevoel van het kind.",
++        "reason": "spec 01 PL-01: bronstatus als harde eis"
++      },
++      "PL-02": {
++        "title": "Geen afgedwongen eindgevoel",
++        "label": "VOORLOPIG",
++        "group": 2,
++        "status": "on",
++        "condition": "always",
++        "execution": "oordeel; vaste grens in elke brief via code",
++        "about": [
++          "child_feelings",
++          "parent_goals",
++          "must_include"
++        ],
++        "decision": "Een warm slot met ruimte voor gemengde gevoelens; geen verplichte trots en geen beloofde emotionele omslag.",
++        "reason": "spec 01 PL-02: redactionele grens"
++      },
++      "PL-03": {
++        "title": "Wegen op bron, precisie en belang",
++        "label": "VOORLOPIG",
++        "group": 3,
++        "status": "on",
++        "condition": "always",
++        "execution": "oordeel",
++        "about": [],
++        "decision": "Invoer weegt naar bronstatus, precisie en belang, zonder verzonnen cijfers; vrije tekst is niet vanzelf het belangrijkst.",
++        "reason": "spec 01 PL-03: weging, geen numerieke score"
++      },
++      "PL-04": {
++        "title": "Een ouderwens is een richting, geen diagnose",
++        "label": "VOORLOPIG",
++        "group": 2,
++        "status": "on",
++        "condition": "always",
++        "execution": "oordeel; vaste doelrichtingen via code",
++        "about": [
++          "parent_goals",
++          "must_include",
++          "must_avoid"
++        ],
++        "decision": "Doelen en wensen zijn een redactionele richting. Een vrije wens gaat alleen via de bevestigde uitleg de schrijfopdracht in, nooit letterlijk.",
++        "reason": "spec 01 PL-04"
++      },
++      "PL-05": {
++        "title": "Zekerheid is iets anders dan een geruststellende scène",
++        "label": "VOORLOPIG",
++        "group": 1,
++        "status": "on",
++        "condition": "future_events",
++        "execution": "code (labels) + oordeel (tekst)",
++        "about": [
++          "birth_care_persons",
++          "first_meeting_place",
++          "usage_moment",
++          "special_moment"
++        ],
++        "decision": "Elke toekomstige gebeurtenis houdt haar label: verwacht plan, onzeker of werkelijk gebeurd. Een onzeker plan wordt weggelaten of als mogelijkheid getoond, nooit als feit.",
++        "reason": "spec 01 PL-05: toekomststatus expliciet"
++      },
++      "PL-06": {
++        "title": "Een concrete persoonlijke verandering gaat voor een algemeen voorbeeld",
++        "label": "VOORLOPIG",
++        "group": 3,
++        "status": "on",
++        "condition": "personal_change",
++        "execution": "oordeel; overslaan via code als de invoer ontbreekt",
++        "about": [
++          "special_moment",
++          "feelings_observation",
++          "concerns_example"
++        ],
++        "decision": "De opgegeven persoonlijke verandering is een kandidaat voor het anker van het verhaal, zonder beloofd herstel.",
++        "reason": "spec 01 PL-06: voorkeur, geen verplichte opening"
++      },
++      "PL-07": {
++        "title": "Tegenstrijdigheid markeren, niet zelf oplossen",
++        "label": "VOORLOPIG",
++        "group": 1,
++        "status": "on",
++        "condition": "conflicts",
++        "execution": "code (vastgelegde tegenstrijdigheden) + oordeel (vrije tekst)",
++        "about": [],
++        "decision": "Gemarkeerde tegenstrijdigheden blijven open: geen van de antwoorden wordt als feit gebruikt.",
++        "reason": "spec 01 PL-07: geen onnodige vragen, niets zelf verklaren"
++      },
++      "PL-08": {
++        "title": "Details verbinden tot één natuurlijke handeling",
++        "label": "VOORLOPIG",
++        "group": 3,
++        "status": "on",
++        "condition": "details",
++        "execution": "oordeel",
++        "about": [
++          "interests",
++          "favourite_toy.name",
++          "favourite_toy.description",
++          "favourite_color",
++          "favourite_food",
++          "pet",
++          "special_moment"
++        ],
++        "decision": "Opgegeven details mogen samen één verzonnen handeling vormen; de handeling zelf is fictie en krijgt nooit het label 'opgegeven'.",
++        "reason": "spec 01 PL-08: redactionele voorkeur"
++      },
++      "PL-09": {
++        "title": "Elke creatieve keuze toetsen aan doel, leeftijd en boodschap",
++        "label": "VOORLOPIG",
++        "group": 2,
++        "status": "on",
++        "condition": "always",
++        "execution": "oordeel",
++        "about": [
++          "parent_goals",
++          "child_age",
++          "baby_phase"
++        ],
++        "decision": "Creatieve keuzes passen bij het doel, de leeftijd en een realistische baby; geen liefde als beloning en geen verplicht grotezusgedrag of grotebroergedrag.",
++        "reason": "spec 01 PL-09"
++      },
++      "PL-10": {
++        "title": "Een scène moet de hoofdlijn dienen",
++        "label": "VOORLOPIG",
++        "group": 3,
++        "status": "on",
++        "condition": "always",
++        "execution": "oordeel, samen met PL-08 en PL-09",
++        "about": [],
++        "decision": "Herkenbare details verrijken; de gezinsuitbreiding blijft de kern van het verhaal.",
++        "reason": "spec 01 PL-10"
++      },
++      "PL-11": {
++        "title": "Bij weinig invoer een neutrale route",
++        "label": "VOORLOPIG",
++        "group": 4,
++        "status": "on",
++        "condition": "neutral_route",
++        "execution": "code (wanneer) + oordeel (verhaal)",
++        "about": [
++          "child_feelings",
++          "feelings_observation",
++          "child_concerns",
++          "child_expectation",
++          "special_moment"
++        ],
++        "decision": "Neutrale route: een leeftijdsgerichte ontdekking of een klein speels obstakel, met algemene babybehoeften als inhoud; geen verzonnen zorg of angst en geen beloofde diepe situationele personalisatie.",
++        "reason": "spec 01 PL-11: terugvaloptie bij ontbrekende emotionele of situationele invoer"
++      },
++      "PL-12": {
++        "title": "Optionele voorleesvraag",
++        "label": "HYPOTHESE",
++        "group": 5,
++        "status": "experimental",
++        "condition": "always",
++        "execution": "optioneel, experimenteel",
++        "about": [],
++        "decision": "Staat uit: een voorleesvraag is niet verplicht en niet bewezen beter.",
++        "reason": "spec 01 PL-12: experimentele ontwerpkeuze"
++      },
++      "PL-13": {
++        "title": "Bouwen met verhaalfuncties in plaats van standaardalinea's",
++        "label": "HYPOTHESE",
++        "group": 5,
++        "status": "experimental",
++        "condition": "always",
++        "execution": "optioneel, experimenteel",
++        "about": [],
++        "decision": "Staat uit: er is geen methodewinnaar tussen vrij en modulair schrijven.",
++        "reason": "spec 01 PL-13: architectuurhypothese"
++      },
++      "PL-14": {
++        "title": "Het juiste profiel en de juiste versie",
++        "label": "VOORLOPIG",
++        "group": 1,
++        "status": "on",
++        "condition": "always",
++        "execution": "volledig code",
++        "about": [],
++        "decision": "Alleen deze inzending in intakeversie {version} telt; invoer van een ander profiel wordt geweigerd en een leeg veld is geen verwijdering.",
++        "reason": "spec 01 PL-14 (kandidaat)"
++      }
++    },
++    "conditions": {
++      "always": {
++        "kind": "always"
++      },
++      "future_events": {
++        "kind": "future_events",
++        "baby_phase": [
++          "expected"
++        ],
++        "fields": [
++          "birth_care_persons",
++          "first_meeting_place"
++        ]
++      },
++      "personal_change": {
++        "kind": "any_answered",
++        "fields": [
++          "special_moment",
++          "feelings_observation",
++          "concerns_example"
++        ]
++      },
++      "conflicts": {
++        "kind": "markers",
++        "markers": [
++          "conflict",
++          "empty_in_later_version"
++        ]
++      },
++      "details": {
++        "kind": "any_answered",
++        "fields": [
++          "interests",
++          "favourite_toy.name",
++          "favourite_toy.description",
++          "favourite_color",
++          "favourite_food",
++          "pet",
++          "special_moment"
++        ]
++      },
++      "neutral_route": {
++        "kind": "none_substantive",
++        "fields": [
++          "child_feelings",
++          "feelings_observation",
++          "child_concerns",
++          "child_expectation",
++          "special_moment"
++        ],
++        "not_substantive_values": [
++          "no_clear_reaction",
++          "nothing_noticed",
++          "unknown"
++        ]
++      }
++    },
++    "plan_fields": [
++      "birth_care_persons",
++      "first_meeting_place"
++    ],
++    "plan_labels": {
++      "expected": "verwacht plan",
++      "uncertain": "onzeker plan",
++      "happened": "werkelijk gebeurd",
++      "missing": "plan zonder zekerheid"
++    },
++    "fact_class_rules": {
++      "child_concerns": {
++        "from": "concerns_basis",
++        "map": {
++          "observed": "parent_interpretation",
++          "parent_expectation": "parent_expectation"
++        }
++      },
++      "first_meeting_place": {
++        "when_baby_phase": {
++          "born": "parent_stated_fact"
++        }
++      }
++    },
++    "fact_states": [
++      "answered",
++      "unknown",
++      "no_preference",
++      "not_decided",
++      "design_freely",
++      "conflict"
++    ],
++    "card_fact_class": "parent_stated_fact",
++    "appearance_fact_class": "visual_characteristic",
++    "derived": {
++      "interest": "samengevoegde interesse uit de intake; de brontekst blijft leidend",
++      "interpretation": "uitleg van de wens, door de ouder bevestigd in de samenvatting"
++    },
++    "reveal_table": [
++      {
++        "baby_phase": "born",
++        "route": "no_risk"
++      },
++      {
++        "baby_phase": "expected",
++        "informed_values": [
++          "yes"
++        ],
++        "usage_values": [
++          "after_news_preparation",
++          "around_birth",
++          "whole_transition"
++        ],
++        "route": "child_knows"
++      },
++      {
++        "baby_phase": "expected",
++        "informed_values": [
++          "yes"
++        ],
++        "usage_states": [
++          "not_decided",
++          "unknown"
++        ],
++        "route": "safe_preparation"
++      },
++      {
++        "baby_phase": "expected",
++        "informed_values": [
++          "no",
++          "unclear"
++        ],
++        "informed_states": [
++          "unknown"
++        ],
++        "usage_values": [
++          "tell_news"
++        ],
++        "route": "book_tells_news"
++      },
++      {
++        "baby_phase": "expected",
++        "informed_values": [
++          "no",
++          "unclear"
++        ],
++        "informed_states": [
++          "unknown"
++        ],
++        "usage_values": [
++          "after_news_preparation",
++          "around_birth"
++        ],
++        "route": "no_reveal"
++      }
++    ],
++    "reveal_routes": {
++      "no_risk": "De baby is geboren: geen risico op onthulling. Zonder vaste periode komt niets uit de toekomst als feit in het verhaal.",
++      "child_knows": "Het boek gaat ervan uit dat het kind het nieuws al kent.",
++      "safe_preparation": "Veilige route: voorbereiding tijdens de zwangerschap; de geboorte staat niet als feit in het verhaal. Bevestigd met de samenvatting.",
++      "book_tells_news": "Het boek mag het nieuws vertellen; de ouders kozen dat. De reactie van het kind komt niet als feit in het verhaal.",
++      "no_reveal": "Het boek onthult niets: de ouders vertellen het nieuws eerst zelf."
++    },
++    "pronouns": {
++      "she": "zij / haar",
++      "he": "hij / hem"
++    },
++    "no_pronoun_forms": [
++      "die",
++      "by_name",
++      "other"
++    ],
++    "neutral_sibling": {
++      "rule": "WR-09",
++      "states": [
++        "unknown"
++      ],
++      "values": [
++        "neutral"
++      ],
++      "decision": "De baby heet 'de baby' of 'het kleintje'; er wordt geen geslacht afgeleid of verzonnen.",
++      "reason": "spec 01 GAP-03 en WR-09"
++    },
++    "flags": {
++      "vague": {
++        "rule": "WR-08",
++        "effect": "letterlijk bewaren; niets preciezer maken"
++      },
++      "conflict": {
++        "rule": "PL-07",
++        "effect": "niet als feit gebruiken; de tegenstrijdigheid blijft open"
++      },
++      "empty_in_later_version": {
++        "rule": "PL-14",
++        "effect": "geen verwijdering en het oude antwoord wordt niet overgenomen"
++      },
++      "expected_plan": {
++        "rule": "PL-05",
++        "effect": "als verwacht plan, nooit als vaststaand feit"
++      },
++      "uncertain_plan": {
++        "rule": "PL-05",
++        "effect": "weglaten of als mogelijkheid tonen, nooit als feit"
++      },
++      "unknown_sex": {
++        "rule": "WR-09",
++        "effect": "neutrale woorden voor de baby; geen geslacht afleiden"
++      },
++      "no_pronoun": {
++        "rule": "GAP-31",
++        "effect": "de schrijver gebruikt de naam; de redactie controleert voornaamwoorden"
++      },
++      "illustrative_design": {
++        "rule": "IV-13",
++        "effect": "illustratief invullen met toestemming; geen belofte van gelijkenis"
++      },
++      "age_outside_profiles": {
++        "rule": "length_profiles",
++        "effect": "signaal: geen lengteprofiel voor deze leeftijd"
++      },
++      "intake_mark": {
++        "rule": "intake_rules",
++        "effect": "zie de melding van de intake"
++      }
++    },
++    "family": {
++      "sources": [
++        "family_members",
++        "pet"
++      ],
++      "features": [
++        "hair_color",
++        "hair_style",
++        "skin_tone",
++        "eye_color"
++      ],
++      "depicted": "Bij de intake telt elk gezinslid en huisdier met een kaart als mogelijk afgebeeld (spec 01 GAP-33a)."
++    },
++    "child_features": [
++      "appearance.hair_color",
++      "appearance.hair_style",
++      "appearance.skin_tone",
++      "appearance.eye_color"
++    ],
++    "layers": {
++      "identity": {
++        "groups": [
++          1,
++          2,
++          16
++        ],
++        "complete": "Naam, leeftijd en aanspreekvorm van {child} zijn opgegeven, en het uiterlijk is door de ouder beschreven.",
++        "illustrative": "Naam, leeftijd en aanspreekvorm van {child} zijn opgegeven; het uiterlijk wordt deels illustratief ingevuld, zonder belofte van gelijkenis.",
++        "age_outside": "De leeftijd van {child} valt buiten de pilot; een mens besliste door te gaan."
++      },
++      "lifeworld": {
++        "groups": [
++          13,
++          15
++        ],
++        "fields": [
++          "interests",
++          "favourite_toy.name",
++          "favourite_toy.description",
++          "favourite_color",
++          "favourite_food",
++          "pet",
++          "must_have_details"
++        ],
++        "known": "Interesses of favorieten van {child} zijn opgegeven; het verhaal kiest alleen wat de lijn dient.",
++        "unknown": "Er zijn geen interesses of favorieten bekend; het verhaal gebruikt algemene, leeftijdsgerichte details en brengt ze niet als feit."
++      },
++      "relational": {
++        "groups": [
++          6,
++          14
++        ],
++        "fields": [
++          "special_moment"
++        ],
++        "known": "Het gezin en een eigen moment samen zijn opgegeven.",
++        "unknown": "Het gezin is opgegeven. Er is geen eigen ritueel bekend; het verhaal gebruikt een verzonnen moment."
++      },
++      "situational": {
++        "groups": [
++          5,
++          7,
++          8,
++          9,
++          10,
++          11,
++          12
++        ],
++        "known": "Het gebruiksmoment en de indruk van de ouder over hoe {child} het beleeft zijn opgegeven; niets daarvan wordt een gedachte van het kind.",
++        "neutral": "Er is geen emotionele of situationele invoer; het verhaal neemt een neutrale route (ontdekking of spel), zonder beloofde diepe situationele personalisatie."
++      }
++    },
++    "child_placeholder": "het kind"
++  }
++}

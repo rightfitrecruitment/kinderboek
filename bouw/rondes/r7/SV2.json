@@ -1,0 +1,24 @@
+{
+ "id": "SV2",
+ "title": "Echte adapters",
+ "round": 7,
+ "depends_on": [
+  "SV1",
+  "EF"
+ ],
+ "files_owned": [
+  "src/kinderboek/services/claude.py",
+  "src/kinderboek/services/google_image.py",
+  "src/kinderboek/services/classify.py",
+  "pyproject.toml",
+  "tests/test_services_claude.py",
+  "tests/test_services_google.py",
+  "tests/test_services_classify.py",
+  "tests/test_services_live.py",
+  "tests/fake_transport.py"
+ ],
+ "migration": "none",
+ "design_sections": "§4.5, §6.3, spec 04 volledig.",
+ "delivers": "`ClaudeTextProvider`, `ClaudeVisionProvider`, `GoogleImageProvider`, de indeling van fouten en uitkomsten.",
+ "acceptance": "(echte SDK met nep-transport, `no_network` aan) `test_services_claude.py::test_request_shape`, `::test_outcomes_refusal_truncated_unexpected`, `::test_sdk_retries_recorded`, `::test_never_fallbacks_param`, `::test_key_never_in_error`, `::test_vision_images_downscaled` (spec 04 §3.5); `test_services_google.py::test_image_config_and_inline_references`, `::test_blocked_finish_reasons`, `::test_no_image`, `::test_timeout_outcome_unknown`, `::test_refuses_to_start`; `test_services_classify.py::test_status_table` (elke status en uitzondering → soort)."
+}

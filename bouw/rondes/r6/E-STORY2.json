@@ -1,0 +1,22 @@
+{
+ "id": "E-STORY2",
+ "title": "Verhaalidee, schrijven, beoordelen, herzien",
+ "round": 6,
+ "depends_on": [
+  "CTX",
+  "ST",
+  "SV1",
+  "E-STORY1"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/story.py",
+  "src/kinderboek/engine/standards/data/writer_instructions@1.0.json",
+  "src/kinderboek/engine/standards/data/reviewer_instructions@1.0.json",
+  "src/kinderboek/engine/standards/data/story_concept@1.0.json",
+  "tests/test_story.py"
+ ],
+ "migration": "none",
+ "design_sections": "§2.3, §4.9 (E-STORY2), §5.2, §8.2, spec 02 §2, §7-§8.",
+ "delivers": "`CONCEPT_STEP`, `MANUSCRIPT_STEP`, `writer_request`, `reviewer_request`, `mock_concept`, `mock_write`, `mock_review`.",
+ "acceptance": "`test_story.py::test_reviewer_sees_no_writer_self_assessment_or_concept`, `::test_mock_write_fixed_form_confirmed_facts_only`, `::test_revision_changes_only_scoped_spreads`, `::test_editorial_fail_revision_then_pass`, `::test_max_versions_then_editorial_not_passed`, `::test_technical_failure_not_an_attempt`, `::test_quote_must_be_in_text`, `::test_text_feedback_from_revision_plan`, `::test_requests_carry_usage_route`, `::test_reveal_violation_is_h3_blocker`, `::test_previous_findings_second_round`, `::test_live_like_writer_revision_outside_scope_is_failed_attempt`."
+}

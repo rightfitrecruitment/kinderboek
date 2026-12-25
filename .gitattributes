@@ -10,3 +10,11 @@ src/kinderboek/core/migrations/*.sql text eol=lf
 # Lettertypen zijn binair (ingesloten in de PDF, met licentie): nooit regeleinden omzetten of als tekst vergelijken.
 *.ttf binary
 *.otf binary
+
+# Het halve werk van ronde 5 (patches voor de overdracht naar de pc): byte voor byte bewaren, nooit regeleinden
+# omzetten. Anders krijgen de patches op Windows (core.autocrlf=true) CRLF, en dan zet 'git apply' de nieuwe
+# standaarden met CRLF neer: hun sha256 klopt dan niet meer (zie de regel voor standards/data hierboven).
+bouw/**/*.patch -text
+
+# Shellscripts altijd met LF, ook op Windows: Git Bash stopt bij CRLF meteen ("set: pipefail: invalid option name").
+*.sh text eol=lf

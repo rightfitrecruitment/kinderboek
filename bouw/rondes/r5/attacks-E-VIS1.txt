@@ -1,0 +1,4 @@
+- The template sha equals the spec file; no open placeholder; every slot filled from a named field; the prompt contains the exact locked text; references in the right order and within the limit, dropped in the documented order; full-art spreads with text refused; no lettering requested in an image.
+- No replacement is ever presented as VIS-S01/VIS-L01; without released masters a live prompt stops with a Dutch reason; mock references are marked mock.
+- The invalidation rules of §5.9: a wording change copies all briefs, an action change asks the spread and its neighbours, a recurring element change invalidates all its spreads, a title change invalidates cover and title page, a missing annotation counts as an action.
+- An identical prompt version is reused (no new version); the manifest has all fields of §5.4 and no ids or attempt numbers.

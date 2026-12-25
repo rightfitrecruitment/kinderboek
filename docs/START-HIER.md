@@ -32,6 +32,10 @@ hypotheses gescheiden van bewijs (`docs/notion/00-project-instructions.md`).
 
 Lees de bron die bij je taak hoort helemaal, niet alleen een samenvatting.
 
+**Ga je verder met bouwen (ronde 5 t/m 8)?** Lees dan ook `bouw/LEESMIJ.md`, deel B: waar de bouw staat, de vaste
+werkwijze met de workflowscripts en pakketkaarten, en het ongecontroleerde halve werk van ronde 5. Sinds 25-12-2026
+gaat de bouw verder met Claude Code in VS Code op de pc van de eigenaar.
+
 ## 3. Waar staat wat
 
 | Onderwerp | Plek |
@@ -88,10 +92,14 @@ mockproductie; daarna README "Voortgang" en het logboek bijwerken.
 
 | Ronde | Pakketten | Resultaat |
 |---|---|---|
-| 5 (volgende) | EF gateway, providerregister, grootboek · E-IN inputvalidatie en personalisatie · E-STORY1 vaste vorm en vergrendeling · E-VIS1 storyboard en promptcompiler · E-VQA visuele controles · O1 runner, ingangen en besluiten | De eerste stappen draaien onder een runner |
+| 5 (begonnen, niet af) | EF gateway, providerregister, grootboek · E-IN inputvalidatie en personalisatie · E-STORY1 vaste vorm en vergrendeling · E-VIS1 storyboard en promptcompiler · E-VQA visuele controles · O1 runner, ingangen en besluiten | De eerste stappen draaien onder een runner |
 | 6 | E-BRIEF Story Brief en Story Bible · E-STORY2 schrijven, beoordelen, herzien · E-REF referenties · E-ART illustraties, kaft, gerichte correctie · E-BOOK opmaak, integrale controle, reviewpakket · E-FB feedback | Eerste volledige **mock**productie van vragenlijst tot "wacht op beoordeling" |
 | 7 | SV2 echte adapters · LAB productieoverzicht en beoordelen · T14 scenario's, CLI en demo | Echte modellen aansluitbaar (betaalde aanroepen blijven standaard uit) |
 | 8 | DOC documentatie en dekkingsmatrix · eindrapport | Opdracht afgerond en verantwoord |
+
+Ronde 5 is op 20-12-2026 begonnen en twee keer onderbroken: door de weeklimiet van het account en door de verhuizing
+naar de pc. Het halve werk staat ongecontroleerd in `bouw/rondes/r5/half-werk/` en zit niet in de code; hoe het verder
+gaat, staat in `bouw/LEESMIJ.md` (B4).
 
 Eis uit het overdrachtsdocument (sectie F) die hierin moet landen: **één promptbron** voor handmatige beelden en
 voor de engine. Dezelfde versieerbare stijl- en layoutprofielen, Story Bible, scènebrief en promptsjabloon; het Lab

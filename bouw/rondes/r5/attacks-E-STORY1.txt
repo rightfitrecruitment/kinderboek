@@ -1,0 +1,4 @@
+- The counting rule gives the numbers of spec 02 §9.5 for Sophie A and Noah C; the hashes of the six examples match spec 02 §9.2.
+- The lock refuses text that print_text would change, refuses without a passing review, writes only changed scenes, and verify_lock detects a later scene edit (also one made through the Lab services).
+- No total score: a blocking editorial finding cannot be outweighed; a theme doubt blocks and is not locked; waived findings pass only with a recorded human waiver.
+- fit_problems uses the real layout measurement (same as the PDF) and is tested on a non-square page; story text is never shrunk.

@@ -1,0 +1,3 @@
+- A blocking finding is never compensated (no total score anywhere), proven through real QAService storage and the export gate; a check that could not be executed never yields an approval of that image in that run.
+- Deterministic checks are measured on generated test images with known answers (aspect, resolution, busy text zone after the real crop, tiles for detail checks); thresholds are marked hypothesis; near-duplicates are only a signal.
+- The mock judge reads the defect that the mock painter put in (SV1) and the findings map to issues with check_id; positive examples pass, negative examples fail; the regression set comes from labels.

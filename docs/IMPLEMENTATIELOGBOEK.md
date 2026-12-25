@@ -60,7 +60,7 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 | 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | klaar: ontwerp vastgelegd; opmaak deel 1 samengevoegd (`70b3d05`); stresstestanalyse samengevoegd (`e7091fd`) |
 | 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | klaar: S0 (`53a8b2b`) en S0-herstel (`34baa94`) elk onafhankelijk goedgekeurd; samengevoegd (`641e87d`) en de samenhang goedgekeurd (`e7ac5a6`) |
 | 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | klaar: C1 (`2125457`), C2 (`6d5517d`), CTX (`de7c533`), SV1 (`43f25ab`), ST (`26c1ce3`) en L2 (`e1a41cb`) elk onafhankelijk goedgekeurd (C2, CTX en L2 na één herstelronde); samengevoegd (`6c1ea60` t/m `ef3310a`) en de samenhang goedgekeurd (`f8f4a63`) |
-| 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | volgende ronde, vanaf de documentatie na ronde 4 |
+| 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | begonnen vanaf `588988c`, niet af: onderbroken door de weeklimiet (20-12 t/m 25-12) en daarna overgedragen naar de pc van de eigenaar; het halve werk staat ongecontroleerd in `bouw/rondes/r5/half-werk/` (zie `bouw/LEESMIJ.md`) |
 | 6 | E-BRIEF Story Brief en Story Bible; E-STORY2 schrijven, beoordelen, herzien; E-REF referenties; E-ART illustraties, kaft, gerichte correctie; E-BOOK opmaak, integrale controle, reviewpakket; E-FB feedback en verbeterkandidaten. Eerste volledige mock-productie tot "wacht op beoordeling" | nog niet |
 | 7 | SV2 echte adapters; LAB productieoverzicht en beoordelen; T14 scenario's, CLI en demo | nog niet |
 | 8 | DOC documentatie en dekkingsmatrix; eindrapport | nog niet |
@@ -97,6 +97,9 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 | 18-12-2026 | start van de implementatie | keuze van de eigenaar | model A (ingesteld en gebruikt; geen terugval) |
 | 18-12-2026, ca. 21:50 UTC | alle lopende agents stopten midden in hun werk, zonder rapport | gebruikslimiet van model A bereikt (tot 25-12-2026 18:00 UTC): technische onbeschikbaarheid, geen veiligheids- of privacyblokkade | — |
 | 19-12-2026, ca. 10:10 UTC | de eigenaar zette de sessie om; alle agents draaien vanaf dan op model B | gebruikslimiet van model A | model B |
+| 20-12-2026 (ochtend) | alle zes pakketten van ronde 5 stopten midden in hun werk, zonder rapport en zonder commit | weeklimiet van het account bereikt (tot 25-12-2026 18:00 UTC): technische onbeschikbaarheid, geen veiligheids- of privacyblokkade | — (geen wissel) |
+| 25-12-2026, ca. 18:55 UTC | ronde 5 opnieuw gestart na de reset; kort daarna gestopt voor de overdracht naar de pc | — | model B (geen wissel) |
+| 25-12-2026, 19:06 UTC | een andere sessie van de eigenaar zette alle Notion-documentatie in de repository (`698c504`: alleen documenten, geen code) | aparte sessie naast de bouw, geen terugval | model A (volgens de attributie van die commit) |
 
 Welke modellen A en B precies zijn, staat in het verslag aan de eigenaar in het gesprek: de werkregels van deze
 ontwikkelomgeving staan modelnamen van de bouwsessie zelf niet toe in de repository. In de productiesoftware wordt
@@ -405,3 +408,32 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
 - Er is geen code gewijzigd en er zijn geen tests gedraaid.
 - Niet in Notion aanwezig en dus niet overgezet: de originele beeldbestanden (waaronder VIS-S01 en VIS-L01) en het
   Shopify-thema.
+
+### 25-12-2026 — ronde 5 onderbroken en overgedragen naar de pc van de eigenaar
+
+- **Onderbreking.** Ronde 5 begon op 20-12 in de ochtend, met zes pakketten tegelijk vanaf `588988c`. Na ongeveer een
+  uur stopten alle zes tegelijk: de weeklimiet van het account was bereikt (tot 25-12 18:00 UTC). Dat is een technische
+  onbeschikbaarheid. Er was geen modelwissel en er is niets vastgelegd. De bouwers lieten wel half werk achter in hun
+  werkkopieën.
+- **Hervatting.** Op 25-12 rond 18:55 UTC zijn de zes pakketten opnieuw gestart. Elke bouwer kreeg de opdracht het
+  halve werk eerst te lezen en het te behandelen als een ongecontroleerde eerste versie.
+- **Overdracht.** Kort daarna besloot de eigenaar de bouw voort te zetten met Claude Code in VS Code op de eigen pc.
+  Daarom:
+  - zijn de lopende pakketten gestopt;
+  - is het halve werk per pakket als patch bewaard (`bouw/rondes/r5/half-werk/`). Het is ongecontroleerd, niet
+    samengevoegd en zit dus niet in de code;
+  - staat het hele bouwplan nu in de repository: pakketkaarten voor ronde 5 tot en met 8, de aanwijzingen en
+    aanvallen van ronde 5, de kleine punten van de controles van ronde 1 tot en met 4 en de workflowscripts, met de
+    paden als parameter.
+  - De handleiding is `bouw/LEESMIJ.md`: deel A voor de eigenaar (de pc klaarzetten), deel B voor Claude Code op de pc.
+- **Samengevoegd met de Notion-export.** Tegelijk zette een andere sessie van de eigenaar alle Notion-documentatie op
+  dezelfde branch (`698c504`, hierboven). De overdracht staat daar bovenop: er is geen geschiedenis herschreven en
+  van de export is niets veranderd of weggelaten. Alleen `docs/START-HIER.md` is bijgewerkt: ronde 5 heet daar nu
+  begonnen, niet af, en wie verder bouwt, leest ook `bouw/LEESMIJ.md`.
+- **Stand.** `src/` en `tests/` zijn gelijk aan `588988c`.
+  - De volledige suite is na de overdracht opnieuw gedraaid, op Linux: 1435 geslaagd.
+  - Op Windows is nog niets gemeten: dat is de eerste stap op de pc (`bouw/LEESMIJ.md`, B2).
+- **Uit de documentatie van Anthropic** (code.claude.com en support.claude.com):
+  - cloud, desktop-app, VS Code en chat delen dezelfde gebruikslimieten;
+  - een lokale sessie leest CLAUDE.md zelf;
+  - workflows bestaan ook in de VS Code-extensie.

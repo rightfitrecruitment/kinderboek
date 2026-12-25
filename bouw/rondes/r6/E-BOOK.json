@@ -1,0 +1,22 @@
+{
+ "id": "E-BOOK",
+ "title": "Opmaak, samenstellen, integrale controle, reviewpakket, vrijgave",
+ "round": 6,
+ "depends_on": [
+  "L2",
+  "E-STORY1",
+  "CTX",
+  "C2",
+  "C1"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/bookflow.py",
+  "src/kinderboek/engine/bookreview.py",
+  "tests/test_bookflow.py",
+  "tests/test_bookreview.py"
+ ],
+ "migration": "none",
+ "design_sections": "§3.4, §4.4, §4.9 (E-BOOK), §5.2, §5.7, §6.5.",
+ "delivers": "`LAYOUT_STEP`, `ASSEMBLE_STEP`, `AWAIT_STEP`, `RELEASE_STEP`, `build_layout`, `book_is_mock`, `notices_for`, `integral_check`, `review_package`.",
+ "acceptance": "`test_bookflow.py::test_layout_master_and_cover_proposal`, `::test_page_plan_without_forced_text`, `::test_review_export_mock_marked`, `::test_exact_text_mismatch_blocks`, `::test_assemble_after_open_attempt`, `::test_assemble_blocks_when_used_image_not_selected` (een mens keurde in het Lab een gebruikt beeld af), `::test_await_review_transition`, `::test_release_requires_valid_approval`, `::test_change_after_approval_needs_new_review`, `::test_final_only_when_allowed`, `::test_final_not_blocked_by_issues_of_failed_attempts`, `::test_review_package_lists_provisional_standards`, `::test_notices_passed_to_export`; `test_bookreview.py::test_integral_check_contents`, `::test_review_package_contents`."
+}

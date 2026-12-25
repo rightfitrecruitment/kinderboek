@@ -1,0 +1,735 @@
+[
+ {
+  "unit": "hercontrole-integriteit-db-1",
+  "id": "M1-limits-list-omits-own-sql-function-and-temp-trigger-lowering-watermark",
+  "severity": "minor",
+  "title": "The 0003 header does not mention that own code on a connection (a Python SQL function with side effects, or a TEMP trigger) can lower id_watermarks between the BEFORE and AFTER checks; the deel-0 comment claims more than it can deliver",
+  "location": "src/kinderboek/core/migrations/0003_integrity_guards.sql lines 62-101 (limits list) and 111-112 (deel 0: 'wie hem met de hand wijzigt, bereikt daar niets mee'); src/kinderboek/core/db.py schema_problems docstring (list of things not visible)."
+ },
+ {
+  "unit": "hercontrole-integriteit-db-1",
+  "id": "M2-second-emptiness-check-untested",
+  "severity": "minor",
+  "title": "The second _require_new_or_empty in restore (the check that stops a real concurrent restore) is covered by no test",
+  "location": "src/kinderboek/core/backend.py line 995; tests/test_integrity_db.py (no such test)."
+ },
+ {
+  "unit": "hercontrole-integriteit-db-1",
+  "id": "M3-parked-suite-two-failures-from-this-unit",
+  "severity": "minor",
+  "title": "The parked stress suite now has 2 failures caused by this unit; neither is a code defect",
+  "location": "tests/adversarial/test_adv_storage.py line 1489, and the strict xfail on test_two_backups_within_the_same_second_both_succeed in the same file."
+ },
+ {
+  "unit": "hercontrole-integriteit-db-1",
+  "id": "H-backup-not-in-logbook",
+  "severity": "minor",
+  "title": "create_backup() and backup_database() write no events row: a documented deliberate exception that still needs the owner's confirmation",
+  "location": "src/kinderboek/core/backend.py lines 313-327."
+ },
+ {
+  "unit": "hercontrole-integriteit-db-1",
+  "id": "J-readme-outdated",
+  "severity": "minor",
+  "title": "README.md still describes the old situation (outside this unit's scope)",
+  "location": "README.md lines 50, 216, 256, 302."
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "N1-huge-fraction-valueerror-regression",
+  "severity": "minor",
+  "title": "New in the F9 fix: a Fraction with more than 4300 digits in a number field raises a raw ValueError instead of a ValidationError",
+  "location": "src/kinderboek/core/taxonomy.py:381 (_dutch_number), called from _not_whole at :361"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "N2-trigger-file-rule-cases-untested",
+  "severity": "minor",
+  "title": "Two cases of trigger images_rejected_file_not_selected are not pinned by any test (2 surviving mutants)",
+  "location": "src/kinderboek/core/migrations/0004_status_rules.sql:107-131; tests/test_integrity_services.py:1091"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "N3-repair-row-for-a-project-that-never-used-the-file",
+  "severity": "minor",
+  "title": "An importing project that never used the file gets a 'file.repaired' row when the stored file was corrupt, but not when it was missing",
+  "location": "src/kinderboek/core/images.py:842-875 (line 861)"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "N4-misleading-warning-for-old-text-age",
+  "severity": "minor",
+  "title": "A stored text age such as \"5\" shows the warning 'niet meer geldig … Pas het veld aan', although saving it unchanged works",
+  "location": "src/kinderboek/lab/ui.py:521-526 (_field_widget, integer branch)"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "F2-book-layout-locked-raw-integrityerror",
+  "severity": "minor",
+  "title": "Still open (hand-off to the export unit): saving the layout of a completed or archived project in the Book screen shows an uncaught sqlite3.IntegrityError",
+  "location": "src/kinderboek/core/books.py:71-81 (save_layout only calls require_project at :75); src/kinderboek/lab/views/book.py:373 and :396",
+  "state_after_export_unit": "opgelost in 2c74e4e: save_layout roept require_editable aan; knoppen uitgeschakeld"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "F3-pdf-repair-not-logged",
+  "severity": "minor",
+  "title": "Still open (hand-off): a damaged PDF is repaired silently when an export stores it again",
+  "location": "src/kinderboek/core/books.py:218-219",
+  "state_after_export_unit": "opgelost in 2c74e4e: complete_export gebruikt store_pdf en record_file_repair"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "F5-cover-and-pre-rejection-copies",
+  "severity": "minor",
+  "title": "Still open (hand-off and decision): the cover check does not apply the rejected-file rule, and a copy selected before the rejection stays selected",
+  "location": "src/kinderboek/core/images.py:676-703 (rejected_file_problem, intended for books.py); src/kinderboek/core/books.py (cover check)",
+  "state_after_export_unit": "omslagcontrole past de afgekeurd-bestandregel nu toe (rejected_file_problem); tak zonder eigen test (zie EXP-F2); kopie die vóór de afkeuring gekozen was: beslissing nog open"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "F10-parked-suite-maintenance",
+  "severity": "minor",
+  "title": "Still open: the parked stress suite needs maintenance (11 strict XPASS for fixed bugs, 15 expectations that conflict with the deliberate stricter rules, 1 old failure)",
+  "location": "tests/adversarial/test_adv_versioning.py, test_adv_prompts_images.py, test_adv_storage.py, test_adv_feedback_snapshots.py"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "F11-docs-not-updated",
+  "severity": "minor",
+  "title": "Still open: README 'Voortgang' and the CLAUDE.md data-model rules do not describe this unit (out of scope)",
+  "location": "README.md; CLAUDE.md"
+ },
+ {
+  "unit": "hercontrole-integriteit-services-1",
+  "id": "N5-english-enter-hint",
+  "severity": "minor",
+  "title": "Older issue, still visible: Streamlit shows the English hint 'Press Enter to submit form' in form text fields, now also in the age field",
+  "location": "src/kinderboek/lab/ui.py:527 (st.text_input inside st.form)"
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F1",
+  "severity": "minor",
+  "title": "complete_export crashes with a raw exception on some malformed manifests; the attempt stays open without a reason, and in the NaN case orphan PDF files remain",
+  "location": "src/kinderboek/core/books.py:820-836 (_manifest_problem uses .get(), so missing image_id/image_sha256 keys pass as None), :1031 and :1047 (_printed_images indexes entry['image_id'], entry['image_sha256'], claimed_cover['image_id']), :789 with core/_shared.py:22 (to_json allows NaN/Infinity, while the DB CHECK json_valid refuses them), :522 before :525 (_store_export writes the PDFs before the INSERT)",
+  "reproduction": "Probe <WERKMAP>/impl/controle-integriteit-export/probes/g1_gate_attacks.py, steps 1-3c (log probes/g1.log). Setup: parts = gate_parts(b, p.id); attempt = b.books.begin_export(p.id, actor='Tester'). (a) del parts['manifest']['scenes'][0]['image_id'] (or del ['image_sha256'], or del parts['manifest']['cover']['image_id']), then b.books.complete_export(attempt, **parts) -> KeyError: 'image_id'. (b) parts['manifest']['scenes'][0]['dpi'] = float('nan') (or float('inf') as an extra field) -> sqlite3.IntegrityError: CHECK constraint failed: json_valid(manifest); the number of PDF files goes from 0 to 2. (c) parts['manifest']['title'] = '\\ud800' -> UnicodeEncodeError.",
+  "expected": "ExportRefused with a Dutch reason such as manifest_invalid; the attempt closed as 'blocked' with that reason and a book.export_blocked event; no files written.",
+  "actual": "A raw exception reaches the caller. The attempt stays 'open' (the Lab shows 'Niet afgerond ... programma stopte'), the log only has book.export_started, and in case (b) two unreferenced PDFs stay in data/files. It fails closed (no export is recorded). The engine never produces such manifests, and via engine.export_final its generic handler would close the attempt as 'failed'. Direct core callers (a later webshop or orchestrator) do hit this.",
+  "state_after_gate": "grotendeels opgelost in c07b12e (G-3); rest: GEH-G3-REST"
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F2",
+  "severity": "minor",
+  "title": "Several new gate branches have no test: 7 of 65 mutants survive the full suite, including the cover review/issue/file check in both layers",
+  "location": "src/kinderboek/core/books.py:1057, :1030, :1130, :644; src/kinderboek/engine/checks.py:208; tests/test_integrity_export.py FORGERIES table (about lines 405-503)",
+  "reproduction": "cd <WERKMAP>/impl/controle-integriteit-export/mut && .venv/bin/python run_full.py c35+e03 c29 c13b c30 l03 l04. The harness copies mut/base, applies the mutant(s) and runs the full suite with PYTHONPATH pointing to the copy. c35 removes printed.append((cover, 'Omslag')), so the core no longer checks a separate cover's reviews, issues and file hash. e03 removes the engine cover review findings. c29 removes the core image_missing reason. c13b removes the core cover_pdf claim comparison. c30 removes the image_rejected_file finding. l03 and l04 make the Lab send the empty name on to the backend.",
+  "expected": "At least one test fails for every real branch.",
+  "actual": "Every listed run gives 634 passed (c35+e03 combined: 634 passed in 111.92s). On the real code, probe g6 shows these branches work: the core alone blocks a cover with a rejected review, a cover with an open high issue, a damaged cover file, a scene whose image was rejected after the parts were made, and a false cover_pdf claim, each logged. c30 cannot be reached through the services (a duplicate import is refused; DB triggers from 0004 also guard). l03 and l04 are equivalent mutants (the backend shows the same Dutch 'Vul eerst je naam in' message). So these are regression-test gaps only; the most relevant is the separate cover image (FORGERIES only covers a cover whose status is rejected).",
+  "state_after_gate": "cover-takken vastgezet in c07b12e (G-1/G-2); overige overlevende mutanten: L2"
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F3",
+  "severity": "minor",
+  "title": "The core accepts some manifest claims it cannot or does not check, so the stored 'verantwoording' can disagree with the files",
+  "location": "src/kinderboek/core/books.py:1148-1164 (_cover_width: spine_table from the manifest; only spine_mm and width_mm compared), :876-924 (_spec_problems: no link between project and product), tests/engine_helpers.py gate_parts docstring",
+  "reproduction": "probes/g1_gate_attacks.py steps 6, 7, 8, 9, 15: manifest cover.height_mm=999; false engine_version, title, dpi and layout; blank-page PDFs with an empty check_report (gate_parts itself); its own spine_table with rows of 0.1 mm; a made-up product 'ander_product' confirmed with a name and 100x100 mm PDFs.",
+  "expected": "Values the core can compare are compared (cover.height_mm against spec.cover_height_mm). Inherent limits (no engine: the engine's check report, PDF content, engine_version, the spine table living in engine/printspec.py, no project-to-product link) stay documented as they are now in the gate_parts and _cover_width docstrings.",
+  "actual": "Exports #2-#5 and #7 were recorded. height_mm is never compared. The spine table comes from the manifest, so the cover width only has to agree with whatever table the caller supplies. Any product whose newest version is confirmed with a name is accepted."
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F4",
+  "severity": "minor",
+  "title": "The DB name checks use trim(), which only strips spaces, so a tab-only name passes at database level",
+  "location": "src/kinderboek/core/migrations/0005_export_attempts.sql:61, :196, :208",
+  "reproduction": "Probe <WERKMAP>/impl/controle-integriteit-export/probes/g4_raw_sql.py step 4 (log probes/g4.log). Raw SQL: INSERT INTO print_spec_versions (..., is_confirmed, created_by, ...) VALUES (..., 1, '\\t', ...) succeeds, and a raw-SQL INSERT INTO book_exports referencing that version for an open attempt also succeeds (the attempt is closed as completed).",
+  "expected": "A confirmation 'by nobody' is refused at DB level too, or the limit is documented.",
+  "actual": "The DB accepts both. The core is stricter (_has_visible_text): core_export with that spec is refused with spec_without_name. The implementer mentioned this limit in the report, but the migration header does not say it."
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F5",
+  "severity": "minor",
+  "title": "The 'Eerdere pogingen' list crashes on an attempt whose reasons are not objects (only reachable with raw SQL)",
+  "location": "src/kinderboek/core/migrations/0005_export_attempts.sql:59; src/kinderboek/core/models.py export_attempt_from_row; src/kinderboek/lab/views/book.py:769-770",
+  "reproduction": "Probe g4 step 5: UPDATE export_attempts SET status='blocked', reasons='[1, \"x\", null]', closed_at=? WHERE id=<open attempt> is accepted by the DB. Then from kinderboek.lab.views import book as view; view._attempt_line(b.books.get_export_attempt(5)) -> AttributeError: 'int' object has no attribute 'get'.",
+  "expected": "The CHECK requires an array of objects, or the screen shows unreadable reasons without breaking.",
+  "actual": "The CHECK only requires a JSON array. export_attempt_from_row passes the list through, and _attempt_line calls reason.get(...), so the Boek screen of that project would break."
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F6",
+  "severity": "minor",
+  "title": "The _make_export docstring promises 'nooit een kale foutmelding', but only three exception types are caught",
+  "location": "src/kinderboek/lab/views/book.py:672-700; src/kinderboek/engine/book.py _record_failure",
+  "reproduction": "Read src/kinderboek/lab/views/book.py:672-700: only engine.ExportBlocked, KinderboekError and OSError are caught. engine.export_final re-raises every other exception after _record_failure (for example sqlite3.OperationalError 'database is locked' after the 30 s timeout in db.connect, or an unexpected error while rendering).",
+  "expected": "Either catch the remaining exceptions with a plain Dutch message, or word the docstring precisely. The OSError message ('de mislukte poging staat in het logboek') holds only if fail_export itself succeeded.",
+  "actual": "Those errors reach the Streamlit traceback. In _record_failure, a failing fail_export is suppressed, so the attempt can stay 'open' while the screen says it is in the log."
+ },
+ {
+  "unit": "controle-integriteit-export",
+  "id": "EXP-F7",
+  "severity": "minor",
+  "title": "Project documentation not updated for the export gate (outside this unit's file list)",
+  "location": "CLAUDE.md (Regels van het datamodel: Exports), README.md (Voortgang)",
+  "reproduction": "grep -n 'export_attempts\\|begin_export\\|exportpoging' README.md CLAUDE.md returns no matches. CLAUDE.md still describes exports only as 'twee PDF-bestanden plus een verantwoording' and names no attempt, gate or required name. README 'Voortgang' has no entry for this step.",
+  "expected": "CLAUDE.md data-model rules and README 'Voortgang' describe: an export only via begin_export/complete_export; the attempts table and its statuses; confirmation and export only with a name; the new blocking rules (open high issue, rejected review, no story text).",
+  "actual": "Not updated. The unit's assignment did not include these files, so this belongs to a documentation step.",
+  "state_after_gate": "docs-sync (nu)"
+ },
+ {
+  "unit": "samenhang-ronde-2 (integratie L1)",
+  "id": "INT2-SR2-01",
+  "severity": "minor",
+  "title": "De exportpoort vergelijkt de typografie in de verantwoording (manifest['layout']) niet met de opmaakversie die de export noemt",
+  "location": "<WERKMAP>/wt/integratie-l1/src/kinderboek/core/books.py: _manifest_problem (r. 796), _gate_problems (r. 696), _layout_problems (r. 969)",
+  "reproduction": "Gebruik een tijdelijke datamap en de probe <WERKMAP>/impl/samenhang-ronde-2/probes/master_e2e.py, stap 6b:\n1. Maak het voorbeeldboek (demo_book) en sla de Master-opmaak op als v2.\n2. Wijzig alleen text_color naar #402A1C; dat geeft v3.\n3. Start een poging met books.begin_export(pid, actor=<fictieve naam>).\n4. Roep books.complete_export(...) aan met layout_version_id = het id van v3, maar met een manifest waarin 'layout' de oude typografie bevat (andika / #000000 / center).",
+  "expected": "De poort weigert een export waarvan manifest['layout'] niet overeenkomt met de opgeslagen gegevens van layout_version_id, zoals hij ook een verouderde layout_version_id weigert (layout_outdated). De verantwoording moet zeggen waarmee het boek echt is gemaakt.",
+  "actual": "De poort accepteert dit als export #2. Het manifest zegt andika / #000000 / center, terwijl layout_version_id (v3) eb_garamond / #402A1C / left vastlegt.\n\nDe poort controleert van het manifest alleen de vorm en of engine_version een positief geheel getal is. Bij de opmaak vergelijkt hij alleen het versie-id.\n\nDe echte producent maakt wel een kloppend manifest: engine.export_final gaf export #3 met #402A1C. Alleen een afwijkende producent, zoals een latere orchestrator of tweede interface, kan dit dus veroorzaken.",
+  "owner": "L2"
+ },
+ {
+  "unit": "samenhang-ronde-2 (integratie L1)",
+  "id": "INT2-SR2-02",
+  "severity": "minor",
+  "title": "Leesbaarheid van tekst op de illustratie wordt gemeten maar niet beoordeeld: een Master-boek met nauwelijks leesbare tekst gaat zonder melding door de poort (bewust uitgesteld)",
+  "location": "<WERKMAP>/wt/integratie-l1/src/kinderboek/engine/checks.py _check_master (r. 348); <WERKMAP>/wt/integratie-l1/src/kinderboek/engine/imaging.py measure_text_zones (r. 190)",
+  "reproduction": "Probe master_e2e.py, stappen 3–5: voorbeeldboek + Master-opmaak (26 pagina's) + bevestigde maten → build_plan → export_final.\n\nengine.measure_text_zones geeft per spread dit contrast: 1,05 / 1,01 / 1,53 / 1,05 / 1,23 / 1,38 / 1,15 / 1,41 / 1,99 / 3,72 / 1,47 / 1,22.\n\nBekeken in <WERKMAP>/impl/samenhang-ronde-2/e2e/out-master/spread-2-3.png en <WERKMAP>/impl/samenhang-ronde-2/e2e/out-notsquare/ns-spread-2-3.png: bruine tekst staat op een donkerblauwe lucht en over de jas van de figuur.",
+  "expected": "Volgens het ontwerp hoort het oordeel bij de latere visuele QA (VS05/VS06, E-VQA in ronde 5). Tot die er is, mag onleesbare tekst niet ongemerkt in een definitieve export komen.",
+  "actual": "Er komt geen fout en geen waarschuwing; export #1 wordt geaccepteerd. De oorzaak is dat de proefbeelden geen ivoren zone hebben.\n\nDe README (r. 170–172) noemt dit eerlijk: de engine meet 'zonder oordeel'.\n\nRisico: echte illustraties zonder rustige zone komen met onleesbare tekst in een export.",
+  "owner": "L2 (meten -> beoordelen; ook E-VQA/E-BOOK)"
+ },
+ {
+  "unit": "samenhang-ronde-2 (integratie L1)",
+  "id": "INT2-SR2-03",
+  "severity": "minor",
+  "title": "De Master-typografie is in het Lab niet in te stellen, en bij Master-scènes staan nog de ongebruikte keuzes Tekst op/Plaats/Stijl",
+  "location": "<WERKMAP>/wt/integratie-l1/src/kinderboek/lab/views/book.py r. 286–295 (alleen de lettergrootte) en r. 383–397 (Tekst op/Plaats/Stijl per scène)",
+  "reproduction": "In headless Chromium, op het scherm Opmaak en export:\n- Er is alleen 'Lettergrootte van de verhaaltekst' (14–22 pt). Er zijn geen knoppen voor lettertype, kleur, uitlijning, regelafstand of tekstvak.\n- Bij alle 12 Master-scènes staan Tekst op, Plaats ('Onder') en Stijl.\n\nDaarnaast een probe die alleen per scène master_spread kiest, zoals in het Lab kan. Die gebruikt data-pc24, de layout-versie v1 en page_count 26. De typografie blijft dan andika, 16 pt, #000000, center, 1,5, en het plan geeft de waarschuwing master_typography.",
+  "expected": "De eigenaar kan een Master-boek volledig in het Lab maken. Keuzes die bij een indeling niets doen, staan er niet of zijn uitgelegd.",
+  "actual": "EB Garamond, #503C2C, links uitgelijnd en regelafstand 1,4 kunnen alleen via code worden ingesteld: engine.master_layout plus backend.books.save_layout.\n\nBij opslaan laat het Lab die typografie wel ongemoeid. Nagelopen: 20→19 pt gaf v3 met alleen font_size gewijzigd.\n\nDit is een bekend punt uit L1, benoemd in de README (r. 119–120). Het hoort bij pakket LAB (ronde 7).",
+  "owner": "L2 (lab/views/book.py)"
+ },
+ {
+  "unit": "samenhang-ronde-2 (integratie L1)",
+  "id": "INT2-SR2-04",
+  "severity": "minor",
+  "title": "engine.master_layout zet altijd 24 pagina's, ook als de scènes er 26 nodig hebben",
+  "location": "<WERKMAP>/wt/integratie-l1/src/kinderboek/engine/layout.py master_layout (r. 155–163); <WERKMAP>/wt/integratie-l1/src/kinderboek/core/taxonomy.py r. 733 (page_count 24) en r. 763 (MASTER_BOOK_LAYOUT)",
+  "reproduction": "Gebruik de tijdelijke datamap <WERKMAP>/impl/samenhang-ronde-2/data-pc24:\n1. python -m kinderboek.demo_book (12 scènes).\n2. backend.books.save_layout(pid, {**huidig, **engine.master_layout(scène-id's)}).\n3. engine.build_plan.",
+  "expected": "De functie waarmee 'een boek uit de productie begint' (README r. 118–119) geeft een opmaak die bij de eigen scènes past: 2 + 2 × het aantal scènes, in de paginastap van het product. Of de functie zegt dat het aantal pagina's nog moet worden ingesteld.",
+  "actual": "page_count is 24, overgenomen uit DEFAULT_BOOK_LAYOUT via MASTER_BOOK_LAYOUT. Het plan heeft 26 pagina's nodig en blokkeert met content_exceeds_pages: 'De inhoud heeft 26 pagina's nodig, maar het boek is ingesteld op 24. …'.\n\nDit gaat niet stilletjes, maar elk Master-boek met 12 scènes moet met de hand naar 26 pagina's.",
+  "owner": "L2 (paginaplan)"
+ },
+ {
+  "unit": "samenhang-ronde-2 (integratie L1)",
+  "id": "INT2-SR2-05",
+  "severity": "minor",
+  "title": "De documentatie loopt achter: de README beschrijft de exportpoort en het slot van ronde 1 niet en noemt 335 tests; CLAUDE.md noemt alleen Andika",
+  "location": "<WERKMAP>/wt/integratie-l1/README.md (r. 97–101 werkwijze van de export, r. 259 testaantal); <WERKMAP>/wt/integratie-l1/CLAUDE.md r. 74",
+  "reproduction": "- grep -n -i -E 'poging|wie exporteert|afgerond|heropen' README.md geeft geen treffers.\n- README.md r. 259 zegt '335 tests, alle geslaagd'; het zijn er nu 753.\n- CLAUDE.md r. 74 zegt 'fonts.py + fonts/ lettertype Andika (SIL OFL)'.\n- git diff --stat 3889bc7 2c74e4e -- README.md is leeg.",
+  "expected": "CLAUDE.md zegt: werk de sectie Voortgang bij na elke afgeronde stap. In de documentatie staan dus de werkwijze van het exporteren (naam verplicht, pogingen, slot op afgeronde projecten) en de tweede lettertypefamilie.",
+  "actual": "Ronde 1 (2c74e4e) heeft de README niet gewijzigd. L1 werkte alleen het eigen deel bij (de Master, met de drie labels).\n\nVolgens het ontwerp (§9) is pakket DOC in ronde 8 eigenaar van README en CLAUDE.md. De achterstand bestond al vóór deze integratie.",
+  "owner": "docs-sync (nu)"
+ },
+ {
+  "unit": "samenhang-ronde-2 (integratie L1)",
+  "id": "INT2-SR2-06",
+  "severity": "minor",
+  "title": "Het pixeladvies voor een Master-spread (5032 × 2552) wijkt af van het 2:1-beeld dat de Master voorschrijft (5104 × 2552)",
+  "location": "<WERKMAP>/wt/integratie-l1/src/kinderboek/engine/checks.py r. 281 (advies via printspec.pixels_for(spec.spread_width_mm, …)); <WERKMAP>/wt/integratie-l1/README.md r. 113",
+  "reproduction": "- Datamap <WERKMAP>/impl/samenhang-ronde-2/data-master: build_plan geeft de waarschuwing image_below_target_resolution '… voor de scherpste druk is 300 DPI aan te raden (5032 × 2552 pixels).'\n- README r. 113 zegt 'één beeld van 2:1'.\n- tests/engine_helpers.py: MASTER_300 = (5104, 2552).",
+  "expected": "Wie de illustraties maakt, krijgt één maat: het advies en de Master-standaard komen overeen. Anders legt het advies uit dat een 2:1-beeld aan elke buitenkant 3 mm verliest.",
+  "actual": "Het advies is 5032 × 2552 (426 × 216 mm op 300 DPI, verhouding 1,97). Een 2:1-beeld is 5104 × 2552.\n\nBeide drukken goed; alleen de aanwijzing spreekt zichzelf tegen. Dit is een bekend punt uit L1.",
+  "owner": "L2 (pixeladvies), E-ART leest het"
+ },
+ {
+  "unit": "hercontrole-integriteit-geheel-1",
+  "id": "GEH-G3-REST",
+  "severity": "minor",
+  "title": "G-3 is only partly closed: deep nesting (999 to ~9996 levels) and ids with more than 4300 digits still give a raw error and leave the attempt open",
+  "location": "src/kinderboek/core/_shared.py:25-38 (storable_json: depth limit differs from SQLite's 1000); src/kinderboek/core/books.py:924 (f-string with version_id in the spec_missing message); src/kinderboek/core/books.py:1271 (f\"Exportpoging {attempt_id}\" in _get_attempt); tests/test_integrity_export.py:800-802",
+  "reproduction": "PYTHONPATH=src:tests .venv/bin/python <WERKMAP>/impl/controle-integriteit-geheel/hercontrole2/probes/k1_g3_rest.py <empty dir> (log hercontrole2/probes/k1.log). Steps: parts = gate_parts(b, p.id); parts['manifest']['x'] = 999-deep nested list (also 1000, 1001, 1500, 3000); then b.books.complete_export(b.books.begin_export(p.id, actor='Tester'), **parts). Also print_spec_version_id=10**5000, and complete_export(10**5000) / get_export_attempt(10**5000).",
+  "expected": "ExportRefused manifest_invalid (or NotFoundError for the attempt number), the attempt closed as 'blocked' with a book.export_blocked event, as the fix report and the storable_json docstring claim ('bij een document dat te diep genest is', 'ids SQLite cannot hold').",
+  "actual": "storable_json accepts nesting up to 9996 levels, but SQLite json_valid accepts at most 999. Depths 999-3000 give 'RUWE FOUT IntegrityError: CHECK constraint failed: json_valid(manifest)'. Attempts 2-6 stay 'open' with only book.export_started logged. print_spec_version_id=10**5000 gives a raw ValueError ('Exceeds the limit (4300 digits)') and attempt 7 stays open. complete_export(10**5000) and get_export_attempt(10**5000) give a raw ValueError. No PDF is written any more (2->2), and a normal export afterwards works with check_integrity []. The test 'een te diep geneste verantwoording' only uses 100,000 levels (the Python RecursionError path). Only direct core callers with absurd input reach this; the engine and the Lab never build such values. The fixer's not_done already lists the related pre-existing raw errors outside the gate (begin_export/get_export/review_state/list_export_attempts with 2**70: OverflowError; a lone surrogate in a begin_export name or a block_export/fail_export reason: UnicodeEncodeError; see .../hercontrole/probes/h1.log).",
+  "owner": "L2 (core/books.py: complete_export)"
+ },
+ {
+  "unit": "hercontrole-integriteit-geheel-1",
+  "id": "GEH-K2-twin-rejected-by-review-only",
+  "severity": "minor",
+  "title": "The rejected-file rule reacts only to status 'rejected': a copy whose latest review is 'Afgekeurd', with its status unchanged as the Lab does, does not stop the same picture being printed through its selected twin",
+  "location": "src/kinderboek/core/images.py:676-703 (rejected_file_problem: 'status = 'rejected'' at :691); src/kinderboek/lab/views/review.py:284-290",
+  "reproduction": "PYTHONPATH=src:tests .venv/bin/python <WERKMAP>/impl/controle-integriteit-geheel/hercontrole2/probes/k2_oordeel_zonder_status.py <empty dir> (log hercontrole2/probes/k2.log). Steps: make_book with 2 scenes. Import the file of scene 2's selected image as a candidate for scene 1. reviews.add_review(copy, 'rejected') only, as on the Beoordelen screen ('De status van het beeld verandert hier niet door'). Then engine.export_final.",
+  "expected": "An owner decision, made explicit and pinned by a test: either a latest 'rejected' review of any image with the same file blocks it ('hetzelfde bestand is hetzelfde plaatje'), or the rule is documented as status-based, because a review may be scene-specific.",
+  "actual": "Pre-check errors are []. 'UITKOMST: export 1 gelukt; scène 2 gedrukt met afbeelding 2 (zelfde bestand als de afgekeurde kopie #4)'. With status 'rejected' set as well, the export is blocked (image_rejected_file). This is pre-existing design from the services unit, not a regression of this fix. It belongs to the same open interpretation the export verifier raised (issues or verdicts on non-printed copies).",
+  "owner": "L2 (review_findings in core/books.py) - regel: laatste beoordeling 'Afgekeurd' telt als afgekeurd"
+ },
+ {
+  "unit": "hercontrole-integriteit-geheel-1",
+  "id": "GEH-G-4",
+  "severity": "minor",
+  "title": "Still open as an owner decision (now pinned by a test): exporting an archived project stays allowed",
+  "location": "src/kinderboek/core/books.py:276-287 (begin_export); src/kinderboek/core/migrations/0005_export_attempts.sql:46-47",
+  "reproduction": ".venv/bin/python -m pytest -q tests/test_integrity_export.py -k archived_project_can_still_be_exported. Mutant g4m (begin_export refuses archived projects) is killed by it (.../hercontrole/mut/results.log).",
+  "expected": "The owner confirms or changes the choice (audit O11 calls exporting an archived project part of the problem).",
+  "actual": "Allowed through the full gate and pinned. begin_export uses require_project, not require_editable.",
+  "owner": "beslissing eigenaar (nu met test vastgezet: exporteren van een gearchiveerd project mag)"
+ },
+ {
+  "unit": "hercontrole-integriteit-geheel-1",
+  "id": "GEH-G-5",
+  "severity": "minor",
+  "title": "Still open (owner decision, assigned to L2): a final export needs no positive review at all",
+  "location": "src/kinderboek/core/books.py review_findings/_gate_problems; src/kinderboek/engine/checks.py",
+  "reproduction": "Adapted audit probe p11 (.../hercontrole/audit/logs-aangepast/p11_eindstatus_en_vrijgave.log, step 3 and 4b): exports 1-5 succeed in the statuses draft, in_production, in_review and completed, each with 0 reviews.",
+  "expected": "An owner decision for the orchestrator/L2 round: for example a positive review of every printed image, or status in_review/completed.",
+  "actual": "The gate blocks only negative signals: a rejected review, an open high issue, or a rejected file.",
+  "owner": "L2 / E-BOOK: definitieve export pas na goedgekeurde beoordeling van precies deze versie (ontwerp §11)"
+ },
+ {
+  "unit": "hercontrole-integriteit-geheel-1",
+  "id": "GEH-G-6",
+  "severity": "minor",
+  "title": "Still open: README and CLAUDE.md do not describe the integrity layer, and the logbook does not record the round-1 commits",
+  "location": "README.md (Voortgang), CLAUDE.md (Regels van het datamodel), docs/IMPLEMENTATIELOGBOEK.md",
+  "reproduction": "git log -1 -- README.md CLAUDE.md gives 4107524. grep -n -i 'begin_export\\|export_attempts\\|exportpoort\\|heropen\\|0005' README.md CLAUDE.md gives no hits. The last docs/IMPLEMENTATIELOGBOEK.md entry is from 19-12 10:16 (b0a21ce) and does not mention 3794989, 514ce39, 2c74e4e or c07b12e.",
+  "expected": "README 'Voortgang' and the CLAUDE.md data-model rules describe the export gate and attempts, the status rules, lock and reopen, the full backup and restore, and the rejected-file rule (CLAUDE.md: 'Werk die sectie bij na elke afgeronde stap').",
+  "actual": "Not updated. This is the coordinator's docs-sync step and outside this unit's files.",
+  "owner": "docs-sync (nu)"
+ },
+ {
+  "unit": "hercontrole-integriteit-geheel-1",
+  "id": "GEH-G-7",
+  "severity": "minor",
+  "title": "Still open: the parked stress suite needs maintenance",
+  "location": "tests/adversarial/test_adv_versioning.py, test_adv_prompts_images.py, test_adv_storage.py, test_adv_feedback_snapshots.py",
+  "reproduction": "cd <REPO> && .venv/bin/python -m pytest tests/adversarial -q -p no:cacheprovider -rfX (log .../hercontrole2/logs/adv-2.log)",
+  "expected": "Remove the strict xfail markers for the fixed bugs, update the expectations that contradict the deliberate stricter rules (with a reason), and fix stamps[:-2]. The suite itself is kept.",
+  "actual": "27 failed, 252 passed, 69 xfailed. This is the same FAILED list as before this fix: 11 XPASS(strict), 15 that contradict the stricter rules, and 1 outdated (test_timestamps_written_by_the_services_use_that_same_format). tests/adversarial is untouched.",
+  "owner": "stresstestanalyse (nu)"
+ },
+ {
+  "id": "GEH-X1-overflow-ids",
+  "owner": "C1 (require_project) en L2 (core/books.py)",
+  "state_after_gate": "deels: require_project + production (C1, 2125457); books.py (L2, e1a41cb); rest zie C1-m7",
+  "summary": "Ids beyond SQLite's 64-bit range still give a raw OverflowError in other lookups: begin_export(2**70) via require_project, get_export(2**70), review_state with huge ids, save_layout with cover image_id 2**70. Expected: a NotFoundError/ValidationError with Dutch text."
+ },
+ {
+  "id": "GEH-X2-surrogate-in-attempt-reasons",
+  "owner": "L2 (core/books.py: block_export/fail_export)",
+  "state_after_gate": "open (gemeld door de hersteller van de eindcontrole)",
+  "summary": "block_export/fail_export with a lone surrogate in a reason still give a raw UnicodeEncodeError; in practice the reasons come from engine codes, so only a direct core call can trigger it. Expected: a clean ValidationError and no open attempt."
+ },
+ {
+  "id": "S0-F4-review-released-raw-integrityerror",
+  "owner": "L2 (core/books.py: begin_export/complete_export, export_output)",
+  "state_after_gate": "open (S0-controle, minor)",
+  "summary": "Since S0, begin_export(kind='review'|'released') opens an attempt; complete_export then fails with a raw sqlite3.IntegrityError from 0006 part 8 (review without fingerprint; released without a matching approval) and the attempt stays open. Before S0 begin_export('review') gave a ValidationError 'Onbekende soort export'. Not reachable from the Lab or engine (they only use 'final'). Expected: a Dutch ValidationError/ExportRefused and a closed (blocked) attempt. Reproduction: <WERKMAP>/impl/bouw-S0/l2probe."
+ },
+ {
+  "id": "S0-F7-integrity-and-backup-blind-for-new-tables",
+  "owner": "C1 (core/backend.py: _CROSS_PROJECT_CHECKS, _referenced_files, _file_problems)",
+  "state_after_gate": "open (S0-controle, minor)",
+  "summary": "check_integrity and the back-up do not yet see the new tables of 0006: (1) a project_references row of project A pointing to an image of project B (written with triggers disabled) gives check_integrity() == []; (2) a brand_masters row with a file that does not exist gives check_integrity() == [] and create_backup() takes only the 2 images. Design lines 762-763 and the C1 card: back-up, restore and check_integrity must include provider_calls.response_sha256 and brand_masters.sha256; design line 44: check_integrity also checks links across projects (for the new links this was assigned to no package -> C1). Reproduction: <WERKMAP>/impl/controle-S0/f7/probe.py."
+ },
+ {
+  "id": "DB-NA-S0-1-duplicate-active-images",
+  "owner": "nieuwe migratie na S0 (lead) + core/images.py",
+  "state_after_gate": "open (stresstestanalyse, 2 BUG-xfails)",
+  "summary": "Unarchiving or moving an image can create two active copies of the same file in a scene; no unique guard at database level. Fix: a service check in core/images.py plus a unique index via a new migration after S0."
+ },
+ {
+  "id": "DB-NA-S0-2-image-status-change-needs-event",
+  "owner": "nieuwe migratie na S0 (lead)",
+  "state_after_gate": "open (stresstestanalyse, 'Ook gezien op databaseniveau')",
+  "summary": "The database does not force an events row for a status change of an image, while the rejected-image rules of 0004 read the log. A bare UPDATE that resets a selected image to candidate stays invisible."
+ },
+ {
+  "id": "KERN-BACKLOG-65-BUG-xfails",
+  "owner": "lead (kern-backlog-pakket na ronde 4; deels L2/C1 waar hun bestanden)",
+  "state_after_gate": "open (docs/ADVERSARIAL-ANALYSE.md 'Gebreken uit de geparkeerde suite')",
+  "summary": "65 confirmed small defects pinned as strict xfail 'BUG: ...' in tests/adversarial: 22 raw errors (NUL, lone surrogates, wrong input types, scores), 2 duplicate active images, 5 new links to archived items, 2 singletons, 1 Windows line endings, 2 snapshots not self-contained, 13 change summaries/diffs, 3 reviews/limit, 6 previews, 2 EXIF import, 5 startup, 2 split_sql. Plus: lone surrogates elsewhere (add_reference_from, update_details) and the export side not following the N3 rule for PDF repairs."
+ },
+ {
+  "id": "S0H-m1-artifact-without-run",
+  "owner": "CTX (ronde 4: core/artifacts.py) - besluit lead: een document met basis simulated of model_judgement ontstaat alleen binnen een lopende uitvoering (step_run_id verplicht); databaseregel later (nieuwe migratie)",
+  "state_after_gate": "open",
+  "summary": "Een artifacts-rij met basis model_judgement (of simulated) kan zonder uitvoering en zonder productie worden opgeslagen. Het ontwerp (§4.2 ArtifactService.save, job_id=None) staat het toe; volgens de tabel 'Gemaakt door' komt elk zo'n document uit een stap. Reproductie: <WERKMAP>/impl/controle-S0/probe/raw_probes.py, regel 'GAT? document zonder uitvoering en zonder productie (model_judgement)'."
+ },
+ {
+  "id": "S0H-m3-budget-and-fallback-pinning-tests",
+  "owner": "EF (ronde 5: grootboek) - testgat, het schema weigert al goed",
+  "state_after_gate": "open",
+  "summary": "Twee regels in deel 6 van 0006 hebben geen vastzettende test: de grens van het projectbudget (eerste betaalde aanroep met een schatting precies gelijk aan het budget; COALESCE(SUM(counted_cost_micros),0)->1 overleeft) en de bestaanseis van fallback_of_call_id (COALESCE(...,0)->1 overleeft). Reproductie: cd <WERKMAP>/impl/controle-S0-herstel/r2/mut && python mutate.py G --workers 3."
+ },
+ {
+  "id": "S0H-m4-round1-initial-states",
+  "owner": "nieuwe migratie na S0 (lead), samen met DB-NA-S0-1/2 en EXP-F4",
+  "state_after_gate": "open",
+  "summary": "projects en prompt_versions accepteren een directe INSERT in een latere status (project direct 'completed', promptversie direct 'approved'), op de app-verbinding en kaal; 0004 bewaakt alleen UPDATE. Zelfde patroon als F1/F2 van S0 (daar dichtgezet met <tabel>_initial_status). Reproductie: <WERKMAP>/impl/controle-S0-herstel/r2/probe_round1_insert.py <lege map>."
+ },
+ {
+  "id": "S0H-m2-duplicate-probe-name",
+  "owner": "integratie ronde 3 (nu)",
+  "state_after_gate": "in integratie",
+  "summary": "tests/test_schema_production.py definieert improvement_released_without_a_trial twee keer (ruff F811); de integratie hernoemt de begintoestand-proef."
+ },
+ {
+  "id": "SR3-m1-final-after-review-raw-error",
+  "owner": "L2 (ronde 4: complete_export/_store_export, engine/book.py _fingerprint, lab/views/book.py) - bij de integratie van ronde 4 nagaan",
+  "state_after_gate": "door L2 aangepakt (e1a41cb: S0-F4 -> ExportRefused + poging blocked; N2: bevestigingsmetadata buiten de vingerafdruk); bij integratie r4 nagaan",
+  "summary": "Een drukklare export (final) na een boekbeoordeling met een andere vingerafdruk geeft een kale sqlite3.IntegrityError ('book_exports: na een beoordeling kan een drukklaar boek alleen van precies de goedgekeurde versie'); de poging wordt 'failed' (technical_error) in plaats van 'blocked' met een Nederlandse reden, en het Lab vangt de fout niet af. Alleen het bevestigen van de maten verandert de vingerafdruk al (spec.to_dict() met dimensions_confirmed), terwijl ontwerp N2 zegt dat dat een goedkeuring niet ongeldig maakt. Reproductie: <WERKMAP>/impl/samenhang-ronde-3/chain_probe.py + final_after_review.py."
+ },
+ {
+  "id": "SR3-m2-owner-change-with-running-run",
+  "owner": "C1 (ronde 4: acquire_lease doet eerst recover_interrupted; Database.fenced) - databaseregel alleen via een nieuwe migratie",
+  "state_after_gate": "open",
+  "summary": "De database weigert niet dat een productie van eigenaar wisselt terwijl een uitvoering nog loopt; de oude runner kan daarna nog schrijven. Ontwerp §6.6: overnemen = recover_interrupted in dezelfde transactie. Reproductie: zie SR3-m2 in het resultaat van de samenhangscontrole van ronde 3 (wut6snhsl)."
+ },
+ {
+  "id": "SR3-m3-identity-immutable-name",
+  "owner": "docs (gedaan in CLAUDE.md, 20-12)",
+  "state_after_gate": "opgelost in documentatie",
+  "summary": "0006 gebruikt <tabel>_identity_immutable (id en project samen) in plaats van _id_immutable + _project_immutable; werking gelijk of strenger. CLAUDE.md noemt het nu."
+ },
+ {
+  "id": "SR3-m4-s0-outside-boundary",
+  "owner": "geen actie (informatief)",
+  "state_after_gate": "geaccepteerd",
+  "summary": "S0 voegde een test toe aan tests/test_integrity_services.py en een grens _SHOWN_BITS aan taxonomy._dutch_number (N1 uit de S0-controle); buiten de afgesproken grens maar gemotiveerd en groen."
+ },
+ {
+  "id": "SR3-m5-docs-after-round-3",
+  "owner": "lead (20-12, docs-r3-controle)",
+  "state_after_gate": "in controle",
+  "summary": "README Voortgang, CLAUDE.md (migratielijst, projectstructuur) en bijlage A van het ontwerp beschreven ronde 3 nog niet."
+ },
+ {
+  "id": "DOCS-R3-actual-cost-over-budget",
+  "owner": "EF (ronde 5: gateway) + SV1 (schattingen als bovengrens)",
+  "state_after_gate": "open",
+  "summary": "De database toetst het budget per aanroep aan de SCHATTING. De werkelijke kosten kunnen hoger uitvallen: een proef aanvaardde schatting 1000 binnen budget 1000 met werkelijke kosten 5000; pas de volgende betaalde aanroep werd geweigerd. De gateway moet de schatting een echte bovengrens maken (max_tokens/beeldgrootte begrenzen) en een overschrijding als blokkerend incident vastleggen; test dat de werkelijke kosten nooit boven de schatting komen."
+ },
+ {
+  "id": "DOCS-R3-readme-312",
+  "owner": "lead (docs na ronde 4)",
+  "state_after_gate": "open",
+  "summary": "README noemt bij 'Kern beveiligd' nog '312 tests in tests/test_integrity_*.py'; nu 349 (stand 20-12). Bijwerken of dateren."
+ },
+ {
+  "id": "DOCS-R3-english-null-message",
+  "owner": "later (klein): eventueel L2/C1 of de latere migratie",
+  "state_after_gate": "open",
+  "summary": "Een gewone UPDATE status=NULL op step_runs/provider_calls en NULL in NOT NULL-kolommen zonder standaardwaarde geven nog SQLite's Engelse 'NOT NULL constraint failed'. Wordt wel geweigerd; services moeten zulke fouten als Nederlandse ValidationError tonen."
+ },
+ {
+  "id": "ST-M1",
+  "owner": "E-IN (ronde 5; mag engine/standards/__init__.py aanpassen)",
+  "state_after_gate": "open",
+  "summary": "check_intake_shape: duplicaatcontrole van refs is O(n^2) ('seen' is een lijst; 40.000 refs = 8,9 s). Set gebruiken en/of max_items voor refs in care/with. Wordt een DoS-ingang zodra O1 submit_questionnaire bestaat."
+ },
+ {
+  "id": "ST-M2",
+  "owner": "E-IN (ronde 5; mag engine/standards/__init__.py aanpassen)",
+  "state_after_gate": "open",
+  "summary": "check_intake_shape laat een losse surrogaat ('\\ud800') in tekst door; sha256_json crasht daarna met UnicodeEncodeError. Moet een Nederlandse vormfout worden (zoals core/_shared.storable_json), zodat O1 de geweigerde route (intake.refused) neemt."
+ },
+ {
+  "id": "ST-M3",
+  "owner": "integratie ronde 4",
+  "state_after_gate": "open",
+  "summary": "tests/test_standards.py:351 pint ruwe bytes van de JSON-standaarden: rood op een Windows-checkout met core.autocrlf=true (CRLF). Repo heeft geen .gitattributes. Oplossing: .gitattributes met eol=lf voor *.json (en eventueel *.sql/*.md) en/of de test alleen de canonieke sha laten pinnen."
+ },
+ {
+  "id": "ST-M4",
+  "owner": "EF of E-IN (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "Standard.data is een gewone dict: in het geheugen te wijzigen terwijl pins() gelijk blijft; hash(Standard) geeft TypeError. Diep alleen-lezen maken (MappingProxyType/tuples) of bij elke get een kopie."
+ },
+ {
+  "id": "ST-M5",
+  "owner": "E-IN (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "Detailverwijzingen niet eenduidig: kaart-id mag gelijk zijn aan een vraagsleutel ('pet', 'child_name'); ref naar het afgeleide concerns_basis wordt geaccepteerd. Kaart-id's die een veldsleutel zijn weigeren, en refs naar afgeleide velden ook."
+ },
+ {
+  "id": "ST-M6",
+  "owner": "E-IN (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "Melding bij contract_version als getal 1.1 spreekt zichzelf tegen ('hoort bij contract 1.1; dit is intakecontract 1.1'). Melding: contract_version moet tekst zijn."
+ },
+ {
+  "id": "ST-M7",
+  "owner": "T14 (ronde 7)",
+  "state_after_gate": "open",
+  "summary": "tests/test_profiles.py:182 zoekt een source_text in de hele spec 01 in plaats van in de eigen §7.x van het profiel; zwak bij korte teksten. Data zelf is per sectie nagecontroleerd en in orde."
+ },
+ {
+  "id": "ST-M8",
+  "owner": "EF / SV2 (prijsaansluiting)",
+  "state_after_gate": "open",
+  "summary": "Overdracht van ST noemde PriceTable.from_dict({'version': std.version, **std.data}); SV1 weigert dat. Juiste aanroep: PriceTable.from_dict(het hele standaardbestand {key, version, status, source, data}) (getest in $S/impl/controle-ST/coherence_pricing.py). child_age in het intakecontract = 2-5 + 'other' (pilot), los van het Story Bible-veld 1-12."
+ },
+ {
+  "id": "SV1-F1",
+  "owner": "integratie ronde 4 (CTX step_helpers + SV1 ScriptedGateway)",
+  "state_after_gate": "open",
+  "summary": "ScriptedGateway gooit standaard ScriptedGatewayError, niet de GatewayError-klassen uit engine/context.py; CTX tests/step_helpers.make_context zet error_types niet. Bij integratie: make_context (of een helper) koppelt error_types aan de engine-klassen (ProviderRejected enz.), zodat stappen in ronde 5 een geweigerde aanroep als ProviderRejected zien. De lagenregel verbiedt services->engine import; de hook is het juiste mechanisme."
+ },
+ {
+  "id": "SV1-F2",
+  "owner": "EF (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "ScriptedGateway accepteert JSON die request.json_schema schendt en controleert niet of een beeld opent; de echte gateway (ontwerp §6.3) telt dat als mislukte uitvoer. Nep gelijk trekken met de echte regels of de docstring eerlijk maken."
+ },
+ {
+  "id": "SV1-F3",
+  "owner": "EF (ronde 5) + thema half teken (zie ST-M2, geparkeerde kernbug lone surrogate)",
+  "state_after_gate": "open",
+  "summary": "TextRequest accepteert een losse surrogaat; request_hash/request_summary crashen daarna met UnicodeEncodeError i.p.v. een Nederlandse ValueError (services/types.py:96, :196, :569, :613)."
+ },
+ {
+  "id": "SV1-F4",
+  "owner": "EF (ronde 5), alleen docstring",
+  "state_after_gate": "open",
+  "summary": "no_network blokkeert alleen verbindingen via de Python-socketmodule; _socket op C-niveau (of uvloop/grpc) niet. Docstring van services/testing.py moet die grens noemen."
+ },
+ {
+  "id": "SV1-F5",
+  "owner": "EF (ronde 5), samen met DOCS-R3-actual-cost-over-budget",
+  "state_after_gate": "open",
+  "summary": "Schatting tekst/vision = bytes/3 tokens heet 'bovengrens', maar is een onbewezen aanname (geldt zolang echte tokenisatie < ~0,67 token/byte). Docstring en BYTES_PER_TOKEN_BOUND moeten dat zeggen; overschrijding van de schatting moet als blokkerend incident gelden."
+ },
+ {
+  "id": "SV1-F6",
+  "owner": "EF/SV2",
+  "state_after_gate": "open",
+  "summary": "actual_micros rekent cache-reads tegen 0,1x de invoerprijs; spec 04 §3.1 geeft 0,05x voor de geverifieerde Opus/Sonnet 5.5-prijzen. Bewust conservatief en gedocumenteerd, maar cost_micros overschat dan de echte rekening; liever per model in de prijstabel."
+ },
+ {
+  "id": "C1-m1",
+  "owner": "EF (ronde 5; mag _human/_approver in core/production.py aanpassen) + latere migratie voor de CHECK",
+  "state_after_gate": "open",
+  "summary": "Een naam van alleen onzichtbare tekens ('\\u200b', '\\u202e', '\\x00') of 'engine:' achter een onzichtbaar teken wordt geaccepteerd als menselijke goedkeurder van betaalde aanroepen, config-actor en budgetzetter. Zelfde norm als books._person/_has_visible_text gebruiken (minstens één zichtbaar teken; engine-prefix na opschonen). De CHECK in 0006 (r.127, r.143) heeft hetzelfde gat -> latere migratie."
+ },
+ {
+  "id": "C1-m2",
+  "owner": "O1 (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "_MOMENT_RE gebruikt \\d: Unicode-cijfers in 'now' passeren en worden als tekst vergeleken, waardoor elke lease verlopen lijkt. Alleen via de testparameter 'now' bereikbaar. [0-9] gebruiken of normaliseren (production.py:77, :2072-2080)."
+ },
+ {
+  "id": "C1-m3",
+  "owner": "core-backlog (thema GEH-G3-REST)",
+  "state_after_gate": "open",
+  "summary": "Ids met meer dan 4300 cijfers geven een rauwe ValueError (int->str-limiet) in require_project en production._shown/_require_id in plaats van NotFoundError."
+ },
+ {
+  "id": "C1-m4",
+  "owner": "O1/LAB (ronde 5/7)",
+  "state_after_gate": "open",
+  "summary": "ProductionService.list_jobs(statuses=None) of een niet-itereerbare waarde geeft een rauwe TypeError; alleen str is afgevangen."
+ },
+ {
+  "id": "C1-m5",
+  "owner": "O1 (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "Na het overnemen van een verlopen lease legt job.lease_taken old='running' vast, terwijl job.recovered net running->queued liet zien (waarde gelezen vóór _recover_job_in). production.py:619."
+ },
+ {
+  "id": "C1-m6",
+  "owner": "O1 of T14",
+  "state_after_gate": "open",
+  "summary": "test_find_run_by_fingerprint pint 'nieuwste succeeded' niet: er is maar één geslaagde run per vingerafdruk, dus de mutatie oudste-i.p.v.-nieuwste overleeft. Implementatie zelf klopt (DESC)."
+ },
+ {
+  "id": "C1-m7",
+  "owner": "core-backlog (bible, scenes, prompts, images, reviews, snapshots); books.py bij L2",
+  "state_after_gate": "open",
+  "summary": "GEH-X1-rest: 36 bestaande lookups geven bij 2**63 nog een rauwe OverflowError; require_project geeft list/dict door aan SQLite (ProgrammingError) en projects.get(True/'1'/1.0) geeft project 1. db.is_sqlite_integer bestaat nu als bouwsteen."
+ },
+ {
+  "id": "C1-integratie-fakes",
+  "owner": "integratie ronde 4 en latere rondes",
+  "state_after_gate": "open",
+  "summary": "C1-tests hebben INTEGRATIE:-nep voor C2 (IntakeService.receive, ReferenceService.import_master), L2 (engine.export_output review/released), O1 (DecisionService.submit_review), EF (LedgerService.start_call/finish_call), E-FB, en sys.modules-nep voor de luie Backend-eigenschappen. Ronde 4 vervangt alleen wat er dan is (C2, L2, CTX); de rest krijgt een opmerking 'INTEGRATIE (ronde N, pakket X)' en wordt in die ronde vervangen."
+ },
+ {
+  "id": "C1-cross-project-tuple",
+  "owner": "core-backlog (klein)",
+  "state_after_gate": "open",
+  "summary": "De 31 productiechecks staan in backend._PRODUCTION_CROSS_PROJECT_CHECKS naast _CROSS_PROJECT_CHECKS, omdat test_integrity_db de lengte van de oude tuples op 14 pint. Eventueel later samenvoegen met aangepaste test."
+ },
+ {
+  "id": "C1-job-unarchived-label",
+  "owner": "LAB (ronde 7) / taxonomy-eigenaar",
+  "state_after_gate": "open",
+  "summary": "job.archived wordt ook gebruikt voor de-archiveren (details.archived=false); label 'Productie gearchiveerd' klopt dan niet. Neutraal label of UI die details.archived leest."
+ },
+ {
+  "id": "C2-R2-m1",
+  "owner": "E-REF (ronde 6; mag core/references.py aanpassen)",
+  "state_after_gate": "open",
+  "summary": "set_reference_status: de vroege terugkeer bij dezelfde status (references.py:598) komt vóór _decider_problem, dus de engine die een al goedgekeurde referentie 'goedkeurt' krijgt geen fout (er verandert niets). Volgorde omdraaien: eerst wie mag beslissen, dan 'zelfde status'."
+ },
+ {
+  "id": "C2-integratie-labels",
+  "owner": "integratie ronde 4 (taxonomy.py/models.py zijn van L2)",
+  "state_after_gate": "open",
+  "summary": "EVENT_LABELS['reference.unarchived'] = 'Referentie teruggezet' toevoegen; Issue.check_id in models.py (tests/test_qa.py leest check_id nu via SQL-helper check_id_of: daarna naar het model). Eventueel INTAKE_SOURCES naar taxonomy."
+ },
+ {
+  "id": "C2-add-review-engine-prefix",
+  "owner": "core-backlog",
+  "state_after_gate": "open",
+  "summary": "ReviewService.add_review (ronde 1) neemt van een 'mens' ook een naam met 'engine:' aan; de regel 'laatste beoordeling door een mens' (C2-herstel F2) telt die dan als engine. add_review moet het voorvoegsel 'engine:' weigeren (en onzichtbare namen, zie C1-m1)."
+ },
+ {
+  "id": "C2-cross-run-verdict",
+  "owner": "E-VQA (ronde 5) en E-ART (ronde 6)",
+  "state_after_gate": "open",
+  "summary": "QA-oordeel geldt per uitvoering (qa.results_recorded.details.review_ids). Een latere uitvoering van een andere stap zonder blokkerende bevinding kan een beeld goedkeuren dat een eerdere engine-uitvoering afkeurde; veilig alleen als E-ART bij afkeuring de beeldstatus op rejected zet. Ook: een controle die niet kon worden uitgevoerd trekt een eerdere goedkeuring niet in -> E-VQA/E-ART beslissen wat dan moet. accept_findings (§6.8) schrijft geen nieuwe qa_results/reviews."
+ },
+ {
+  "id": "C2-mock-not-imported",
+  "owner": "informatief (E-ART/E-REF)",
+  "state_after_gate": "open",
+  "summary": "Een nepbeeld dat nooit in images is geïmporteerd, herkent import_master/add_reference niet; de toets werkt via de hash van bekende nepbeelden. Zorg dat elk mockbeeld via images loopt."
+ },
+ {
+  "id": "CTX-F7-docs",
+  "owner": "lead (docs na ronde 4)",
+  "state_after_gate": "open",
+  "summary": "CLAUDE.md: tabelrij 2 (orchestrator: alleen pijplijndefinitie, runner volgt in O1), projectstructuur (core/artifacts.py, core/production.py, core/intake.py, core/references.py, core/qa.py, engine/context.py, engine/standards/, profiles/, services/, orchestrator/pipeline.py, tests/step_helpers.py, test_layers.py, test_interfaces.py) en README 'Voortgang' bijwerken. Voorstelteksten in het herstelrapport van CTX (integratie-r4/rapporten.md)."
+ },
+ {
+  "id": "CTX-interfaces-always",
+  "owner": "integratie ronde 4 en elke volgende integratie",
+  "state_after_gate": "open",
+  "summary": "tests/test_interfaces.py: na elke ronde de gemergde pakketten in ALWAYS zetten (ronde 4: C1, C2, SV1, ST, L2 naast L1, S0, CTX). Signatuurverschillen tussen code en §4 bij de merge oplossen: code aanpassen, of bij een bewuste en goedgekeurde afwijking het ontwerp (§4) bijwerken met een notitie 'Stand na de bouw'."
+ },
+ {
+  "id": "CTX-step-helpers-fakes",
+  "owner": "integratie ronde 4",
+  "state_after_gate": "open",
+  "summary": "tests/step_helpers.py: FakeStandardSet vervangen door load_set(default_pins()) (ST); _attach_artifacts weghalen (C1 heeft Backend.artifacts); gateway-hook voor ScriptedGateway.error_types (SV1-F1)."
+ },
+ {
+  "id": "CTX-step-keys-order",
+  "owner": "integratie ronde 4 (taxonomy.py van L2)",
+  "state_after_gate": "open",
+  "summary": "taxonomy.STEP_KEYS zet release vóór feedback ('volgorde van de pijplijn'); §5.1 en PIPELINE zetten feedback vóór release. Volgorde of commentaar gelijktrekken (sleutels zelf veranderen niet)."
+ },
+ {
+  "id": "THEMA-is-engine-actor",
+  "owner": "core-backlog (taxonomy.is_engine_actor) + C1-m1/CTX-M6",
+  "state_after_gate": "open",
+  "summary": "De regel 'is dit de engine' staat in vier kopieën (production._is_engine, qa._is_engine, artifacts._is_engine_name, context._is_engine_name). Eén bron in taxonomy (is_engine_actor + is_visible_name), met normalisatie van onzichtbare tekens; daarna de DB-CHECK's in een latere migratie."
+ },
+ {
+  "id": "CTX-M2",
+  "owner": "thema half teken (core-backlog/EF)",
+  "state_after_gate": "open",
+  "summary": "JobConfig-weigeringsmelding bevat zelf het losse surrogaat (context.py:244-246, 783-785, 815-817); loggen of tonen faalt daarna. Waarde in meldingen escapen (zoals ST: \\udxxx)."
+ },
+ {
+  "id": "CTX-M3",
+  "owner": "later (klein)",
+  "state_after_gate": "open",
+  "summary": "StepDefinition met onhashbare scope_kinds geeft een rauwe TypeError (context.py:648-652); alleen voor ontwikkelaars."
+ },
+ {
+  "id": "CTX-M4",
+  "owner": "EF (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "provisional_standards_accepted_by laat besturingstekens toe en ook mock-modus (context.py:893-899). Zelfde norm als menselijke namen (zichtbaar, geen engine)."
+ },
+ {
+  "id": "CTX-M5",
+  "owner": "EF (ronde 5)",
+  "state_after_gate": "open",
+  "summary": "StepResult accepteert JSON dieper dan SQLite toestaat (diepte 1001..~10000) en faalt pas bij opslag. Dieptegrens bij StepResult/opslaan, Nederlandse melding."
+ },
+ {
+  "id": "L2-test-integrity-export-edit",
+  "owner": "lead: geaccepteerd",
+  "state_after_gate": "besloten",
+  "summary": "L2 paste tests/test_integrity_export.py aan (autouse allow_small_books min_pages=2 + approve_book vóór elke final, 14 tests met commentaar 'Aangepast (pakket L2 ...)'), hoewel het bestand niet in files_owned stond. Nodig door N3/N4/GEH-G-5 van het ontwerp; asserties even streng; G-3/G-4 blijven gepind. De lead accepteert dit (geen ander pakket raakt het bestand)."
+ },
+ {
+  "id": "L2-images-twin-rule",
+  "owner": "core-backlog (images.py) + latere migratie",
+  "state_after_gate": "open",
+  "summary": "GEH-K2-tweelingregel (een kopie waarvan de LAATSTE beoordeling 'rejected' is telt als afgekeurd) zit nu alleen in core/books.py (kaftkeuze, kerngate, enginecheck). images.rejected_file_problem/set_status('selected') moeten dezelfde regel toepassen; een trigger hoort in een latere migratie."
+ },
+ {
+  "id": "L2-page-target-standard",
+  "owner": "E-BOOK (ronde 6) + CTX JobConfig",
+  "state_after_gate": "open",
+  "summary": "L2 leest het doel van 24 pagina's uit layout['page_count'] (standaard 24) en het minimum uit printspec; page_plan@0.1 van ST wordt nog niet gelezen. E-BOOK zet layout['page_count'] uit JobConfig.book.page_target (= load('page_plan').data['page_target'])."
+ },
+ {
+  "id": "L2-contrast-threshold",
+  "owner": "E-VQA (ronde 5) + integratie r5",
+  "state_after_gate": "open",
+  "summary": "engine/checks.py: CONTRAST_MIN 4.5 en CONTRAST_MIN_LARGE 3.0 (WCAG, VOORLOPIG) voor text_low_contrast. VS06 in visual_checks@1.1 (E-VQA) hoort de drempel te dragen; daarna leest checks.py die waarde of pint een test dat ze gelijk zijn."
+ },
+ {
+  "id": "L2R2-1-notice-after-release",
+  "owner": "E-BOOK (ronde 6) / LAB (ronde 7)",
+  "state_after_gate": "open",
+  "summary": "De melding 'Gemaakt met voorlopige standaarden' wordt bij final alleen tegen de nieuwste released-export getoetst; een nieuwere vrijgave zonder meldingen (bv. Lab-knop 'Boek vrijgeven', die geen notices meegeeft) heft de blokkade op. Sluiten in E-BOOK/LAB (R21)."
+ },
+ {
+  "id": "L2R2-2-band-covers-title",
+  "owner": "E-BOOK (ronde 6); productregel eigenaar",
+  "state_after_gate": "open",
+  "summary": "Balkgrens 10% van de paginahoogte (BANNER_MAX_SHARE, VOORLOPIG) laat de balk bij MOCK + 3 meldingen de kafttitel en bij 4 de bovenste verhaaltekst bedekken; check_exact_text ziet dat niet. Ontworpen geval (MOCK + 1 melding) overlapt niet."
+ },
+ {
+  "id": "L2R2-3-save-layout-absurd",
+  "owner": "core-backlog",
+  "state_after_gate": "open",
+  "summary": "save_layout: rauwe ValueError (10**5000) en RecursionError (100.000 lagen) voor text_color, line_spacing, font_size, page_count, cover.color, cover.image_id; NaN/inf als titel enz. worden 'nan'/'inf'. Bestond al vóór L2 (36 gevallen op 641e87d, nu 8)."
+ },
+ {
+  "id": "L2-F3-F4-huge-ints",
+  "owner": "core-backlog",
+  "state_after_gate": "open",
+  "summary": "kind als enorm geheel getal: rauwe ValueError (engine/book.py _output_kind, core/books.py begin_export); record_review met note = getal van duizenden cijfers slaat stil '' op (_safe_text)."
+ },
+ {
+  "id": "L2-F6-core-gate-fingerprint",
+  "owner": "informatief (ontwerp §2.4)",
+  "state_after_gate": "besloten (ontwerp)",
+  "summary": "De kerngate bindt een goedkeuring alleen aan de vingerafdruk die de aanroeper meegeeft; de engine rekent die zelf uit (export_output). Elke interface moet via de engine exporteren; de kern kan de vingerafdruk niet narekenen."
+ },
+ {
+  "id": "L2-F8-block-export-open",
+  "owner": "informatief (ronde-1-test)",
+  "state_after_gate": "besloten",
+  "summary": "block_export met ongeldige redenen laat de poging open (vastgelegd in test_integrity_export::test_an_attempt_is_closed_once_and_only_its_own_project_counts); niet bereikbaar via de engine."
+ },
+ {
+  "id": "L2-label-final",
+  "owner": "docs (ontwerp-notitie)",
+  "state_after_gate": "open",
+  "summary": "Ontwerp §2.5/§3.4 noemt EXPORT_KINDS['final'] 'Drukklaar bestand'; de code houdt 'Definitieve drukbestanden' (gepind door test_schema_production.py:2359, label van ronde 1). In het ontwerp een notitie 'Stand na de bouw'."
+ },
+ {
+  "id": "L2-lab-placeholder-name",
+  "owner": "LAB (ronde 7, lab/app.py)",
+  "state_after_gate": "open",
+  "summary": "Naamveld in de zijbalk heeft placeholder 'Bijv. Sanne' (persoonsnaam); beter een rolnaam ('Bijv. Beoordelaar')."
+ },
+ {
+  "id": "L2R2-5-docs",
+  "owner": "lead (docs na ronde 4)",
+  "state_after_gate": "open",
+  "summary": "CLAUDE.md: ENGINE_VERSION '(nu 4)' -> 5; engine-regel in de architectuurtabel (nu ook review/released/final, kaft, paginaplan, beoordeling); engine/book.py-omschrijving (export_output, check_exact_text, output_blockers); exportpoort-regel 'zoals engine.export_final' -> export_output per soort; README 'Voortgang'."
+ }
+]

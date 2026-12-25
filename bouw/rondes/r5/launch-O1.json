@@ -1,0 +1,23 @@
+{
+ "package_id": "O1",
+ "package_file": "bouw/rondes/r5/O1.json",
+ "worktree": "<WERKMAP>/wt/r5-o1",
+ "branch": "wt/r5-o1",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r5/stand.txt",
+ "extra_file": "bouw/rondes/r5/extra-O1.txt",
+ "extra_attacks_file": "bouw/rondes/r5/attacks-O1.txt",
+ "parts": [
+  {
+   "name": "runner",
+   "focus": "the RUNNER: src/kinderboek/orchestrator/runner.py with tests/test_orchestrator_runner.py and tests/orchestrator_fakes.py (pipeline order, reuse by fingerprint, stale propagation, revalidation, missing handler, gateway errors, clean traceback, crash and resume, lease and fence, superseded jobs, max_steps), and how it uses the production core (core/production.py, Database.fenced) and orchestrator/pipeline.py"
+  },
+  {
+   "name": "ingangen-besluiten",
+   "focus": "the ENTRY POINTS AND DECISIONS: src/kinderboek/orchestrator/api.py with tests/test_orchestrator_api.py, and src/kinderboek/core/decisions.py with tests/test_decisions.py (submit_questionnaire with the shape check and IntakeService, duplicates and newer versions, cancel/resume, job_status, start_background_run; DecisionService.decide and submit_review: atomicity, fingerprint of the reviewed version, the allowed states per kind of design §6.8, human actor rules, accept_findings, budgets and price caps)"
+  }
+ ],
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/Scripts/python.exe"
+}

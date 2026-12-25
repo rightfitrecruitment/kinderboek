@@ -1,0 +1,2164 @@
+diff --git a/src/kinderboek/engine/promptcompiler.py b/src/kinderboek/engine/promptcompiler.py
+new file mode 100644
+index 0000000..d2f3dd1
+--- /dev/null
++++ b/src/kinderboek/engine/promptcompiler.py
+@@ -0,0 +1,1604 @@
++"""De promptcompiler: één plek waar elke beeldopdracht wordt samengesteld (ontwerp §5.4, E-VIS1).
++
++Productie (de stap ``prompt_compile``) en het Lab (``compile_for_scene``) gebruiken dezelfde functies:
++
++- ``compile_scene_prompt`` vult de twaalf vakken (P01-P12) van de template ``prompt_template@1.1`` met de
++  scènebrief, de vergrendelde spreadtekst, de titel en de referenties. De vaste tekst van de template verandert
++  nooit; de compiler zet alleen waarden in de vakken.
++- ``compile_cover_prompt`` doet hetzelfde voor de kaft (``cover_prompt@0.1``), ``compile_reference_prompt`` voor een
++  referentieblad (``reference_prompt@0.1``).
++- ``save_prompt`` legt het resultaat vast in de bestaande prompttabellen: één prompt per scope, een identieke
++  nieuwste versie wordt hergebruikt, en de engine keurt nooit iets goed (D20).
++
++Harde regels: een open plaatshouder (``[…]``, ``{…}``, ``<<…>>``), een leeg veld, een referentie zonder bestand of een
++onbekende referentie geeft een ``PromptCompileError`` (Nederlandse melding, er is niets vastgelegd). Tekst komt nooit
++in het beeld: de tekstmodus is altijd ``ARTWORK_ONLY`` en een ``FULL_ART``-spread met tekst wordt geweigerd. Een
++merkmaster (``VIS-S01``, ``VIS-L01``) is altijd de vrijgegeven master zelf; een proefstand-in heet ``MOCK-…`` en is
++herkenbaar nep. Een echte productie zonder vrijgegeven masters stopt (``master_missing``).
++
++Bewijs: het samenstellen is gewone code (aantoonbaar werkend); of een beeldmodel met deze prompts goede beelden
++maakt, is nog onbewezen productkwaliteit.
++"""
++
++from __future__ import annotations
++
++import math
++import re
++from collections.abc import Mapping, Sequence
++from dataclasses import dataclass, field, replace
++from typing import TYPE_CHECKING, Any
++
++from kinderboek.core import taxonomy
++from kinderboek.core.canonical import sha256_json, sha256_text
++from kinderboek.core.db import is_sqlite_integer
++from kinderboek.core.errors import NotFoundError, ValidationError
++from kinderboek.core.references import MOCK_REFERENCE_PREFIX
++from kinderboek.engine.context import (
++    InputRef,
++    JobConfig,
++    RoleConfig,
++    StepContext,
++    StepDefinition,
++    StepResult,
++    config_part,
++    scene_scope,
++    scope_kind,
++)
++from kinderboek.engine.layout import spread_frames
++from kinderboek.engine.printspec import PrintSpec, load_spec
++from kinderboek.engine.standards import Standard, StandardSet, load, load_set
++from kinderboek.services.painter import IMAGE_SIZES
++
++if TYPE_CHECKING:
++    from kinderboek.core import Backend
++    from kinderboek.core.artifacts import ArtifactRecord
++    from kinderboek.core.models import PromptVersion
++
++# ----------------------------------------------------------------------------
++# Vaste namen
++# ----------------------------------------------------------------------------
++
++#: De versie van de stap ``prompt_compile``: verhogen = elke prompt opnieuw samenstellen.
++HANDLER_VERSION = "1"
++
++SCENE_TEMPLATE_KEY = "prompt_template"
++COVER_TEMPLATE_KEY = "cover_prompt"
++REFERENCE_TEMPLATE_KEY = "reference_prompt"
++ROLES_STANDARD_KEY = "reference_roles"
++
++#: De naam van de prompt per scope (ontwerp §5.4).
++PROMPT_NAME_SCENE = "Automatisch · scène {scene_id}"
++PROMPT_NAME_COVER = "Automatisch · kaft"
++PROMPT_NAME_REFERENCE = "Automatisch · referentie {key}"
++
++#: De vakken waarin een correctie terecht kan komen (ontwerp §5.4).
++CORRECTION_SLOTS = ("P05", "P06", "P07", "P12")
++#: De twaalf vakken van ``prompt_template@1.1``.
++SCENE_SLOTS = tuple(f"P{number:02d}" for number in range(1, 13))
++
++#: Wat nooit in een waarde van een vak mag staan: de tekens van een open plaatshouder.
++_OPEN_MARKERS = ("[", "]", "{", "}", "<<", ">>")
++#: Leestekens aan het eind van een onderdeel die vervallen: de vaste tekst zet zelf de scheidingstekens.
++_TRAILING = ".,;: "
++_KEY_RE = re.compile(r"[A-Z][A-Z0-9-]{0,63}")
++_SHA256_RE = re.compile(r"[0-9a-f]{64}")
++_LABEL_RE = re.compile(r"(?P<role>[A-Z_]+) (?P<key>[A-Z][A-Z0-9-]{0,63})(?: v(?P<version>[1-9][0-9]{0,9}))?")
++_RATIO_RE = re.compile(r"(?P<w>[0-9]+(?:\.[0-9]+)?):(?P<h>[0-9]+(?:\.[0-9]+)?)")
++_WORD_RE = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*")
++
++#: De masterrollen van ``JobConfig.masters`` en hun rol in een prompt.
++_MASTER_ROLES = (("style_master", "STYLE_MASTER"), ("layout_master", "LAYOUT_MASTER"))
++_MASTER_LABELS = {"style_master": "stijlmaster", "layout_master": "layoutmaster"}
++#: Projectreferenties die in een scèneprompt mogen: gecontroleerd (voorlopige canon) of goedgekeurd.
++_USABLE_REFERENCE_STATUSES = ("provisional", "approved")
++#: De rol van een Story Bible-onderdeel in een prompt.
++_ENTITY_ROLES = {"character": "CHARACTER", "location": "LOCATION", "object": "OBJECT"}
++#: Welke reden het zwaarst weegt als een stap om meer redenen niet verder kan (de eerste in de lijst wint).
++_PROBLEM_ORDER = ("master_missing", "book_check_failed", "internal_error")
++
++
++# ----------------------------------------------------------------------------
++# Wat de compiler teruggeeft
++# ----------------------------------------------------------------------------
++
++
++class PromptCompileError(ValidationError):
++    """De prompt kan niet worden samengesteld: een open plaatshouder, een leeg of ontbrekend veld (bijvoorbeeld
++    ontbrekende canon), of een onbekende referentie. De melding is Nederlands; er is niets vastgelegd."""
++
++
++class ReferenceLimitError(PromptCompileError):
++    """Te veel referenties die nooit mogen afvallen (masters en personages): een mens beslist (stop_for_human)."""
++
++
++@dataclass(frozen=True)
++class ReferenceUse:
++    """Eén referentiebeeld in een prompt, in de volgorde en met het label waarmee het in P03 staat.
++
++    ``label`` is ``"<ROL> <SLEUTEL> v<versie>"`` (maak het met ``reference_label``); een eerdere spread heeft geen
++    versie (``"PREVIOUS_SPREAD SPREAD-3"``). Een merkmaster (sleutel ``VIS-…``) is altijd de vrijgegeven master zelf
++    (``master_id``, nooit nep); een stijl- of layoutreferentie met een sleutel ``MOCK-…`` is een proefstand-in
++    (``image_id``, ``is_mock=True``). Een ander beeld kan zich zo nooit als ``VIS-S01`` of ``VIS-L01`` voordoen.
++    """
++
++    role: str  # taxonomy.PROMPT_REFERENCE_ROLES
++    key: str
++    image_id: int | None
++    master_id: int | None
++    sha256: str
++    is_mock: bool
++    label: str
++
++    def __post_init__(self) -> None:
++        if not isinstance(self.role, str) or self.role not in taxonomy.PROMPT_REFERENCE_ROLES:
++            raise PromptCompileError(
++                f"Onbekende rol van een referentie in een prompt: {_show(self.role)}. "
++                f"Kies uit: {', '.join(taxonomy.PROMPT_REFERENCE_ROLES)}."
++            )
++        if not isinstance(self.key, str) or not _KEY_RE.fullmatch(self.key):
++            raise PromptCompileError(
++                f"Ongeldige sleutel van een referentie: {_show(self.key)} (een hoofdletter, daarna hoofdletters, "
++                "cijfers en '-')."
++            )
++        for name in ("image_id", "master_id"):
++            value = getattr(self, name)
++            if value is not None and not _is_id(value):
++                raise PromptCompileError(f"Referentie {self.key}: {name} is een heel getal van 1 of hoger, of leeg.")
++        if (self.image_id is None) == (self.master_id is None):
++            raise PromptCompileError(
++                f"Referentie {self.key} wijst naar precies één bestand: een beeld (image_id) of een merkmaster "
++                "(master_id)."
++            )
++        if not isinstance(self.sha256, str) or not _SHA256_RE.fullmatch(self.sha256):
++            raise PromptCompileError(f"Referentie {self.key}: de sha256 is 64 kleine hexadecimale tekens.")
++        if not isinstance(self.is_mock, bool):
++            raise PromptCompileError(f"Referentie {self.key}: is_mock is True of False.")
++        self._check_master()
++        self._check_label()
++
++    @property
++    def version_no(self) -> int | None:
++        """De versie uit het label (``None`` bij een eerdere spread)."""
++        match = _LABEL_RE.fullmatch(self.label)
++        version = match.group("version") if match else None
++        return int(version) if version else None
++
++    def _check_master(self) -> None:
++        is_master_role = self.role in ("STYLE_MASTER", "LAYOUT_MASTER")
++        if self.key.startswith("VIS-"):
++            if not is_master_role or self.master_id is None or self.is_mock:
++                raise PromptCompileError(
++                    f"Referentie {self.key}: een sleutel 'VIS-…' is altijd een vrijgegeven merkmaster (rol "
++                    "STYLE_MASTER of LAYOUT_MASTER, met master_id, nooit nep). Een ander beeld mag zich niet als "
++                    "merkmaster voordoen."
++                )
++            return
++        if self.master_id is not None:
++            raise PromptCompileError(f"Referentie {self.key}: alleen een merkmaster (sleutel 'VIS-…') heeft een master_id.")
++        if is_master_role and not (self.key.startswith(MOCK_REFERENCE_PREFIX) and self.is_mock):
++            raise PromptCompileError(
++                f"Referentie {self.key} als {self.role}: dat is de vrijgegeven merkmaster ('VIS-…') of een "
++                f"herkenbare proefstand-in ('{MOCK_REFERENCE_PREFIX}…', is_mock=True), nooit een ander beeld."
++            )
++        if self.key.startswith(MOCK_REFERENCE_PREFIX) and not self.is_mock:
++            raise PromptCompileError(f"Referentie {self.key}: een sleutel '{MOCK_REFERENCE_PREFIX}…' is altijd nep (is_mock=True).")
++
++    def _check_label(self) -> None:
++        if not isinstance(self.label, str):
++            raise PromptCompileError(f"Referentie {self.key}: het label is tekst.")
++        match = _LABEL_RE.fullmatch(self.label)
++        if match is None or match.group("role") != self.role or match.group("key") != self.key:
++            raise PromptCompileError(
++                f"Referentie {self.key}: het label is '<rol> <sleutel> v<versie>' (gebruik reference_label), "
++                f"niet {_show(self.label)}."
++            )
++        has_version = match.group("version") is not None
++        if self.role == "PREVIOUS_SPREAD" and has_version:
++            raise PromptCompileError(f"Referentie {self.key}: een eerdere spread heeft geen versie in het label.")
++        if self.role != "PREVIOUS_SPREAD" and not has_version:
++            raise PromptCompileError(f"Referentie {self.key}: het label noemt de versie (bijvoorbeeld 'v2').")
++
++
++@dataclass(frozen=True)
++class CompiledPrompt:
++    """Een samengestelde prompt. ``manifest`` is de inhoud van ``prompt_manifest@<scope>`` (§5.4); ``prompt_id`` en
++    ``prompt_version_id`` zijn pas bekend na ``save_prompt``, ``model`` na ``with_image_settings``."""
++
++    scope: str
++    text: str
++    negative_text: str
++    references: tuple[ReferenceUse, ...]  # volgorde en grens van spec 03 punt 18
++    settings: dict[str, str]  # aspect_ratio, image_size, template, template_version, template_sha256
++    manifest: dict
++
++
++def reference_label(role: str, key: str, version_no: int | None) -> str:
++    """Het label van een referentie in P03: ``"CHARACTER CHILD-MAIN v2"``; een eerdere spread zonder versie."""
++    if role == "PREVIOUS_SPREAD":
++        if version_no is not None:
++            raise PromptCompileError("Een eerdere spread heeft geen versie in het label.")
++        return f"{role} {key}"
++    if not _is_id(version_no):
++        raise PromptCompileError(f"De versie van referentie {_show(key)} is een heel getal van 1 of hoger.")
++    return f"{role} {key} v{version_no}"
++
++
++# ----------------------------------------------------------------------------
++# Samenstellen: scène, kaft, referentieblad
++# ----------------------------------------------------------------------------
++
++
++def compile_scene_prompt(
++    *,
++    brief: Mapping,
++    lock_spread: Mapping,
++    title: str,
++    references: Sequence[ReferenceUse],
++    template: Standard,
++    corrections: Sequence[Mapping[str, str]] = (),
++    crop: Mapping[str, Any] | None = None,
++) -> CompiledPrompt:
++    """De beeldopdracht van één spread: ``prompt_template`` met de twaalf vakken gevuld (ontwerp §5.4).
++
++    ``lock_spread`` is de spread uit ``manuscript_lock`` (``text`` letterlijk, ``sha256`` = sha256 van die tekst);
++    ``corrections`` zijn ``{"slot", "text"}`` in de volgorde van ``corrections_for``; ``crop`` is de uitsnede van
++    O-24 (``scene_crop``) of ``None``. Elke fout geeft een ``PromptCompileError``.
++    """
++    parts = _template_parts(template, SCENE_TEMPLATE_KEY, SCENE_SLOTS)
++    data = template.data
++    labels = _labels(data)
++    separator = _separator(data)
++    brief = _mapping(brief, "De scènebrief")
++    spread = _mapping(lock_spread, "De vergrendelde spread")
++    scene_id = _required_id(brief.get("scene_id"), "De scène van de scènebrief (scene_id)")
++    spread_index = _required_id(brief.get("spread_index"), "Het spreadnummer van de scènebrief (spread_index)")
++    if "spread_no" in spread and spread["spread_no"] != spread_index:
++        raise PromptCompileError(
++            f"De scènebrief hoort bij spread {spread_index}, de vergrendelde tekst bij spread {_show(spread['spread_no'])}."
++        )
++    if spread.get("scene_id") is not None and spread.get("scene_id") != scene_id:
++        raise PromptCompileError(f"De vergrendelde spread {spread_index} hoort bij een andere scène dan de scènebrief.")
++    clean_corrections = _clean_corrections(corrections, CORRECTION_SLOTS)
++    extra = {slot: [c["text"] for c in clean_corrections if c["slot"] == slot] for slot in CORRECTION_SLOTS}
++    text = _locked_text(spread, spread_index)
++    ordered, omitted = order_references(references, template=template, required=("STYLE_MASTER", "LAYOUT_MASTER"))
++    empty = data.get("empty_values", {})
++
++    values: dict[str, str] = {}
++    values["P01"] = _title(title)
++    values["P02"] = str(spread_index)
++    values["P03"] = _reference_list(ordered, data)
++    values["P04"] = _story_context(brief, labels, separator)
++    values["P05"] = separator.join(_scene_parts(brief, labels) + extra["P05"])
++    changes = _text_list(_field(brief, "intended_changes"), "De bedoelde wijzigingen (intended_changes)") + extra["P06"]
++    if changes:
++        values["P06"] = separator.join(changes)
++    elif spread_index == 1:
++        values["P06"] = _empty_value(empty, "P06")
++    else:
++        raise PromptCompileError(
++            f"Spread {spread_index} noemt geen bedoelde wijzigingen ten opzichte van de vorige spread (P06)."
++        )
++    locked = _text_list(_field(brief, "locked_elements"), "Wat vastligt (locked_elements)") + extra["P07"]
++    if not locked:
++        raise PromptCompileError(f"Spread {spread_index} noemt niet wat vastligt (P07): de canon ontbreekt.")
++    values["P07"] = separator.join(locked)
++    layout_type = _plain(_field(brief, "layout_type"), "Het layouttype (layout_type)")
++    if layout_type not in data.get("layout_types", ()):
++        raise PromptCompileError(f"Onbekend layouttype {_show(layout_type)}: kies TEXT_PLUS_ART of FULL_ART.")
++    if layout_type == "FULL_ART" and text.strip():
++        raise PromptCompileError(
++            f"Spread {spread_index} heeft tekst en kan dus geen FULL_ART zijn: tekst komt nooit in of over een "
++            "volledig beeld zonder tekstvak (ontwerp §5.3)."
++        )
++    values["P08"] = layout_type
++    accent = _field(brief, "accent_brief")
++    values["P09"] = _empty_value(empty, "P09") if accent in (None, "") else _plain(accent, "Het accent (accent_brief)")
++    render_mode = _plain(_field(brief, "render_mode"), "De tekstmodus (render_mode)")
++    if render_mode not in data.get("allowed_render_modes", ()):
++        raise PromptCompileError(
++            f"Tekstmodus {_show(render_mode)} wordt geweigerd: de engine vraagt altijd ARTWORK_ONLY. Tekst wordt nooit "
++            "in een beeld gebakken; de opmaak zet de vergrendelde tekst er apart op."
++        )
++    values["P10"] = render_mode
++    values["P11"] = text if text.strip() else _empty_value(empty, "P11")
++    negatives = _text_list(_field(brief, "negatives"), "De uitsluitingen (negatives)") + extra["P12"]
++    crop_clean = _clean_crop(crop)
++    sentence = _crop_sentence(crop_clean, data)
++    if not negatives:
++        negatives = [_empty_value(empty, "P12")]
++    values["P12"] = separator.join(negatives + ([sentence] if sentence else []))
++
++    prompt_text = _assemble(parts, values)
++    manifest = {
++        "prompt_id": None,
++        "prompt_version_id": None,
++        "template": {"key": template.key, "version": template.version, "sha256": data["template_sha256"]},
++        "spread": {
++            "spread_index": spread_index,
++            "spread_sha256": spread["sha256"],
++            "word_count": count_words(text),
++        },
++        "scene_brief_sha256": sha256_json(dict(brief)),
++        "slots": {slot: sha256_text(values[slot]) for slot in SCENE_SLOTS},
++        "references": [_manifest_reference(use) for use in ordered],
++        "model": None,
++        "crop": crop_clean,
++        "corrections": clean_corrections,
++        "omitted": omitted,
++    }
++    settings = _settings(template, data["template_sha256"], crop_clean["from_ratio"] if crop_clean else "")
++    return CompiledPrompt(scene_scope(scene_id), prompt_text, values["P12"], ordered, settings, manifest)
++
++
++def compile_cover_prompt(
++    *,
++    cover_brief: Mapping,
++    references: Sequence[ReferenceUse],
++    template: Standard,
++    corrections: Sequence[Mapping[str, str]] = (),
++) -> CompiledPrompt:
++    """De beeldopdracht van het kaftbeeld: deel G van het voorbeeldbestand plus referenties, kaftbrief en
++    uitsluitingen (``cover_prompt@0.1``). De titel staat er bewust niet in: de opmaak zet hem er later op."""
++    parts = _template_parts(template, COVER_TEMPLATE_KEY, ("K01", "K02", "K03"))
++    data = template.data
++    base = data.get("base_text")
++    if not isinstance(base, str) or sha256_text(base) != data.get("base_sha256"):
++        raise PromptCompileError("De standaard cover_prompt klopt niet met zijn eigen hash (base_text).")
++    labels = _labels(data)
++    separator = _separator(data)
++    brief = _mapping(cover_brief, "De kaftbrief")
++    slot_of = data.get("correction_slots", {})
++    clean_corrections = _clean_corrections(corrections, tuple(slot_of))
++    ordered, omitted = order_references(references, template=template, required=("STYLE_MASTER",))
++
++    items = [f"{labels['theme']}: {_plain(_field(brief, 'theme'), 'Het thema van de kaft (theme)')}"]
++    protagonists = _entity_names(_field(brief, "protagonist_reference_ids"), "De hoofdpersoon van de kaft")
++    if not protagonists:
++        raise PromptCompileError("De kaftbrief noemt geen hoofdpersoon (protagonist_reference_ids).")
++    items.append(f"{labels['protagonist']}: {', '.join(protagonists)}")
++    supporting = _entity_names(_field(brief, "supporting_character_ids"), "De bijfiguren van de kaft")
++    if supporting:
++        items.append(f"{labels['supporting']}: {', '.join(supporting)}")
++    motifs = _entity_names(_field(brief, "motif_ids"), "De motieven van de kaft")
++    if motifs:
++        items.append(f"{labels['motifs']}: {', '.join(motifs)}")
++    settings_names = _entity_names(_field(brief, "approved_setting_ids"), "De plekken van de kaft")
++    thematic = _field(brief, "thematic_setting")
++    thematic_text = _plain(thematic, "De thematische plek (thematic_setting)", required=False) if thematic else ""
++    if bool(settings_names) == bool(thematic_text):
++        raise PromptCompileError(
++            "De kaftbrief noemt een goedgekeurde plek uit het verhaal (approved_setting_ids) óf een thematische "
++            "plek die niet in het verhaal voorkomt (thematic_setting), precies één van beide."
++        )
++    if settings_names:
++        items.append(f"{labels['setting']}: {', '.join(settings_names)}")
++    else:
++        items.append(f"{labels['setting']}: {labels['thematic_setting']} ({thematic_text})")
++    items.append(f"{labels['tone']}: {_plain(_field(brief, 'tone'), 'De toon van de kaft (tone)')}")
++    zone = _mapping(_field(brief, "title_safe_zone"), "De titelzone (title_safe_zone)")
++    bottom = zone.get("bottom")
++    if isinstance(bottom, bool) or not isinstance(bottom, int | float) or not 0 < bottom < 100:
++        raise PromptCompileError("De titelzone van de kaft noemt de onderkant in procenten (tussen 0 en 100).")
++    items.append(labels["title_zone"].format(bottom=_number(bottom)))
++    items.append(f"{labels['output']}: {_plain(_field(brief, 'output_format'), 'Het uitvoerformaat (output_format)')}")
++    items += [c["text"] for c in clean_corrections if slot_of[c["slot"]] == "K02"]
++    exclusions = _text_list(_field(brief, "explicit_exclusions"), "De uitsluitingen van de kaft")
++    exclusions += [c["text"] for c in clean_corrections if slot_of[c["slot"]] == "K03"]
++
++    values = {
++        "K01": _reference_list(ordered, data),
++        "K02": separator.join(_plain(item, "Een onderdeel van de kaftbrief") for item in items),
++        "K03": separator.join(exclusions) if exclusions else _empty_value(data.get("empty_values", {}), "K03"),
++    }
++    prompt_text = base + _assemble(parts, values)
++    template_sha = sha256_text(base + "".join(part["text"] for part in parts))
++    manifest = {
++        "prompt_id": None,
++        "prompt_version_id": None,
++        "template": {"key": template.key, "version": template.version, "sha256": template_sha},
++        "spread": None,
++        "scene_brief_sha256": sha256_json(dict(brief)),
++        "slots": {slot: sha256_text(value) for slot, value in values.items()},
++        "references": [_manifest_reference(use) for use in ordered],
++        "model": None,
++        "crop": None,
++        "corrections": clean_corrections,
++        "omitted": omitted,
++    }
++    settings = _settings(template, template_sha, _aspect(data))
++    return CompiledPrompt("cover", prompt_text, values["K03"], ordered, settings, manifest)
++
++
++def compile_reference_prompt(
++    *, plan_item: Mapping, references: Sequence[ReferenceUse], template: Standard
++) -> CompiledPrompt:
++    """De beeldopdracht van een referentieblad (``reference_prompt@0.1``, een eigen VOORSTEL).
++
++    ``plan_item`` is een item van ``reference_plan.references`` aangevuld met ``name``, ``canon`` (de vaste
++    kenmerken uit de Story Bible als tekst) en ``views`` (de aanzichten): ``{ref_key, role, name, canon, views}``.
++    """
++    parts = _template_parts(template, REFERENCE_TEMPLATE_KEY, ("R01", "R02", "R03", "R04"))
++    data = template.data
++    separator = _separator(data)
++    item = _mapping(plan_item, "Het item van het referentieplan")
++    ref_key = item.get("ref_key")
++    if not isinstance(ref_key, str) or not _KEY_RE.fullmatch(ref_key):
++        raise PromptCompileError(f"Ongeldige sleutel in het referentieplan: {_show(ref_key)}.")
++    role = item.get("role")
++    subjects = data.get("subjects", {})
++    if role not in subjects:
++        raise PromptCompileError(f"Referentie {ref_key}: onbekende rol {_show(role)} (character, location of object).")
++    name = _plain(item.get("name"), f"De naam bij referentie {ref_key}")
++    views = _text_list(item.get("views"), f"De aanzichten bij referentie {ref_key}")
++    if not views:
++        raise PromptCompileError(f"Referentie {ref_key} noemt geen aanzichten (views).")
++    canon = _plain(item.get("canon"), f"De canon bij referentie {ref_key} (vaste kenmerken uit de Story Bible)")
++    ordered, omitted = order_references(references, template=template, required=("STYLE_MASTER",))
++    values = {
++        "R01": _plain(subjects[role].format(name=name), "Het onderwerp van het referentieblad"),
++        "R02": separator.join(views),
++        "R03": _reference_list(ordered, data),
++        "R04": canon,
++    }
++    prompt_text = _assemble(parts, values)
++    template_sha = sha256_text("".join(part["text"] for part in parts))
++    manifest = {
++        "prompt_id": None,
++        "prompt_version_id": None,
++        "template": {"key": template.key, "version": template.version, "sha256": template_sha},
++        "spread": None,
++        "scene_brief_sha256": sha256_json(dict(item)),
++        "slots": {slot: sha256_text(value) for slot, value in values.items()},
++        "references": [_manifest_reference(use) for use in ordered],
++        "model": None,
++        "crop": None,
++        "corrections": [],
++        "omitted": omitted,
++    }
++    settings = _settings(template, template_sha, _aspect(data))
++    return CompiledPrompt(f"ref:{ref_key}", prompt_text, "", ordered, settings, manifest)
++
++
++def order_references(
++    references: Sequence[ReferenceUse], *, template: Standard, required: Sequence[str] = ()
++) -> tuple[tuple[ReferenceUse, ...], list[dict]]:
++    """De referenties in de volgorde en binnen de grenzen van ``reference_roles`` (spec 03 punt 18).
++
++    Volgorde: de rollen van de standaard, binnen een rol op sleutel (eerdere spreads: de dichtstbijzijnde eerst, in
++    de gegeven volgorde). Te veel: eerst vallen eerdere spreads af, dan voorwerpen (van achteren); wat afvalt komt
++    in de tweede waarde (``{"role", "key", "reason": "limit"}``). Masters en personages vallen nooit af: past het
++    dan nog niet, dan ``ReferenceLimitError`` (een mens beslist). ``required``: rollen die er precies één keer
++    moeten zijn.
++    """
++    rules = _roles_standard(template).data
++    order = list(rules["order"])
++    if isinstance(references, str | bytes) or not isinstance(references, Sequence):
++        raise PromptCompileError("De referenties zijn een lijst van ReferenceUse.")
++    seen: set[str] = set()
++    for use in references:
++        if not isinstance(use, ReferenceUse):
++            raise PromptCompileError(f"Een referentie in een prompt is een ReferenceUse, niet {_show(use)}.")
++        if use.key in seen:
++            raise PromptCompileError(f"Referentie {use.key} staat twee keer in de lijst.")
++        seen.add(use.key)
++    for role in required:
++        count = sum(1 for use in references if use.role == role)
++        if count != 1:
++            what = "ontbreekt" if count == 0 else f"staat er {count} keer in"
++            raise PromptCompileError(f"De referentie met rol {role} {what}; een prompt vraagt er precies één.")
++    for role in ("STYLE_MASTER", "LAYOUT_MASTER"):
++        if sum(1 for use in references if use.role == role) > 1:
++            raise PromptCompileError(f"Er is meer dan één referentie met rol {role}.")
++    positions = {id(use): position for position, use in enumerate(references)}
++    ordered = sorted(
++        references,
++        key=lambda use: (
++            order.index(use.role),
++            positions[id(use)] if use.role == "PREVIOUS_SPREAD" else 0,
++            use.key,
++        ),
++    )
++    per_role = dict(rules.get("max_per_role", {}))
++    group = set(rules.get("object_limit_includes", ()))
++    total_limit = int(rules["max_per_request"])
++    characters = sum(1 for use in ordered if use.role == "CHARACTER")
++    if "CHARACTER" in per_role and characters > per_role["CHARACTER"]:
++        raise ReferenceLimitError(
++            f"Er gaan {characters} personagereferenties mee; het beeldmodel neemt er hooguit {per_role['CHARACTER']}. "
++            "Personages vallen nooit af: een mens beslist (bijvoorbeeld minder personages in deze spread)."
++        )
++    omitted: list[dict] = []
++
++    def too_many() -> bool:
++        in_group = sum(1 for use in ordered if use.role in group)
++        return len(ordered) > total_limit or ("OBJECT" in per_role and in_group > per_role["OBJECT"])
++
++    for role in rules.get("drop_order", ()):
++        while too_many():
++            candidates = [index for index, use in enumerate(ordered) if use.role == role]
++            if not candidates:
++                break
++            dropped = ordered.pop(candidates[-1])
++            omitted.append({"role": dropped.role, "key": dropped.key, "reason": "limit"})
++    if too_many():
++        raise ReferenceLimitError(
++            f"Ook zonder eerdere spreads en voorwerpen gaan er te veel referenties mee ({len(ordered)}; hooguit "
++            f"{total_limit}). Masters, personages en plekken vallen niet vanzelf af: een mens beslist."
++        )
++    return tuple(ordered), omitted
++
++
++def with_image_settings(compiled: CompiledPrompt, role: RoleConfig) -> CompiledPrompt:
++    """Vul de beeldinstellingen van de rol ``illustrator`` in: ``settings`` (aspect_ratio, image_size) en
++    ``manifest["model"]``. Een scèneprompt is samengesteld voor de beeldverhouding van zijn uitsnede; een andere
++    verhouding in de rol is een fout. De kaft heeft haar eigen verhouding (``cover_prompt``)."""
++    if not isinstance(compiled, CompiledPrompt):
++        raise PromptCompileError("with_image_settings vraagt een CompiledPrompt.")
++    if not isinstance(role, RoleConfig):
++        raise PromptCompileError("with_image_settings vraagt de instellingen van de rol illustrator (RoleConfig).")
++    if not role.image_size:
++        raise PromptCompileError("De rol illustrator noemt geen beeldgrootte (image_size, bijvoorbeeld '4K').")
++    aspect = compiled.settings.get("aspect_ratio") or role.aspect_ratio
++    if not aspect:
++        raise PromptCompileError("De rol illustrator noemt geen beeldverhouding (aspect_ratio, bijvoorbeeld '16:9').")
++    if scope_kind(compiled.scope) == "scene" and role.aspect_ratio and aspect != role.aspect_ratio:
++        raise PromptCompileError(
++            f"De prompt is samengesteld voor {aspect}, de rol illustrator vraagt {role.aspect_ratio}: stel de prompt "
++            "opnieuw samen met de uitsnede van die verhouding."
++        )
++    if (aspect, role.image_size) not in IMAGE_SIZES:
++        raise PromptCompileError(f"Geen bekende pixelmaat voor {aspect} op {role.image_size} (spec 04 §2.3).")
++    settings = {**compiled.settings, "aspect_ratio": aspect, "image_size": role.image_size}
++    manifest = {
++        **compiled.manifest,
++        "model": {
++            "provider": role.provider,
++            "model": role.model,
++            "aspect_ratio": aspect,
++            "image_size": role.image_size,
++        },
++    }
++    return replace(compiled, settings=settings, manifest=manifest)
++
++
++def scene_crop(spec: PrintSpec, aspect_ratio: str, image_size: str) -> dict:
++    """De uitsnede van een spreadbeeld (O-24): hoeveel pixels er boven en onder afvallen als een beeld van
++    ``aspect_ratio`` op ``image_size`` het spreadvlak van de drukspecificatie vult (``layout.place_image``)."""
++    if not isinstance(spec, PrintSpec):
++        raise PromptCompileError("scene_crop vraagt een drukspecificatie (PrintSpec).")
++    size = IMAGE_SIZES.get((aspect_ratio, image_size))
++    if size is None:
++        raise PromptCompileError(f"Geen bekende pixelmaat voor {_show(aspect_ratio)} op {_show(image_size)} (spec 04 §2.3).")
++    width, height = size
++    frame = spread_frames(spec)[0]
++    scale = max(frame.w / width, frame.h / height)  # millimeter per pixel, zoals place_image
++    shown_w, shown_h = frame.w / scale, frame.h / scale
++    if width - shown_w > 0.5:
++        raise PromptCompileError(
++            f"Een beeld van {aspect_ratio} wordt links en rechts bijgesneden om het spreadvlak te vullen; de template "
++            "kent alleen een uitsnede boven en onder. Kies een verhouding die smaller is dan de spread (bijv. 16:9)."
++        )
++    cut = height - shown_h
++    top = round(cut / 2)
++    return {
++        "from_ratio": aspect_ratio,
++        "to_ratio": f"{_number(frame.w)}:{_number(frame.h)}",
++        "top_px": top,
++        "bottom_px": round(cut) - top,
++    }
++
++
++def count_words(text: str) -> int:
++    """Het aantal woorden van een spreadtekst voor het manifest (een woord: letters en cijfers, met ' of - erin).
++
++    INTEGRATIE: de telregel van het verhaal is ``manuscript.count_words(text, counting_rule)`` (E-STORY1); die
++    bestaat in deze tak nog niet. Dit getal is alleen herkomst in het manifest en beslist nergens over.
++    """
++    if not isinstance(text, str):
++        raise PromptCompileError("De spreadtekst is tekst.")
++    return len(_WORD_RE.findall(text))
++
++
++# ----------------------------------------------------------------------------
++# Vastleggen in de prompttabellen
++# ----------------------------------------------------------------------------
++
++
++def prompt_name(scope: str) -> str:
++    """De naam van de automatische prompt van een scope (ontwerp §5.4)."""
++    kind = scope_kind(scope)
++    if kind == "scene":
++        return PROMPT_NAME_SCENE.format(scene_id=int(scope.removeprefix("scene:")))
++    if kind == "cover":
++        return PROMPT_NAME_COVER
++    if kind == "ref":
++        return PROMPT_NAME_REFERENCE.format(key=scope.removeprefix("ref:"))
++    raise PromptCompileError(f"Een prompt hoort bij een scène, de kaft of een referentie, niet bij {_show(scope)}.")
++
++
++def save_prompt(
++    backend: Backend, project_id: int, compiled: CompiledPrompt, *, scene_id: int | None, model: str, actor: str
++) -> PromptVersion:
++    """Leg een samengestelde prompt vast: één prompt per scope (``prompt_name``), met ``text``, ``negative_text``,
++    ``model`` (het gevraagde beeldmodel) en ``settings``. Is de nieuwste versie precies gelijk, dan komt die versie
++    terug en verandert er niets. De engine zet nooit ``approved``: versies blijven ``experimental`` (D20)."""
++    project_id = _required_id(project_id, "Het projectnummer")
++    if not isinstance(compiled, CompiledPrompt):
++        raise PromptCompileError("save_prompt vraagt een samengestelde prompt (CompiledPrompt).")
++    kind = scope_kind(compiled.scope)
++    if kind == "scene":
++        expected = int(compiled.scope.removeprefix("scene:"))
++        if scene_id != expected:
++            raise PromptCompileError(f"Deze prompt hoort bij scène {expected}; geef scene_id={expected} mee.")
++    elif scene_id is not None:
++        raise PromptCompileError("Alleen een prompt van een scène heeft een scene_id.")
++    model = _plain(model, "Het beeldmodel (model)")
++    if not isinstance(actor, str) or not actor.strip() or not _storable(actor):
++        raise PromptCompileError("Wie de prompt vastlegt (actor) is een naam.")
++    _check_prompt_text(compiled.text)
++    for name in ("aspect_ratio", "image_size", "template", "template_version", "template_sha256"):
++        if not compiled.settings.get(name):
++            raise PromptCompileError(
++                f"De instellingen van de prompt missen {name}: vul de beeldinstellingen eerst in (with_image_settings)."
++            )
++    settings = {str(key): str(value) for key, value in compiled.settings.items()}
++    name = prompt_name(compiled.scope)
++    purpose = "character_sheet" if kind == "ref" else "illustration"
++    existing = [
++        prompt
++        for prompt in backend.prompts.list(project_id)
++        if prompt.name == name and prompt.scene_id == scene_id and prompt.purpose == purpose
++    ]
++    note = f"Automatisch samengesteld ({compiled.settings['template']}@{compiled.settings['template_version']})."
++    if not existing:
++        prompt = backend.prompts.create(
++            project_id,
++            name,
++            compiled.text,
++            purpose=purpose,
++            scene_id=scene_id,
++            negative_text=compiled.negative_text,
++            model=model,
++            settings=settings,
++            change_note=note,
++            actor=actor,
++        )
++        return backend.prompts.versions(prompt.id)[0]
++    prompt = min(existing, key=lambda found: found.id)
++    newest = backend.prompts.versions(prompt.id)[0]
++    wanted = (_stored(compiled.text), _stored(compiled.negative_text), _stored(model), settings)
++    if (newest.text, newest.negative_text, newest.model, dict(newest.settings)) == wanted:
++        return newest
++    return backend.prompts.add_version(
++        prompt.id,
++        compiled.text,
++        negative_text=compiled.negative_text,
++        model=model,
++        settings=settings,
++        change_note=note,
++        based_on_version_id=newest.id,
++        actor=actor,
++    )
++
++
++# ----------------------------------------------------------------------------
++# Correcties (§6.2)
++# ----------------------------------------------------------------------------
++
++
++def corrections_for(ctx: StepContext, scope: str) -> list[InputRef]:
++    """De correcties voor ``scope`` in deze productie, als invoer (§6.2), in volgorde van artifact-id.
++
++    (1) Automatisch: ``image_qa_report.correction`` (``target_scope == scope``) en ``comparative_qa_report.send_back``
++    (``scope == scope``), alleen zolang hun ``brief_sha256`` de huidige brief van ``scope`` is: een nieuwe brief laat
++    oude automatische correcties vervallen. (2) Van een mens: ``revision_plan.corrections`` voor ``scope``; een
++    correctie met ``replaces_previous`` vervangt de eerdere correcties van een mens. De sha256 van een invoer is die
++    van alleen die correctie (``{"slot", "text"}``).
++    """
++    if not isinstance(ctx, StepContext):
++        raise ValidationError("corrections_for vraagt de context van een stap (StepContext).")
++    return [ref for ref, _ in _corrections(ctx.backend, ctx.project_id, ctx.job_id, scope)]
++
++
++def _corrections(backend: Backend, project_id: int, job_id: int, scope: str) -> list[tuple[InputRef, dict]]:
++    kind = scope_kind(scope)
++    if kind not in ("scene", "cover"):
++        raise ValidationError(f"Correcties horen bij een scène of de kaft, niet bij {_show(scope)}.")
++    brief = backend.artifacts.latest(project_id, "scene_brief" if kind == "scene" else "cover_brief", scope)
++    brief_sha = brief.content_sha256 if brief is not None else None
++    records = backend.artifacts.list(project_id, job_id=job_id)
++    newest: dict[tuple[str, str], ArtifactRecord] = {}
++    chosen: list[ArtifactRecord] = []
++    for record in records:
++        if record.kind in ("image_qa_report", "revision_plan"):
++            key = (record.kind, record.scope)
++            if key not in newest or record.version_no > newest[key].version_no:
++                newest[key] = record
++        elif record.kind == "comparative_qa_report":
++            chosen.append(record)  # elke versie is een ronde
++    chosen.extend(newest.values())
++    chosen.sort(key=lambda record: record.id)
++    found: list[tuple[ArtifactRecord, str, Any, bool]] = []  # (document, bron, correctie, van een mens)
++    for record in chosen:
++        content = record.content
++        if record.kind == "image_qa_report":
++            if content.get("target_scope") != scope or content.get("correction") is None:
++                continue
++            if brief_sha is not None and content.get("brief_sha256") == brief_sha:
++                found.append((record, record.kind, content["correction"], False))
++        elif record.kind == "comparative_qa_report":
++            for entry in _entries(content.get("send_back"), record, "send_back"):
++                if entry.get("scope") == scope and brief_sha is not None and entry.get("brief_sha256") == brief_sha:
++                    found.append((record, record.kind, entry.get("correction"), False))
++        else:
++            for entry in _entries(content.get("corrections"), record, "corrections"):
++                if entry.get("scope") != scope:
++                    continue
++                replaces = entry.get("replaces_previous", False)
++                if not isinstance(replaces, bool):
++                    raise PromptCompileError(f"Herzieningsplan {record.id}: replaces_previous is True of False.")
++                if replaces:
++                    found = [item for item in found if not item[3]]
++                found.append((record, record.kind, {"slot": entry.get("slot"), "text": entry.get("text")}, True))
++    result: list[tuple[InputRef, dict]] = []
++    for number, (record, source, correction, _human) in enumerate(found, start=1):
++        clean = _clean_correction(correction, CORRECTION_SLOTS, f"De correctie uit {source} {record.id}")
++        result.append((InputRef("correction", f"{number}:{source}", record.id, sha256_json(clean)), clean))
++    return result
++
++
++def _entries(value: Any, record: ArtifactRecord, name: str) -> list[Mapping]:
++    if value is None:
++        return []
++    if not isinstance(value, list) or not all(isinstance(entry, Mapping) for entry in value):
++        raise PromptCompileError(f"Document {record.id} ({record.kind}): {name} is een lijst van objecten.")
++    return value
++
++
++# ----------------------------------------------------------------------------
++# De stap prompt_compile en het Lab
++# ----------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class _Gathered:
++    """Alles wat ``prompt_compile`` voor één scope leest; ``inputs()``, ``run()`` en het Lab gebruiken hetzelfde."""
++
++    scope: str
++    kind: str
++    template: Standard | None = None
++    brief: ArtifactRecord | None = None
++    lock: ArtifactRecord | None = None
++    spread: dict | None = None
++    title: str = ""
++    references: tuple[ReferenceUse, ...] = ()  # masters en onderwerpen (in de invoer)
++    previous: tuple[ReferenceUse, ...] = ()  # gekozen beelden van eerdere spreads (niet in de invoer, O-16)
++    omitted: tuple[dict, ...] = ()
++    corrections: tuple[tuple[InputRef, dict], ...] = ()
++    crop: dict | None = None
++    inputs: tuple[InputRef, ...] = ()
++    sources: tuple[InputRef, ...] = ()  # extra herkomst voor het manifest (eerdere spreads)
++    problems: tuple[tuple[str, str], ...] = ()
++
++
++def _gather(
++    backend: Backend,
++    project_id: int,
++    scope: str,
++    *,
++    job_id: int,
++    config: JobConfig,
++    standards: StandardSet,
++    is_mock: bool,
++) -> _Gathered:
++    kind = scope_kind(scope)
++    if kind not in ("scene", "cover"):
++        raise ValidationError(f"prompt_compile werkt per scène of voor de kaft, niet voor {_show(scope)}.")
++    problems: list[tuple[str, str]] = []
++    inputs: list[InputRef] = []
++    template_key = SCENE_TEMPLATE_KEY if kind == "scene" else COVER_TEMPLATE_KEY
++    template = _pinned(standards, template_key, problems, inputs)
++    roles_pinned = _pinned(standards, ROLES_STANDARD_KEY, problems, inputs)
++    if template is not None and roles_pinned is not None:
++        wanted = template.data.get("reference_roles_version")
++        if roles_pinned.version != wanted:
++            problems.append((
++                "internal_error",
++                f"{template.key}@{template.version} hoort bij reference_roles@{wanted}, maar deze productie legde "
++                f"reference_roles@{roles_pinned.version} vast.",
++            ))
++    brief_kind = "scene_brief" if kind == "scene" else "cover_brief"
++    brief = backend.artifacts.latest(project_id, brief_kind, scope)
++    if brief is None:
++        problems.append(("internal_error", f"Er is nog geen {_brief_label(kind)} voor {scope}: eerst het storyboard."))
++        inputs.append(_missing(brief_kind))
++    else:
++        inputs.append(InputRef("artifact", brief_kind, brief.id, brief.content_sha256))
++    lock = backend.artifacts.latest(project_id, "manuscript_lock")
++    spread: dict | None = None
++    title = ""
++    if lock is None:
++        problems.append(("internal_error", "Er is nog geen vergrendeld manuscript (manuscript_lock)."))
++        inputs.append(_missing("manuscript_lock"))
++    else:
++        title = lock.content.get("title") if isinstance(lock.content.get("title"), str) else ""
++        if kind == "scene":
++            scene_id = int(scope.removeprefix("scene:"))
++            spread = _spread_of_scene(lock.content, scene_id)
++            if spread is None:
++                problems.append(("internal_error", f"Scène {scene_id} staat niet in het vergrendelde manuscript."))
++                inputs.append(_missing("lock_spread"))
++            else:
++                part = {key: spread.get(key) for key in ("text", "sha256", "image_requirement")} | {"title": title}
++                inputs.append(InputRef("lock_part", scope, lock.id, sha256_json(part)))
++        else:
++            part = {"title": title, "subtitle": lock.content.get("subtitle")}
++            inputs.append(InputRef("lock_part", scope, lock.id, sha256_json(part)))
++            if brief is not None and (
++                brief.content.get("title") != title or brief.content.get("subtitle") != lock.content.get("subtitle")
++            ):
++                problems.append((
++                    "book_check_failed",
++                    "De kaftbrief noemt een andere titel of ondertitel dan het vergrendelde manuscript; het storyboard "
++                    "maakt eerst een nieuwe kaftbrief.",
++                ))
++    wanted_masters = _MASTER_ROLES if kind == "scene" else _MASTER_ROLES[:1]
++    masters = _master_uses(backend, project_id, config, is_mock=is_mock, wanted=wanted_masters)
++    problems += masters.problems
++    inputs += masters.inputs
++    inputs.append(config_part(config, "masters"))
++    subjects = _subject_uses(backend, project_id, _brief_entities(kind, brief), is_mock=is_mock)
++    problems += subjects.problems
++    inputs += subjects.inputs
++    previous = _Uses()
++    if kind == "scene" and template is not None:
++        count = template.data.get("previous_spreads", 1)
++        previous = _previous_uses(backend, project_id, int(scope.removeprefix("scene:")), count, is_mock=is_mock)
++        problems += previous.problems
++    corrections = tuple(_corrections(backend, project_id, job_id, scope))
++    inputs += [ref for ref, _ in corrections]
++    illustrator = config.roles.get("illustrator")
++    if illustrator is None:
++        problems.append(("internal_error", "De instellingen van deze productie hebben geen rol illustrator."))
++    else:
++        inputs.append(config_part(config, "roles.illustrator"))
++    if is_mock:
++        inputs.append(config_part(config, "mock.seed"))
++    crop: dict | None = None
++    if kind == "scene" and illustrator is not None:
++        spec = load_spec(backend)
++        try:
++            crop = scene_crop(spec, illustrator.aspect_ratio, illustrator.image_size)
++        except PromptCompileError as error:
++            problems.append(("book_check_failed", str(error)))
++        else:
++            inputs.append(InputRef("print_spec", "crop", spec.version_id, sha256_json(crop)))
++    return _Gathered(
++        scope=scope,
++        kind=kind,
++        template=template,
++        brief=brief,
++        lock=lock,
++        spread=spread,
++        title=title,
++        references=tuple(masters.uses + subjects.uses),
++        previous=tuple(previous.uses),
++        omitted=tuple(subjects.omitted),
++        corrections=corrections,
++        crop=crop,
++        inputs=tuple(inputs),
++        sources=tuple(previous.inputs),
++        problems=tuple(problems),
++    )
++
++
++def _compile_gathered(gathered: _Gathered, role: RoleConfig) -> CompiledPrompt:
++    """Stel de prompt samen uit wat ``_gather`` las (zonder problemen) en vul de beeldinstellingen in."""
++    corrections = [correction for _, correction in gathered.corrections]
++    if gathered.kind == "scene":
++        compiled = compile_scene_prompt(
++            brief=gathered.brief.content,
++            lock_spread=gathered.spread,
++            title=gathered.title,
++            references=gathered.references + gathered.previous,
++            template=gathered.template,
++            corrections=corrections,
++            crop=gathered.crop,
++        )
++    else:
++        compiled = compile_cover_prompt(
++            cover_brief=gathered.brief.content,
++            references=gathered.references,
++            template=gathered.template,
++            corrections=corrections,
++        )
++    if gathered.omitted:
++        manifest = {**compiled.manifest, "omitted": list(gathered.omitted) + compiled.manifest["omitted"]}
++        compiled = replace(compiled, manifest=manifest)
++    return with_image_settings(compiled, role)
++
++
++def _prompt_inputs(ctx: StepContext) -> list[InputRef]:
++    return list(_gather_for(ctx).inputs)
++
++
++def _gather_for(ctx: StepContext) -> _Gathered:
++    return _gather(
++        ctx.backend,
++        ctx.project_id,
++        ctx.scope,
++        job_id=ctx.job_id,
++        config=ctx.config,
++        standards=ctx.standards,
++        is_mock=ctx.is_mock,
++    )
++
++
++def _prompt_run(ctx: StepContext) -> StepResult:
++    gathered = _gather_for(ctx)
++    if gathered.problems:
++        return _blocked(gathered.problems)
++    role = ctx.config.roles["illustrator"]
++    try:
++        compiled = _compile_gathered(gathered, role)
++    except ReferenceLimitError as error:
++        return StepResult(
++            "blocked", reason="needs_human_decision", message=str(error), detail={"cause": "stop_human"}
++        )
++    except PromptCompileError as error:
++        return StepResult("blocked", reason="book_check_failed", message=str(error))
++    scene_id = int(ctx.scope.removeprefix("scene:")) if gathered.kind == "scene" else None
++    version = save_prompt(ctx.backend, ctx.project_id, compiled, scene_id=scene_id, model=role.model, actor=ctx.actor)
++    manifest = {**compiled.manifest, "prompt_id": version.prompt_id, "prompt_version_id": version.id}
++    sources = [
++        *gathered.inputs,
++        *gathered.sources,
++        InputRef("prompt_version", prompt_name(ctx.scope), version.id, sha256_text(version.text)),
++        InputRef("job_config", "", ctx.job_config_id, sha256_json(ctx.config.to_dict())),
++    ]
++    record = ctx.save_artifact("prompt_manifest", manifest, basis="deterministic", sources=sources)
++    return StepResult(
++        "succeeded",
++        outputs={
++            "prompt_id": version.prompt_id,
++            "prompt_version_id": version.id,
++            "prompt_manifest_id": record.id,
++        },
++    )
++
++
++#: De stap ``prompt_compile`` (scope ``scene:<id>`` of ``cover``): de enige plek waar prompts ontstaan (§6.2).
++PROMPT_STEP = StepDefinition("prompt_compile", ("scene", "cover"), HANDLER_VERSION, _prompt_inputs, _prompt_run)
++
++
++def compile_for_scene(
++    backend: Backend, project_id: int, scene_id: int, *, standards: StandardSet | None = None
++) -> CompiledPrompt:
++    """De prompt van een scène zoals de productie hem samenstelt, voor het Lab: dezelfde compiler, dezelfde invoer
++    (de nieuwste scènebrief, het vergrendelde manuscript, de referenties, de masters, de correcties en de instellingen
++    van de productie die de brief maakte). Er wordt niets vastgelegd. Ontbreekt er iets, dan noemt de
++    ``PromptCompileError`` alles wat ontbreekt; er wordt nooit iets verzonnen."""
++    project_id = _required_id(project_id, "Het projectnummer")
++    scene_id = _required_id(scene_id, "De scène")
++    try:
++        scene = backend.scenes.get(scene_id)
++    except NotFoundError:
++        raise PromptCompileError(f"Scène {scene_id} bestaat niet.") from None
++    if scene.project_id != project_id:
++        raise PromptCompileError(f"Scène {scene_id} hoort bij een ander project.")
++    if scene.is_archived:
++        raise PromptCompileError(f"Scène {scene_id} is gearchiveerd; een gearchiveerde scène krijgt geen prompt.")
++    scope = scene_scope(scene_id)
++    brief = backend.artifacts.latest(project_id, "scene_brief", scope)
++    job = _job_of(backend, project_id, brief)
++    if job is None:
++        missing = [f"een scènebrief van het storyboard voor scène {scene_id}"]
++        if backend.artifacts.latest(project_id, "manuscript_lock") is None:
++            missing.append("een vergrendeld manuscript")
++        missing.append("een productie met instellingen (beeldmodel, masters)")
++        raise PromptCompileError(
++            f"De prompt van scène {scene_id} kan niet worden samengesteld. Er ontbreekt: {'; '.join(missing)}. De "
++            "compiler vult de vakken alleen uit wat de productie heeft vastgelegd en verzint niets; start een "
++            "productie voor dit project."
++        )
++    config = JobConfig.from_dict(backend.production.latest_config(job.id).config)
++    try:
++        standard_set = standards if standards is not None else load_set(config.standards)
++    except ValidationError as error:
++        raise PromptCompileError(f"De standaarden van productie {job.id} zijn niet te laden: {error}") from None
++    gathered = _gather(
++        backend, project_id, scope, job_id=job.id, config=config, standards=standard_set, is_mock=config.mode == "mock"
++    )
++    if gathered.problems:
++        raise PromptCompileError(
++            f"De prompt van scène {scene_id} kan niet worden samengesteld: "
++            + " ".join(message for _, message in gathered.problems)
++        )
++    return _compile_gathered(gathered, config.roles["illustrator"])
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: invoer van de stap
++# ----------------------------------------------------------------------------
++
++
++@dataclass
++class _Uses:
++    uses: list[ReferenceUse] = field(default_factory=list)
++    inputs: list[InputRef] = field(default_factory=list)
++    omitted: list[dict] = field(default_factory=list)
++    problems: list[tuple[str, str]] = field(default_factory=list)
++
++
++def _master_uses(
++    backend: Backend, project_id: int, config: JobConfig, *, is_mock: bool, wanted: Sequence[tuple[str, str]]
++) -> _Uses:
++    """De masters van een prompt: in een proefproductie de stand-ins ``MOCK-<sleutel>`` van het project, in een
++    echte productie de vrijgegeven merkmasters (anders ``master_missing``)."""
++    found = _Uses()
++    current = backend.references.current_references(project_id) if is_mock else {}
++    for config_key, role in wanted:
++        master_key = config.masters.get(config_key, "")
++        label = _MASTER_LABELS[config_key]
++        if is_mock:
++            key = MOCK_REFERENCE_PREFIX + master_key
++            reference = current.get(key)
++            if reference is None or reference.role != config_key or not reference.is_mock:
++                found.problems.append((
++                    "internal_error",
++                    f"De proefstand-in {key} van de {label} ontbreekt in dit project (de stap references maakt hem in "
++                    "een proefproductie).",
++                ))
++                found.inputs.append(_missing(f"reference:{key}"))
++                continue
++            image = backend.images.get(reference.image_id)
++            state = backend.files.check(image.sha256, image.file_ext)
++            found.inputs.append(_reference_input(reference, image.sha256))
++            if state != "ok":
++                found.problems.append(("book_check_failed", _file_problem(f"proefstand-in {key}", state)))
++                continue
++            found.uses.append(ReferenceUse(
++                role, key, image.id, None, image.sha256, True, reference_label(role, key, reference.version_no)
++            ))
++            continue
++        master = backend.references.released_master(master_key) if master_key else None
++        if master is None:
++            found.problems.append((
++                "master_missing",
++                f"Er is geen vrijgegeven {label} {master_key or '(geen sleutel)'}. Een echte productie stopt tot een "
++                "mens de master importeert en vrijgeeft; een ander beeld mag zijn plaats niet innemen.",
++            ))
++            found.inputs.append(_missing(f"master:{master_key}"))
++            continue
++        found.inputs.append(InputRef(
++            "master",
++            master.master_key,
++            master.id,
++            sha256_json({"role": role, "version_no": master.version_no, "sha256": master.sha256}),
++        ))
++        state = backend.files.check(master.sha256, master.file_ext)
++        if state != "ok":
++            found.problems.append(("master_missing", _file_problem(f"{label} {master.master_key}", state)))
++            continue
++        found.uses.append(ReferenceUse(
++            role,
++            master.master_key,
++            None,
++            master.id,
++            master.sha256,
++            False,
++            reference_label(role, master.master_key, master.version_no),
++        ))
++    return found
++
++
++def _brief_entities(kind: str, brief: ArtifactRecord | None) -> list[tuple[str, int]]:
++    """De Story Bible-onderdelen die in deze scène of op de kaft voorkomen: (rol in de prompt, id)."""
++    if brief is None:
++        return []
++    content = brief.content
++    pairs: list[tuple[str, Any]] = []
++    if kind == "scene":
++        pairs += [("CHARACTER", item.get("entity_id")) for item in _dicts(content.get("characters_and_poses"))]
++        location = content.get("time_and_location")
++        if isinstance(location, Mapping):
++            pairs.append(("LOCATION", location.get("entity_id")))
++        pairs += [("OBJECT", item.get("entity_id")) for item in _dicts(content.get("props"))]
++    else:
++        for name, role in (
++            ("protagonist_reference_ids", "CHARACTER"),
++            ("supporting_character_ids", "CHARACTER"),
++            ("approved_setting_ids", "LOCATION"),
++            ("motif_ids", "OBJECT"),
++        ):
++            pairs += [(role, item.get("entity_id")) for item in _dicts(content.get(name))]
++    result: list[tuple[str, int]] = []
++    for role, entity_id in pairs:
++        if _is_id(entity_id) and (role, entity_id) not in result:
++            result.append((role, entity_id))
++    return result
++
++
++def _subject_uses(backend: Backend, project_id: int, entities: Sequence[tuple[str, int]], *, is_mock: bool) -> _Uses:
++    """De projectreferenties van wie en wat in de scène voorkomt (``scene_subjects_only``). Een referentie die nog
++    niet gecontroleerd is (``candidate``), gaat niet mee maar komt in ``omitted`` (``record_omitted``)."""
++    found = _Uses()
++    if not entities:
++        return found
++    current = backend.references.current_references(project_id)
++    for role, entity_id in entities:
++        for reference in current.values():
++            if reference.entity_id != entity_id or _ENTITY_ROLES.get(reference.role) != role:
++                continue
++            image = backend.images.get(reference.image_id)
++            found.inputs.append(_reference_input(reference, image.sha256))
++            if reference.status not in _USABLE_REFERENCE_STATUSES:
++                found.omitted.append({"role": role, "key": reference.ref_key, "reason": "unchecked"})
++                continue
++            if reference.is_mock and not is_mock:
++                found.problems.append((
++                    "book_check_failed",
++                    f"Referentie {reference.ref_key} is een proefbeeld (MOCK); een echte productie gebruikt geen "
++                    "proefbeelden.",
++                ))
++                continue
++            state = backend.files.check(image.sha256, image.file_ext)
++            if state != "ok":
++                found.problems.append((
++                    "book_check_failed",
++                    _file_problem(f"referentie {reference.ref_key} versie {reference.version_no}", state),
++                ))
++                continue
++            found.uses.append(ReferenceUse(
++                role,
++                reference.ref_key,
++                image.id,
++                None,
++                image.sha256,
++                reference.is_mock,
++                reference_label(role, reference.ref_key, reference.version_no),
++            ))
++    return found
++
++
++def _previous_uses(backend: Backend, project_id: int, scene_id: int, count: Any, *, is_mock: bool) -> _Uses:
++    """De gekozen beelden van de eerdere spreads (de dichtstbijzijnde eerst): mee in de prompt en het manifest,
++    niet in de vingerafdruk (O-16)."""
++    found = _Uses()
++    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
++        found.problems.append(("internal_error", "prompt_template: previous_spreads is een heel getal van 0 of meer."))
++        return found
++    scenes = sorted(backend.scenes.list(project_id), key=lambda scene: scene.position)
++    positions = [scene.id for scene in scenes]
++    if scene_id not in positions or count == 0:
++        return found
++    index = positions.index(scene_id)
++    earlier = list(reversed(scenes[max(0, index - count):index]))
++    selected = {image.scene_id: image for image in backend.images.list(project_id, kind="generated", status="selected")}
++    for scene in earlier:
++        image = selected.get(scene.id)
++        if image is None:
++            continue
++        image_is_mock = image.generator.lower().startswith(taxonomy.MOCK_GENERATOR_PREFIX)
++        key = f"SPREAD-{scene.position}"
++        if image_is_mock and not is_mock:
++            found.problems.append((
++                "book_check_failed",
++                f"Het gekozen beeld van spread {scene.position} is een proefbeeld (MOCK); een echte productie gebruikt "
++                "het niet als eerdere spread.",
++            ))
++            continue
++        state = backend.files.check(image.sha256, image.file_ext)
++        if state != "ok":
++            found.problems.append(("book_check_failed", _file_problem(f"het gekozen beeld van spread {scene.position}", state)))
++            continue
++        found.uses.append(ReferenceUse(
++            "PREVIOUS_SPREAD", key, image.id, None, image.sha256, image_is_mock, reference_label("PREVIOUS_SPREAD", key, None)
++        ))
++        found.inputs.append(InputRef("previous_spread", key, image.id, image.sha256))
++    return found
++
++
++def _reference_input(reference: Any, sha256: str) -> InputRef:
++    return InputRef(
++        "reference",
++        reference.ref_key,
++        reference.id,
++        sha256_json({
++            "role": reference.role,
++            "version_no": reference.version_no,
++            "sha256": sha256,
++            "is_mock": reference.is_mock,
++            "status": reference.status,
++            "entity_id": reference.entity_id,
++        }),
++    )
++
++
++def _pinned(
++    standards: StandardSet, key: str, problems: list[tuple[str, str]], inputs: list[InputRef]
++) -> Standard | None:
++    try:
++        standard = standards.get(key)
++    except ValidationError as error:
++        problems.append(("internal_error", f"Standaard {key} is niet vastgelegd voor deze productie: {error}"))
++        inputs.append(_missing(f"standard:{key}"))
++        return None
++    inputs.append(InputRef("standard", key, None, standard.sha256))
++    return standard
++
++
++def _spread_of_scene(lock: Mapping, scene_id: int) -> dict | None:
++    for spread in _dicts(lock.get("spreads")):
++        if spread.get("scene_id") == scene_id:
++            return dict(spread)
++    return None
++
++
++def _job_of(backend: Backend, project_id: int, brief: ArtifactRecord | None) -> Any:
++    """De productie die de brief maakte (anders de nieuwste van het project), of ``None``."""
++    if brief is None:
++        return None
++    if brief.job_id is not None:
++        return backend.production.get_job(brief.job_id)
++    jobs = backend.production.list_jobs(project_id)
++    return jobs[0] if jobs else None
++
++
++def _blocked(problems: Sequence[tuple[str, str]]) -> StepResult:
++    reasons = [reason for reason, _ in problems]
++    reason = next(choice for choice in _PROBLEM_ORDER if choice in reasons)
++    message = " ".join(dict.fromkeys(message for _, message in problems))
++    return StepResult("blocked", reason=reason, message=message)
++
++
++def _missing(what: str) -> InputRef:
++    """Een invoer die nog ontbreekt: zo verandert de vingerafdruk zodra hij er is."""
++    return InputRef("missing", what, None, sha256_text(what))
++
++
++def _file_problem(what: str, state: str) -> str:
++    if state == "missing":
++        return f"Het bestand van {what} ontbreekt in de opslag; importeer precies het oorspronkelijke bestand opnieuw."
++    return f"Het bestand van {what} is beschadigd (de hash klopt niet); importeer precies het oorspronkelijke bestand."
++
++
++def _brief_label(kind: str) -> str:
++    return "scènebrief" if kind == "scene" else "kaftbrief"
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: waarden van de vakken
++# ----------------------------------------------------------------------------
++
++
++def _template_parts(template: Any, key: str, slots: Sequence[str]) -> list[dict]:
++    if not isinstance(template, Standard) or template.key != key:
++        raise PromptCompileError(f"Deze prompt gebruikt de standaard {key} (Standard), niet {_show(template)}.")
++    parts = template.data.get("parts")
++    if not isinstance(parts, list) or not all(isinstance(part, Mapping) for part in parts):
++        raise PromptCompileError(f"De standaard {key} heeft geen geldige lijst met stukken (parts).")
++    found = [part.get("id") for part in parts if part.get("kind") == "slot"]
++    if found != list(slots):
++        raise PromptCompileError(f"De standaard {key} heeft niet precies de vakken {', '.join(slots)}.")
++    for part in parts:
++        if part.get("kind") == "fixed" and (not isinstance(part.get("text"), str) or _open_marker(part["text"])):
++            raise PromptCompileError(f"De vaste tekst van {key} ({part.get('id')}) is ongeldig.")
++    if key == SCENE_TEMPLATE_KEY and sha256_text("".join(part["text"] for part in parts)) != template.data.get(
++        "template_sha256"
++    ):
++        raise PromptCompileError(
++            "De standaard prompt_template klopt niet met zijn eigen hash: de vaste tekst is veranderd. Een "
++            "gepubliceerde template verandert nooit; maak een nieuwe versie."
++        )
++    return parts
++
++
++def _roles_standard(template: Standard) -> Standard:
++    version = template.data.get("reference_roles_version") if isinstance(template, Standard) else None
++    if not isinstance(version, str):
++        raise PromptCompileError("De template noemt niet welke versie van reference_roles hij volgt.")
++    try:
++        return load(ROLES_STANDARD_KEY, version)
++    except ValidationError as error:
++        raise PromptCompileError(f"De standaard reference_roles@{version} is niet te laden: {error}") from None
++
++
++def _assemble(parts: Sequence[Mapping], values: Mapping[str, str]) -> str:
++    pieces = [part["text"] if part["kind"] == "fixed" else values[part["id"]] for part in parts]
++    text = "".join(pieces)
++    _check_prompt_text(text)
++    return text
++
++
++def _check_prompt_text(text: Any) -> None:
++    if not isinstance(text, str) or not text.strip():
++        raise PromptCompileError("De prompttekst is leeg.")
++    marker = _open_marker(text)
++    if marker:
++        raise PromptCompileError(
++            f"De prompt bevat nog een open plaatshouder of haakje ({marker!r}); een prompt met een plaatshouder "
++            "gaat nooit naar een beeldmodel."
++        )
++
++
++def _open_marker(text: str) -> str:
++    for marker in _OPEN_MARKERS:
++        if marker in text:
++            return marker
++    return ""
++
++
++def _plain(value: Any, what: str, *, required: bool = True) -> str:
++    """Een waarde voor een vak: tekst, witruimte één spatie, zonder leesteken aan het eind en zonder plaatshouder."""
++    if isinstance(value, bool) or not isinstance(value, str | int):
++        raise PromptCompileError(f"{what} moet tekst zijn.")
++    text = str(value)
++    if not _storable(text):
++        raise PromptCompileError(f"{what} bevat een half teken (bijvoorbeeld van een afgekapte emoji).")
++    if any((ord(char) < 32 and char not in "\t\n\r") or 127 <= ord(char) < 160 for char in text):
++        raise PromptCompileError(f"{what} bevat een stuurteken.")
++    text = " ".join(text.split()).rstrip(_TRAILING)
++    if not text and required:
++        raise PromptCompileError(f"{what} is leeg.")
++    marker = _open_marker(text)
++    if marker:
++        raise PromptCompileError(f"{what} bevat een open plaatshouder of haakje ({marker!r}).")
++    return text
++
++
++def _title(title: Any) -> str:
++    if not isinstance(title, str):
++        raise PromptCompileError("De titel uit de vergrendeling (P01) moet tekst zijn.")
++    if not _storable(title):
++        raise PromptCompileError("De titel bevat een half teken (bijvoorbeeld van een afgekapte emoji).")
++    if any(ord(char) < 32 and char not in "\t\n\r" for char in title):
++        raise PromptCompileError("De titel bevat een stuurteken.")
++    clean = " ".join(title.split())
++    if not clean:
++        raise PromptCompileError("De titel (P01) is leeg: het vergrendelde manuscript heeft een titel nodig.")
++    marker = _open_marker(clean)
++    if marker:
++        raise PromptCompileError(f"De titel bevat een open plaatshouder of haakje ({marker!r}).")
++    return clean
++
++
++def _locked_text(spread: Mapping, spread_index: int) -> str:
++    text = spread.get("text")
++    if not isinstance(text, str):
++        raise PromptCompileError(f"De vergrendelde tekst van spread {spread_index} ontbreekt.")
++    if not _storable(text) or any(ord(char) < 32 and char != "\n" for char in text):
++        raise PromptCompileError(f"De vergrendelde tekst van spread {spread_index} bevat een stuurteken of half teken.")
++    marker = _open_marker(text)
++    if marker:
++        raise PromptCompileError(
++            f"De vergrendelde tekst van spread {spread_index} bevat een open plaatshouder of haakje ({marker!r})."
++        )
++    expected = spread.get("sha256")
++    if not isinstance(expected, str) or sha256_text(text) != expected:
++        raise PromptCompileError(
++            f"De tekst van spread {spread_index} klopt niet met de sha256 van de vergrendeling; de prompt bevat alleen "
++            "de letterlijke vergrendelde tekst."
++        )
++    return text
++
++
++def _story_context(brief: Mapping, labels: Mapping[str, str], separator: str) -> str:
++    context = _mapping(_field(brief, "story_context"), "De verhaalcontext (story_context)")
++    pieces = [
++        f"{labels['story_brief']}: {_plain(_field(context, 'brief'), 'De verhaalcontext: brief')}",
++        f"{labels['age']}: {_plain(_field(context, 'age'), 'De verhaalcontext: leeftijd (age)')}",
++        f"{labels['baby_status']}: {_plain(_field(context, 'baby_status'), 'De verhaalcontext: babyfase')}",
++        f"{labels['timeline']}: {_plain(_field(context, 'timeline'), 'De verhaalcontext: tijdlijn (timeline)')}",
++    ]
++    return separator.join(pieces)
++
++
++def _scene_parts(brief: Mapping, labels: Mapping[str, str]) -> list[str]:
++    beat = _plain(_field(brief, "narrative_beat"), "Het verhaalmoment (narrative_beat)")
++    location = _mapping(_field(brief, "time_and_location"), "Plek en tijd (time_and_location)")
++    place = _plain(_field(location, "name"), "De naam van de plek")
++    time_of_day = _plain(_field(location, "time_of_day"), "Het moment van de dag (time_of_day)")
++    timeline = _plain(_field(location, "timeline"), "De tijdlijn bij de plek (timeline)")
++    parts = [
++        f"{labels['narrative_beat']}: {beat}",
++        f"{labels['location']}: {place} ({labels['time_of_day']}: {time_of_day}, {labels['timeline']}: {timeline})",
++    ]
++    characters = _dicts(_field(brief, "characters_and_poses"), "De personages (characters_and_poses)")
++    if not characters:
++        raise PromptCompileError("De scènebrief noemt geen personages (characters_and_poses).")
++    described = []
++    for item in characters:
++        name = _plain(_field(item, "name"), "De naam van een personage")
++        bits = [
++            f"{labels[key]}: {_plain(_field(item, key), f'{name}: {key}')}"
++            for key in ("action", "emotion", "body_language", "gaze")
++        ]
++        described.append(f"{name} ({', '.join(bits)})")
++    parts.append(f"{labels['characters']}: {', '.join(described)}")
++    away = _dicts(_field(brief, "out_of_frame"), "Wie buiten beeld blijft (out_of_frame)")
++    if away:
++        reasons = [_plain(_field(item, "reason"), "De reden dat iemand buiten beeld blijft") for item in away]
++        parts.append(f"{labels['out_of_frame']}: {', '.join(reasons)}")
++    props = _dicts(_field(brief, "props"), "De voorwerpen (props)")
++    if props:
++        items = [
++            f"{_plain(_field(item, 'name'), 'De naam van een voorwerp')} ({_plain(_field(item, 'role'), 'De rol van een voorwerp')})"
++            for item in props
++        ]
++        parts.append(f"{labels['props']}: {', '.join(items)}")
++    framing = _mapping(_field(brief, "framing"), "De kadrering (framing)")
++    shots = [_plain(_field(framing, key), f"De kadrering: {key}") for key in ("view", "distance", "angle", "composition")]
++    parts.append(f"{labels['framing']}: {', '.join(shots)}")
++    return parts
++
++
++def _reference_list(ordered: Sequence[ReferenceUse], data: Mapping) -> str:
++    entry = data.get("reference_entry", "{n}: {label}")
++    return _separator(data).join(entry.format(n=number, label=use.label) for number, use in enumerate(ordered, 1))
++
++
++def _crop_sentence(crop: Mapping | None, data: Mapping) -> str:
++    if crop is None or crop["top_px"] + crop["bottom_px"] == 0:
++        return ""
++    source, target = _ratio(crop["from_ratio"]), _ratio(crop["to_ratio"])
++    share = (1 - source / target) / 2 * 100  # het deel dat aan elke kant afvalt, in procenten
++    percent = max(1, math.ceil(round(share, 6)))
++    return data["crop_sentence"].format(percent=percent)
++
++
++def _clean_crop(crop: Any) -> dict | None:
++    if crop is None:
++        return None
++    crop = _mapping(crop, "De uitsnede (crop)")
++    if set(crop) != {"from_ratio", "to_ratio", "top_px", "bottom_px"}:
++        raise PromptCompileError("De uitsnede heeft precies from_ratio, to_ratio, top_px en bottom_px.")
++    for name in ("from_ratio", "to_ratio"):
++        if not isinstance(crop[name], str) or _RATIO_RE.fullmatch(crop[name]) is None or _ratio(crop[name]) <= 0:
++            raise PromptCompileError(f"De uitsnede: {name} is een verhouding zoals '16:9'.")
++    for name in ("top_px", "bottom_px"):
++        value = crop[name]
++        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
++            raise PromptCompileError(f"De uitsnede: {name} is een heel getal van 0 of meer.")
++    if crop["top_px"] + crop["bottom_px"] > 0 and _ratio(crop["from_ratio"]) >= _ratio(crop["to_ratio"]):
++        raise PromptCompileError("De uitsnede boven en onder past alleen bij een beeld dat hoger is dan de spread.")
++    return {name: crop[name] for name in ("from_ratio", "to_ratio", "top_px", "bottom_px")}
++
++
++def _ratio(text: str) -> float:
++    match = _RATIO_RE.fullmatch(text)
++    if match is None or float(match.group("h")) == 0:
++        return 0.0
++    return float(match.group("w")) / float(match.group("h"))
++
++
++def _clean_corrections(corrections: Any, slots: Sequence[str]) -> list[dict]:
++    if isinstance(corrections, str | bytes | Mapping) or not isinstance(corrections, Sequence):
++        raise PromptCompileError("De correcties zijn een lijst van {slot, text}.")
++    return [_clean_correction(item, slots, f"Correctie {number}") for number, item in enumerate(corrections, 1)]
++
++
++def _clean_correction(item: Any, slots: Sequence[str], what: str) -> dict:
++    if not isinstance(item, Mapping) or set(item) != {"slot", "text"}:
++        raise PromptCompileError(f"{what} heeft precies een vak (slot) en een tekst (text).")
++    if item["slot"] not in slots:
++        raise PromptCompileError(f"{what}: een correctie gaat naar {', '.join(slots)}, niet naar {_show(item['slot'])}.")
++    return {"slot": item["slot"], "text": _plain(item["text"], f"{what}: de tekst")}
++
++
++def _entity_names(value: Any, what: str) -> list[str]:
++    items = _dicts(value, what)
++    names = []
++    for item in items:
++        if not _is_id(item.get("entity_id")):
++            raise PromptCompileError(f"{what}: elk onderdeel noemt het Story Bible-onderdeel (entity_id).")
++        names.append(_plain(item.get("name"), f"{what}: de naam"))
++    return names
++
++
++def _text_list(value: Any, what: str) -> list[str]:
++    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
++        raise PromptCompileError(f"{what} is een lijst met tekst.")
++    return [_plain(item, f"{what} ({number})") for number, item in enumerate(value, 1)]
++
++
++def _dicts(value: Any, what: str = "") -> list[Mapping]:
++    if value is None and not what:
++        return []
++    if isinstance(value, str | bytes | Mapping) or not isinstance(value, Sequence):
++        if not what:
++            return []
++        raise PromptCompileError(f"{what} is een lijst van objecten.")
++    items = [item for item in value if isinstance(item, Mapping)]
++    if what and len(items) != len(value):
++        raise PromptCompileError(f"{what} is een lijst van objecten.")
++    return items
++
++
++def _field(mapping: Mapping, name: str) -> Any:
++    if name not in mapping:
++        raise PromptCompileError(f"Het veld {name!r} ontbreekt.")
++    return mapping[name]
++
++
++def _mapping(value: Any, what: str) -> Mapping:
++    if not isinstance(value, Mapping):
++        raise PromptCompileError(f"{what} is een object (woordenboek).")
++    return value
++
++
++def _manifest_reference(use: ReferenceUse) -> dict:
++    return {
++        "role": use.role,
++        "key": use.key,
++        "version_no": use.version_no,
++        "sha256": use.sha256,
++        "is_mock": use.is_mock,
++    }
++
++
++def _settings(template: Standard, template_sha: str, aspect_ratio: str) -> dict[str, str]:
++    settings = {"template": template.key, "template_version": template.version, "template_sha256": template_sha}
++    if aspect_ratio:
++        settings["aspect_ratio"] = aspect_ratio
++    return settings
++
++
++def _aspect(data: Mapping) -> str:
++    aspect = data.get("aspect_ratio")
++    if not isinstance(aspect, str) or _RATIO_RE.fullmatch(aspect) is None:
++        raise PromptCompileError("De template noemt geen geldige beeldverhouding (aspect_ratio).")
++    return aspect
++
++
++def _labels(data: Mapping) -> Mapping[str, str]:
++    labels = data.get("labels")
++    if not isinstance(labels, Mapping):
++        raise PromptCompileError("De template heeft geen labels.")
++    return labels
++
++
++def _separator(data: Mapping) -> str:
++    separator = data.get("list_separator", "; ")
++    if not isinstance(separator, str) or not separator:
++        raise PromptCompileError("De template heeft geen scheidingsteken (list_separator).")
++    return separator
++
++
++def _empty_value(empty: Mapping, slot: str) -> str:
++    value = empty.get(slot)
++    if not isinstance(value, str) or not value:
++        raise PromptCompileError(f"De template noemt geen vaste waarde voor een leeg vak {slot}.")
++    return value
++
++
++def _number(value: float) -> str:
++    return f"{value:g}"
++
++
++def _stored(text: str) -> str:
++    """Tekst zoals de promptservice hem bewaart (uniforme regeleinden, zonder witruimte aan begin en eind)."""
++    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
++
++
++def _storable(text: str) -> bool:
++    return not any(0xD800 <= ord(char) <= 0xDFFF for char in text)
++
++
++def _is_id(value: Any) -> bool:
++    return isinstance(value, int) and not isinstance(value, bool) and value >= 1 and is_sqlite_integer(value)
++
++
++def _required_id(value: Any, what: str) -> int:
++    if not _is_id(value):
++        raise PromptCompileError(f"{what} is een heel getal van 1 of hoger.")
++    return value
++
++
++def _show(value: Any) -> str:
++    """Een waarde in een melding, zonder halve tekens (die kan de database en het scherm niet aan)."""
++    text = repr(value)
++    if not _storable(text):
++        return "(een waarde met een half teken)"
++    return text if len(text) <= 80 else text[:77] + "..."
+diff --git a/src/kinderboek/engine/standards/data/cover_prompt@0.1.json b/src/kinderboek/engine/standards/data/cover_prompt@0.1.json
+new file mode 100644
+index 0000000..2bab957
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/cover_prompt@0.1.json
+@@ -0,0 +1,82 @@
++{
++ "key": "cover_prompt",
++ "version": "0.1",
++ "status": "provisional",
++ "source": "docs/specs/voorbeelden/prompttemplate-v1.1.md deel G (de vaste regel letterlijk, HYPOTHESE: kandidaatprompt van het Cover Design Framework V0.1); docs/specs/03-beeld-qa-en-opmaak.md §7.3 en §7.4 (CV-03); docs/ONTWERP-PRODUCTIE-ENGINE.md §5.3, §5.4 en §7.3",
++ "data": {
++  "base_text": "Create a purpose-designed square front cover illustration based on the approved Cover Brief and canonical character/style references. Place the main child centrally below a generous quiet upper title zone; secondary family members and meaningful motifs support the theme. Keep exact approved identities, painterly technique, facial proportions and age. Use calm natural framing and story-appropriate color; no invented personal facts, extra characters or lettering. Do not copy external reference covers. Output flat art, no mockup. Apply typography separately.",
++  "base_sha256": "107af7df432e54d9fc3cfbc17f86b5840b5762464fb3c811309ee6c74308660f",
++  "parts": [
++   {
++    "kind": "fixed",
++    "id": "C01",
++    "text": "\nREFERENCE ROLES: "
++   },
++   {
++    "kind": "slot",
++    "id": "K01",
++    "text": "[ORDERED ASSETS WITH ROLE AND VERSION]"
++   },
++   {
++    "kind": "fixed",
++    "id": "C02",
++    "text": ".\nCOVER BRIEF: "
++   },
++   {
++    "kind": "slot",
++    "id": "K02",
++    "text": "[COVER BRIEF]"
++   },
++   {
++    "kind": "fixed",
++    "id": "C03",
++    "text": ".\nEXCLUSIONS: "
++   },
++   {
++    "kind": "slot",
++    "id": "K03",
++    "text": "[EXPLICIT EXCLUSIONS]"
++   },
++   {
++    "kind": "fixed",
++    "id": "C04",
++    "text": "."
++   }
++  ],
++  "empty_values": {
++   "K03": "NONE"
++  },
++  "correction_slots": {
++   "P05": "K02",
++   "P06": "K02",
++   "P07": "K02",
++   "P12": "K03"
++  },
++  "aspect_ratio": "1:1",
++  "title_safe_zone": {
++   "top": 0.0,
++   "bottom": 38.0
++  },
++  "output_format": "square flat artwork, no lettering, no mockup",
++  "list_separator": "; ",
++  "reference_entry": "{n}: {label}",
++  "labels": {
++   "theme": "theme",
++   "protagonist": "protagonist",
++   "supporting": "supporting characters",
++   "motifs": "motifs",
++   "setting": "setting",
++   "thematic_setting": "a thematic setting that does not appear in the story",
++   "tone": "tone",
++   "title_zone": "keep the upper {bottom}% of the front cover calm and free of important details; the title is typeset there later",
++   "output": "output"
++  },
++  "notes": [
++   "base_text is letterlijk deel G (HYPOTHESE: Notion kent geen vastgestelde kafttemplate).",
++   "De drie regels erachter (referenties, kaftbrief, uitsluitingen) zijn een eigen VOORSTEL: deel G noemt de Cover Brief maar heeft geen invulvelden.",
++   "aspect_ratio 1:1: deel G vraagt een vierkante voorkant; de beeldmodellen kennen geen staand formaat.",
++   "title_safe_zone: procenten van de hoogte van de voorkant, van boven; CV-03 noemt 35-40 % als startheuristiek (VOORLOPIG).",
++   "Een correctie voor P05, P06 of P07 komt achter de kaftbrief, een voor P12 achter de uitsluitingen."
++  ]
++ }
++}
+diff --git a/src/kinderboek/engine/standards/data/prompt_template@1.1.json b/src/kinderboek/engine/standards/data/prompt_template@1.1.json
+new file mode 100644
+index 0000000..10e9354
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/prompt_template@1.1.json
+@@ -0,0 +1,207 @@
++{
++ "key": "prompt_template",
++ "version": "1.1",
++ "status": "provisional",
++ "source": "docs/specs/voorbeelden/prompttemplate-v1.1.md deel A en D (de 25 stukken letterlijk, met een script overgenomen en nagerekend); docs/specs/03-beeld-qa-en-opmaak.md deel 5, §4.7 en deel 11 punten 3, 8 en 18 (lege waarden, de zin over de uitsnede en de schrijfwijze van de referentielijst zijn een VOORSTEL); docs/ONTWERP-PRODUCTIE-ENGINE.md §5.4 en §5.8",
++ "data": {
++  "template_sha256": "54af9d5ed2a07a46c3edb8d3fb115e1994a8a896c61bba5310b2994464d1304b",
++  "parts": [
++   {
++    "kind": "fixed",
++    "id": "F01",
++    "text": "Create one flat full-bleed 2:1 double-page spread of the Dutch picture book "
++   },
++   {
++    "kind": "slot",
++    "id": "P01",
++    "text": "[TITLE]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F02",
++    "text": ", spread "
++   },
++   {
++    "kind": "slot",
++    "id": "P02",
++    "text": "[INDEX]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F03",
++    "text": ".\nREFERENCE ROLES: "
++   },
++   {
++    "kind": "slot",
++    "id": "P03",
++    "text": "[ORDERED ASSETS WITH ROLE AND VERSION]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F04",
++    "text": ". STYLE_MASTER defines the original Sophie's refined hand-painted gouache-like technique: expressive organic layered brushwork, matte pigment, delicate paper texture, nuanced light, natural semi-realistic anatomy, recognizable age-appropriate faces and rich but controlled materials. LAYOUT_MASTER defines Noah's calm warm ivory text zone, organic transition into the illustration and refined editorial typography. Do not copy their family, objects, settings or story into another project. Project-specific approved character, location and object references govern identity and continuity. Previous spreads are continuity evidence, not poses to copy.\nSTORY CONTEXT: "
++   },
++   {
++    "kind": "slot",
++    "id": "P04",
++    "text": "[APPROVED STORY BRIEF, AGE, BABY STATUS, TIMELINE]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F05",
++    "text": ".\nSCENE: "
++   },
++   {
++    "kind": "slot",
++    "id": "P05",
++    "text": "[ONE CONCRETE NARRATIVE BEAT, LOCATION, ACTION, EMOTION, BODY LANGUAGE, GAZE, FRAMING]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F06",
++    "text": ".\nINTENDED CHANGES FROM PRIOR SPREAD: "
++   },
++   {
++    "kind": "slot",
++    "id": "P06",
++    "text": "[SPECIFIC CHANGES]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F07",
++    "text": ". Create a new meaningful visual moment, not a near-duplicate. When appropriate change the visible family members' poses and interaction, not only the child. Maintain identity and spatial logic.\nLOCKED: "
++   },
++   {
++    "kind": "slot",
++    "id": "P07",
++    "text": "[CHARACTER, CLOTHING CONTEXT, ROOM GEOMETRY, PROPS, LIGHT/TIME, OTHER RELEVANT CANON]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F08",
++    "text": ". No accidental changes or unsupported personal details.\nLAYOUT: "
++   },
++   {
++    "kind": "slot",
++    "id": "P08",
++    "text": "[TEXT_PLUS_ART OR FULL_ART]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F09",
++    "text": ". For text-plus-art, reserve approx. 35–38% of the spread at left for a light warm ivory paper zone, with natural painterly transition to the right-side narrative scene; adapt to exact text length and gutter safety. Keep critical details clear of binding and trim.\nPERSONALIZED PAGE ACCENT: "
++   },
++   {
++    "kind": "slot",
++    "id": "P09",
++    "text": "[APPROVED SUBTLE MOTIF OR NONE]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F10",
++    "text": ". Reflect the child/story, preserve calm hierarchy. Never force a universal botanical branch, duplicate the unique plot object before its introduction, or add unconfirmed family members. Do not make the ornament a second narrative scene.\nTEXT MODE: "
++   },
++   {
++    "kind": "slot",
++    "id": "P10",
++    "text": "[MANUAL_PREVIEW_WITH_TEXT OR ARTWORK_ONLY]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F11",
++    "text": ". In manual preview render the exact approved Dutch text below, letter for letter, with consistent dark chocolate-brown classical serif, natural line breaks and stable margins, no omitted/added words. In artwork-only mode render no lettering; reserve the same typesetting zone. The production renderer will typeset the exact approved text separately.\nEXACT APPROVED DUTCH STORY TEXT:\n"
++   },
++   {
++    "kind": "slot",
++    "id": "P11",
++    "text": "[EXACT MANUSCRIPT SPREAD — no paraphrase; never let image model author copy]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F12",
++    "text": "\nOUTPUT: flat landscape 2:1, highest available resolution; no physical mockup, visible spine, binding, curvature, extra page numbers, branding or extraneous text. Avoid cartoon drift, glossy CGI, malformed anatomy, wrong people, inconsistent room or recurring objects. Same illustrator, same book, new narrative beat. "
++   },
++   {
++    "kind": "slot",
++    "id": "P12",
++    "text": "[SCENE-SPECIFIC NEGATIVES]"
++   },
++   {
++    "kind": "fixed",
++    "id": "F13",
++    "text": "."
++   }
++  ],
++  "slot_fields": {
++   "P01": "manuscript_lock.title",
++   "P02": "scene_brief.spread_index",
++   "P03": "references (rol, sleutel, versie)",
++   "P04": "scene_brief.story_context",
++   "P05": "scene_brief.narrative_beat, time_and_location, characters_and_poses, out_of_frame, props, framing",
++   "P06": "scene_brief.intended_changes",
++   "P07": "scene_brief.locked_elements",
++   "P08": "scene_brief.layout_type",
++   "P09": "scene_brief.accent_brief",
++   "P10": "scene_brief.render_mode",
++   "P11": "manuscript_lock.spreads[].text (letterlijk)",
++   "P12": "scene_brief.negatives"
++  },
++  "empty_values": {
++   "P06": "NONE (FIRST SPREAD)",
++   "P09": "NONE",
++   "P11": "NONE (WORDLESS SPREAD)",
++   "P12": "NONE"
++  },
++  "correction_slots": [
++   "P05",
++   "P06",
++   "P07",
++   "P12"
++  ],
++  "layout_types": [
++   "TEXT_PLUS_ART",
++   "FULL_ART"
++  ],
++  "allowed_render_modes": [
++   "ARTWORK_ONLY"
++  ],
++  "list_separator": "; ",
++  "reference_entry": "{n}: {label}",
++  "previous_spreads": 1,
++  "crop_sentence": "keep every important element out of the top {percent}% and the bottom {percent}% of the image, because the book crops those strips away",
++  "labels": {
++   "story_brief": "brief",
++   "age": "age",
++   "baby_status": "baby status",
++   "timeline": "timeline",
++   "narrative_beat": "narrative beat",
++   "location": "location",
++   "characters": "characters",
++   "action": "action",
++   "emotion": "emotion",
++   "body_language": "body language",
++   "gaze": "gaze",
++   "out_of_frame": "out of frame",
++   "props": "props",
++   "framing": "framing"
++  },
++  "style_bible": {
++   "medium": "Traditioneel gouache-achtig, semirealistisch prentenboekschilderwerk: zichtbare organische gelaagde penseelstreken, matte pigmentuitstraling, subtiele papiertextuur, zachte maar doelbewuste randen, genuanceerde huidtinten, stof/haar/hout/vacht met natuurlijke textuur.",
++   "character_rendering": "Geloofwaardige, warme, emotioneel expressieve personages; leeftijdspassende anatomie, natuurlijke gebaren en gezichtsuitdrukkingen. Niet elk kind dezelfde ogen, neus of kapsel.",
++   "avoid": "Rijke maar beheerste detailweergave; natuurlijke perspectief- en lichtlogica; geen plastic 3D, harde cartooncontouren, fotorealistische collage, gladde digitale gradients als vervanging voor schilderwerk, overdreven ogen of decoratieve ruis.",
++   "palette": "Palet per boek uit Story Bible: gedempte natuurlijke kleuren, warme ivoor-/papierbasis, gecontroleerde verzadiging. Geen verplichte Sophie-blauwe trui of Noah-salie in andere boeken.",
++   "composition": "Art direction vast, verhaalscène variabel. Geen verplicht identieke camerahoek op iedere spread; bij dezelfde locatie ruimtelijke geometrie en objectcontinuïteit behouden. Camerawissels zijn toegestaan wanneer gepland en verhaalmatig functioneel.",
++   "format": "Dubbele pagina (spread) van 2:1, vlak beeld zonder letters; de opmaak zet de tekst er apart op.",
++   "notes": "Vaste stijlbasis van het merk (Visual Framework, art direction; spec 03 §4.7). Gezet door de stap storyboard uit de standaard prompt_template@1.1; het masterbeeld VIS-S01 blijft leidend."
++  },
++  "notes": [
++   "De vaste stukken (F01 t/m F13) en de invulvelden (P01 t/m P12) zijn letterlijk deel D van het voorbeeldbestand; aaneengeplakt geven ze deel A (template_sha256). De compiler verandert ze nooit.",
++   "Lege waarden: NONE (FIRST SPREAD), NONE, NONE (WORDLESS SPREAD) en NONE volgen het ontwerp §5.4 (VOORSTEL spec 03 deel 11 punt 8); Notion noemt alleen NONE bij het ornament.",
++   "De zin over de uitsnede staat per scène in P12 zolang de template er zelf niets over zegt (VOORSTEL spec 03 deel 11 punt 3, O-24). Het percentage rekent de compiler uit de uitsnede.",
++   "Referentielijst (P03): per beeld volgnummer, rol, sleutel en versie, gescheiden door list_separator (VOORSTEL spec 03 deel 11 punt 18); de schrijfwijze bepaalt mee de hash van de prompt.",
++   "previous_spreads: hoeveel gekozen beelden van eerdere spreads meegaan (de dichtstbijzijnde eerst); eigen keuze, HYPOTHESE.",
++   "In de vaste tekst P01-P10 en P12 wordt witruimte één spatie en vervalt een punt aan het eind van een onderdeel (de compiler zet de leestekens); P11 is letterlijk de vergrendelde tekst.",
++   "style_bible: de vaste stijlbasis (spec 03 §4.7) voor de illustratiestijl in de Story Bible; de stap storyboard zet alleen deze sleutels."
++  ]
++ }
++}
+diff --git a/src/kinderboek/engine/standards/data/reference_prompt@0.1.json b/src/kinderboek/engine/standards/data/reference_prompt@0.1.json
+new file mode 100644
+index 0000000..2a17199
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/reference_prompt@0.1.json
+@@ -0,0 +1,68 @@
++{
++ "key": "reference_prompt",
++ "version": "0.1",
++ "status": "provisional",
++ "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 4 en deel 11 punt 18; docs/specs/voorbeelden/prompttemplate-v1.1.md deel A (blok B02: de rol van de stijlmaster); docs/ONTWERP-PRODUCTIE-ENGINE.md §5.4, §5.5 en §7.3 (eigen VOORSTEL, HYPOTHESE: Notion heeft geen template voor een referentieblad)",
++ "data": {
++  "parts": [
++   {
++    "kind": "fixed",
++    "id": "G01",
++    "text": "Create one flat reference sheet of "
++   },
++   {
++    "kind": "slot",
++    "id": "R01",
++    "text": "[SUBJECT]"
++   },
++   {
++    "kind": "fixed",
++    "id": "G02",
++    "text": " for a Dutch picture book: "
++   },
++   {
++    "kind": "slot",
++    "id": "R02",
++    "text": "[VIEWS]"
++   },
++   {
++    "kind": "fixed",
++    "id": "G03",
++    "text": ", on a plain light background with even light.\nREFERENCE ROLES: "
++   },
++   {
++    "kind": "slot",
++    "id": "R03",
++    "text": "[ORDERED ASSETS WITH ROLE AND VERSION]"
++   },
++   {
++    "kind": "fixed",
++    "id": "G04",
++    "text": ". STYLE_MASTER defines the painting technique only; do not copy its people, objects, settings or story.\nCANON: "
++   },
++   {
++    "kind": "slot",
++    "id": "R04",
++    "text": "[CANON FROM THE STORY BIBLE]"
++   },
++   {
++    "kind": "fixed",
++    "id": "G05",
++    "text": ". No invented details.\nOUTPUT: flat artwork only; no lettering, labels, captions, page numbers, branding, borders or physical mockup. Same illustrator, same book."
++   }
++  ],
++  "subjects": {
++   "character": "the character {name}",
++   "location": "the location {name}",
++   "object": "the object {name}"
++  },
++  "aspect_ratio": "16:9",
++  "list_separator": "; ",
++  "reference_entry": "{n}: {label}",
++  "notes": [
++   "Eigen VOORSTEL (HYPOTHESE): de vaste tekst volgt de woorden van template V1.1 waar die passen (rol van de stijlmaster, geen letters, geen mockup).",
++   "plan_item: een item van reference_plan.references, aangevuld met name, canon (de vaste kenmerken uit de Story Bible als tekst) en views (de aanzichten).",
++   "Een referentieblad vraagt altijd de stijlmaster als referentie; de grenzen van reference_roles gelden."
++  ]
++ }
++}
+diff --git a/src/kinderboek/engine/standards/data/storyboard@0.1.json b/src/kinderboek/engine/standards/data/storyboard@0.1.json
+new file mode 100644
+index 0000000..8b607d8
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/storyboard@0.1.json
+@@ -0,0 +1,173 @@
++{
++ "key": "storyboard",
++ "version": "0.1",
++ "status": "provisional",
++ "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 3 (§3.2 velden, §3.3 layouttypen, §3.4 tekstmodus) en deel 11 punt 19 (de controles); docs/specs/02-verhaal-en-redactie.md §2.6 (wat een wijziging raakt); docs/ONTWERP-PRODUCTIE-ENGINE.md §5.3, §5.9 en §8.2",
++ "data": {
++  "brief_fields": [
++   "scene_id",
++   "spread_index",
++   "age_profile",
++   "story_context",
++   "narrative_beat",
++   "time_and_location",
++   "characters_and_poses",
++   "out_of_frame",
++   "framing",
++   "props",
++   "locked_elements",
++   "intended_changes",
++   "negatives",
++   "layout_type",
++   "render_mode",
++   "text_safe_zone",
++   "gutter_safe_zone",
++   "accent_brief",
++   "differs_from",
++   "checks"
++  ],
++  "subfields": {
++   "story_context": [
++    "brief",
++    "age",
++    "baby_status",
++    "timeline"
++   ],
++   "time_and_location": [
++    "entity_id",
++    "name",
++    "time_of_day",
++    "timeline"
++   ],
++   "characters_and_poses": [
++    "entity_id",
++    "name",
++    "action",
++    "emotion",
++    "body_language",
++    "gaze"
++   ],
++   "out_of_frame": [
++    "entity_id",
++    "reason"
++   ],
++   "framing": [
++    "view",
++    "distance",
++    "angle",
++    "composition"
++   ],
++   "props": [
++    "entity_id",
++    "name",
++    "role",
++    "origin_spread"
++   ],
++   "differs_from": [
++    "scene_id",
++    "how"
++   ]
++  },
++  "may_be_empty": [
++   "out_of_frame",
++   "props",
++   "negatives",
++   "checks"
++  ],
++  "from_spread_2": [
++   "intended_changes",
++   "differs_from"
++  ],
++  "code_fields": [
++   "scene_id",
++   "spread_index",
++   "age_profile",
++   "render_mode",
++   "text_safe_zone",
++   "gutter_safe_zone",
++   "checks"
++  ],
++  "cover_fields": [
++   "title",
++   "subtitle",
++   "optional_subtitle",
++   "theme",
++   "protagonist_reference_ids",
++   "supporting_character_ids",
++   "motif_ids",
++   "approved_setting_ids",
++   "thematic_setting",
++   "tone",
++   "style_reference_ids",
++   "layout_template_version",
++   "title_safe_zone",
++   "output_format",
++   "explicit_exclusions"
++  ],
++  "layout_types": [
++   "TEXT_PLUS_ART",
++   "FULL_ART"
++  ],
++  "render_mode": "ARTWORK_ONLY",
++  "checks": {
++   "fields": "Elk veld van de scènebrief is er en is gevuld (spec 03 §3.2), zonder onbekende velden.",
++   "entities_exist": "Elke plek en elk voorwerp bestaat in de Story Bible, met dezelfde naam.",
++   "family_confirmed": "Alleen personages uit de Story Bible (geen gezinslid dat niet in de analyse staat).",
++   "baby_phase": "Binnen hetzelfde moment van de tijdlijn is de babyfase overal gelijk.",
++   "camera_differs": "Het camerastandpunt verschilt van dat van de vorige spread.",
++   "object_origin": "Geen uniek verhaalvoorwerp vóór de spread waarin het ontstaat.",
++   "paragraph_assigned": "De spread bestaat in de vergrendeling, hoort bij deze scène en heeft precies één brief.",
++   "locked_and_changes": "Elke spread noemt wat vastligt; vanaf spread 2 ook wat verandert en waarin ze verschilt.",
++   "out_of_frame_named": "Wie bewust buiten beeld blijft, staat met naam in de reden.",
++   "layout_text": "FULL_ART alleen bij een spread zonder tekst; de tekstmodus is altijd ARTWORK_ONLY."
++  },
++  "severity": "critical",
++  "camera": {
++   "views": [
++    "totaal",
++    "halftotaal",
++    "dichtbij",
++    "vogelvlucht",
++    "ooghoogte"
++   ],
++   "compare": [
++    "view",
++    "distance",
++    "angle"
++   ],
++   "min_different": 1
++  },
++  "invalidation": {
++   "rules": [
++    "new",
++    "structure",
++    "action",
++    "brief_change",
++    "recurring",
++    "neighbour",
++    "wording",
++    "unchanged"
++   ],
++   "asked": [
++    "new",
++    "structure",
++    "action",
++    "brief_change",
++    "recurring",
++    "neighbour"
++   ],
++   "copied": [
++    "wording",
++    "unchanged"
++   ]
++  },
++  "system": "Je bent de storyboarder van een gepersonaliseerd prentenboek. Je maakt per gevraagde spread één scènebrief als JSON, en de kaftbrief als daarom gevraagd wordt. Regels: gebruik alleen personages, plekken en voorwerpen uit de invoer (een nieuwe plek of een nieuw voorwerp mag, met een korte beschrijving onder locations of objects); verzin geen persoonlijke feiten; één concreet verhaalmoment per spread; een ander camerastandpunt dan de vorige spread; geen verhaalvoorwerp vóór de spread waarin het ontstaat; noem bij wie buiten beeld blijft de naam in de reden; vanaf spread 2 wat vastligt, wat verandert en waarin de spread verschilt van de vorige. Er komt nooit tekst in het beeld: de opmaak zet de tekst er later op.",
++  "notes": [
++   "Velden en namen: spec 03 §3.2 (de namen buiten de doorgeeflijst zijn HYPOTHESE); de vorm in het ontwerp §5.3. Wat per ronde verandert (ids, versies, spreadtekst) staat niet in de brief maar in de bronnen en het manifest.",
++   "De controles zijn het VOORSTEL van spec 03 deel 11 punt 19; out_of_frame_named is een eigen aanvulling zodat de prompt (P05) weet wie buiten beeld blijft. Een fout is kritiek: de spread wordt opnieuw gevraagd (telt als poging, hooguit failed_output_attempts), daarna book_check_failed.",
++   "baby_phase: Notion legt de babyfase niet als vaste lijst vast; de controle vergelijkt daarom de spreads met hetzelfde moment in de tijdlijn met elkaar.",
++   "camera: de mock roteert de standpunten zodat buren verschillen (ontwerp §8.2); de controle eist dat minstens één van view, distance en angle anders is dan bij de vorige spread.",
++   "invalidation: van zwaar naar licht; twijfel = de zwaarste regel (spec 02 §2.6, ontwerp §5.9)."
++  ]
++ }
++}

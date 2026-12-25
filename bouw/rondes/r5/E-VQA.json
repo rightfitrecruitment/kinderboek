@@ -1,0 +1,23 @@
+{
+ "id": "E-VQA",
+ "title": "Visuele controles",
+ "round": 5,
+ "depends_on": [
+  "CTX",
+  "ST",
+  "C2",
+  "SV1",
+  "L2"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/visualqa.py",
+  "src/kinderboek/engine/standards/data/visual_checks@1.1.json",
+  "src/kinderboek/engine/standards/data/cover_checks@0.1.json",
+  "tests/test_visualqa.py",
+  "tests/test_visualqa_regression.py"
+ ],
+ "migration": "none",
+ "design_sections": "§4.9 (E-VQA), §5.6, §8.2-8.3, spec 03 §7-§8.",
+ "delivers": "`ImageCheckInput`, `printed_region`, `deterministic_checks`, `vision_checks`, `detail_tiles`, `findings_from_judgement`, `perceptual_hash`, `near_duplicates` (alleen een signaal), `mock_judge`.",
+ "acceptance": "`test_visualqa.py::test_every_rule_in_standard`, `::test_aspect_and_resolution_measured`, `::test_busy_text_zone_detected`, `::test_text_zone_measured_after_crop`, `::test_detail_checks_get_tiles`, `::test_thresholds_marked_hypothesis`, `::test_near_duplicate_is_signal_only`, `::test_not_executable_kept_with_reason`, `::test_blocking_never_compensated`, `::test_mock_judge_reads_defect`; `test_visualqa_regression.py::test_positive_examples_pass`, `::test_negative_examples_fail`, `::test_regression_set_from_labels`."
+}

@@ -1,0 +1,3422 @@
+diff --git a/src/kinderboek/engine/standards/data/cover_checks@0.1.json b/src/kinderboek/engine/standards/data/cover_checks@0.1.json
+new file mode 100644
+index 0000000..05f5398
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/cover_checks@0.1.json
+@@ -0,0 +1,276 @@
++{
++ "key": "cover_checks",
++ "version": "0.1",
++ "status": "provisional",
++ "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 7 (7.4 de regels, VOORLOPIG; 7.5 bewijs en blokkade, AFGELEID; 7.6 de rubric zonder optelling); docs/ONTWERP-PRODUCTIE-ENGINE.md §4.9, §5.4 en §7.2. Elke numerieke drempel: HYPOTHESE.",
++ "data": {
++  "about": "De regels CV-01 t/m CV-12 voor de kaft (Cover Design Framework, VOORLOPIG). Per regel: wie hem uitvoert (code, model, mens), de ernst en in welk vak van de prompt een correctie komt. Een kritieke fout blokkeert altijd; de rubric van 0 tot 2 per dimensie wordt nooit opgeteld.",
++  "scoring": {
++   "total_score": false,
++   "blocking_severities": ["critical", "reject"],
++   "rule": "Geen gewogen totaalscore of arbitraire 90%-gate; kritieke fouten blokkeren altijd.",
++   "source": "spec 03 §7.5 en §7.6"
++  },
++  "evidence": {
++   "code": "Aantoonbaar werkend: CV-10 (bestand, verhouding, uitsnede, resolutie) is getest op geschilderde proefbeelden; de drempels zijn HYPOTHESE.",
++   "model": "Productkwaliteit onbewezen: de trefzekerheid van modeloordelen over een kaft is niet gemeten; in deze ronde alleen een nepoordeel (MOCK).",
++   "source": "ontwerp §0.3 en §8.4"
++  },
++  "rules": {
++   "CV-01": {
++    "name": "Inhoud klopt",
++    "check": "Ontwerp vanuit het vastgelegde manuscript en de Story Bible. Hoofdpersoon, titel en kerngebeurtenis moeten juist zijn; beeld mag een thematische compositie zijn, maar geen misleidende verhaalsituatie of onbevestigd persoonlijk feit introduceren.",
++    "check_basis": "parafrase van spec 03 §7.4 (alleen het woord voor de status van het manuscript is vervangen)",
++    "type": "Harde inhoudscontrole",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Ja: een verkeerde persoon, naam of rol is kritiek.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": "P05",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Is de hoofdpersoon de juiste volgens de referenties en de brief, en toont de kaft geen misleidende verhaalsituatie of een persoonlijk feit dat niet in de brief staat?"
++    },
++    "code": null,
++    "elsewhere": "Brief volledig, versies en titel gelijk aan de bron: de kaftbrief (cover_brief, ontwerp §5.3).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-02": {
++    "name": "Eén hoofdpersoon",
++    "check": "Eén dominante protagonist; standaard gecentreerd onder de titel. Secundaire personages ondersteunen de verhaalkern, niet verdringen. Optionele uitzondering wanneer andere compositie aantoonbaar beter werkt en mens goedkeurt.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Merkdefault",
++    "levels": ["individual"],
++    "methods": ["model", "human"],
++    "blocking": "Nee: een merkstandaard. Afwijken mag alleen als een mens het zo laat.",
++    "category": "character",
++    "detail": false,
++    "correction_slot": "P05",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "signal",
++     "needs": [],
++     "question": "Is er één duidelijke hoofdpersoon, en verdringen andere personages die niet?"
++    },
++    "code": null,
++    "elsewhere": "",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-03": {
++    "name": "Ruimte voor de titel",
++    "check": "Reserveer rustige titelruimte bovenaan. Startheuristiek 35–40% hoog, beeldzone 50–60%, randen variabel. Geen hard wetenschappelijk percentage; aanpassen aan titel, gezicht en formaat. Geen tekst over drukke details.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Ontwerpheuristiek",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Nee, een heuristiek. Wel als de titel er onleesbaar door wordt (dat meet de opmaak).",
++    "category": "other",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "signal",
++     "needs": [],
++     "question": "Is er bovenaan een rustige ruimte voor de titel, zonder drukke details waar de titel komt?"
++    },
++    "code": null,
++    "elsewhere": "Of de titel in de zone ligt en leesbaar is (contrast onder de letters): engine/checks.py (opmaak, stap 9).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-04": {
++    "name": "Naam en titel",
++    "check": "Naam prominent, verhaaltitel groot genoeg, subtitel alleen indien deze betekenis toevoegt. Siblinggebeurtenis moet voor ouder duidelijk zijn via tekst en/of beeld.",
++    "check_basis": "ingekort uit spec 03 §7.4 (het voorbeeld en de uitzondering voor één kaft staan daar)",
++    "type": "Merkdefault + feitelijke tekstcheck",
++    "levels": ["individual"],
++    "methods": ["code", "human"],
++    "blocking": "Ja bij een verkeerde naam of titel (feitelijke tekstcheck); de rest is merkstandaard.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: naam en titel zet de opmaak uit de bron.",
++    "model": null,
++    "code": null,
++    "elsewhere": "De gezette tekst gelijk aan de bron, geen niet-gevraagde tekst: de opmaak (engine/layout.py, engine/checks.py).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-05": {
++    "name": "Canon en stijl",
++    "check": "Behoud gezicht, leeftijd, bril, haar, kledingcontext en terugkerende personages volgens de vrijgegeven referenties. Gelijke stijl in penseelwerk, randzachtheid, anatomie, textuur, toon en kleurgebruik. Geen generieke 3D/cartoonstijl of ongewenste stijlverschuiving.",
++    "check_basis": "parafrase van spec 03 §7.4 (alleen het woord voor de status van de referenties is vervangen)",
++    "type": "Harde canoncontrole met menselijke review",
++    "levels": ["individual"],
++    "methods": ["model", "human"],
++    "blocking": "Ja: harde canoncontrole; een mens kijkt altijd mee.",
++    "category": "character",
++    "detail": true,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "critical",
++     "needs": ["CHARACTER", "STYLE_MASTER"],
++     "question": "Kloppen gezicht, leeftijd, bril, haar en kleding van de personages met de referenties, en is de stijl gelijk aan de stijlmaster? Fout: een ander gezicht, een generieke 3D- of cartoonstijl."
++    },
++    "code": null,
++    "elsewhere": "",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-06": {
++    "name": "Persoonlijke details",
++    "check": "Persoonlijke details selectief inzetten: een kernmotief + relevante ondersteunende details. Niet elk vragenlijstveld afbeelden; geen stereotype rol of geforceerde emoties.",
++    "check_basis": "ingekort uit spec 03 §7.4 (zonder het voorbeeld)",
++    "type": "Redactionele controle",
++    "levels": ["individual"],
++    "methods": ["model", "human"],
++    "blocking": "Nee. Een onbevestigd persoonlijk feit valt onder CV-01 en blokkeert wel.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": "P05",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "signal",
++     "needs": [],
++     "question": "Zijn de persoonlijke details selectief gekozen (één kernmotief), zonder stereotype rol of geforceerde emotie?"
++    },
++    "code": null,
++    "elsewhere": "",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-07": {
++    "name": "Palet en rust rond de tekst",
++    "check": "Warm, genuanceerd merkpalet; contrast en rustige achtergrond rond tekst. Kleur mag verhaal/moment volgen. Geen universele claim dat gedempte kleuren beter zijn voor kinderen; test met doelgroep.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Merkdefault",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Nee, een merkstandaard.",
++    "category": "style",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "signal",
++     "needs": [],
++     "question": "Is het palet warm en genuanceerd, met een rustige achtergrond waar de titel komt?"
++    },
++    "code": null,
++    "elsewhere": "Contrast tussen letters en achtergrond: engine/checks.py (text_low_contrast, opmaak).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-08": {
++    "name": "Leesbaar op klein formaat",
++    "check": "Test op werkelijk weergegeven mobiele/productthumbnail (voorlopig 160 en 320 px breed), volledige digitale cover en proefdruk. Hoofdtitel moet op klein formaat leesbaar zijn; subtitel ten minste op normale productweergave en druk. Geen vaste puntenmaat zonder formaat.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Interne teststandaard",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Ja als de hoofdtitel klein onleesbaar is.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: de grootte van de titel is een keuze van de opmaak.",
++    "model": {
++     "targets": ["cover_typeset"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Is de hoofdtitel op deze verkleinde kaft (160 en 320 pixels breed) nog leesbaar?"
++    },
++    "code": null,
++    "elsewhere": "De verkleiningen maakt de boekstap (E-BOOK) van de gezette kaft; de proefdruk beoordeelt alleen een mens.",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-09": {
++    "name": "Tekst exact gezet",
++    "check": "Tekst bij voorkeur afzonderlijk deterministisch opmaken met gelicentieerde fonts, niet afhankelijk van beeldmodelspelling. Exacte Unicode-tekst, geen afbreekfouten/overlap, optische centrering, maat/regelafstanden passend. Lange namen/titels via typografische varianten, nooit afkappen.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Technische controle",
++    "levels": ["individual"],
++    "methods": ["code"],
++    "blocking": "Ja bij afwijkende of afgekapte tekst.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: de tekst zet de opmaak.",
++    "model": null,
++    "code": null,
++    "elsewhere": "De opmaak (engine/layout.py fit_title, engine/checks.py).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-10": {
++    "name": "Technische gate",
++    "check": "Flat artwork zonder mockup, aparte cover-export volgens actuele drukkerstemplate incl. afloop, veilige marges, rug en achterkaft waar nodig. 21 × 21 cm bij 300 ppi = circa 2480 × 2480 px vóór afloop als werkdoel; exacte leverancierseisen eerst verifiëren. Upscaling alleen herbeoordeeld; geen echte detailwinst veronderstellen.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Technische gate",
++    "levels": ["individual"],
++    "methods": ["code"],
++    "blocking": "Ja: een incorrecte export is kritiek.",
++    "category": "artifact",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": null,
++    "code": {
++     "runs_in": "kinderboek.engine.visualqa.deterministic_checks",
++     "targets": ["cover"],
++     "severity": "critical",
++     "measures": "Het bestand (hash, leesbaar, afmetingen), de werkelijke verhouding tegen de gevraagde, de uitsnede per kant en de resolutie in druk op het vlak van de voorkant (layout.cover_geometry, layout.place_image, printspec.pixels_for).",
++     "resolution": {
++      "from": "kinderboek.engine.printspec.PrintSpec.dpi_min en dpi_target (de maten van de drukker)",
++      "below_min": "critical",
++      "below_target": "signal"
++     },
++     "thresholds": {
++      "max_aspect_deviation": {"value": 0.02, "status": "HYPOTHESE", "source": "eigen keuze: gelijk aan VS08 van visual_checks (ontwerp §5.4, O-24: meer dan 2 % afwijking van de gevraagde verhouding blokkeert)"},
++      "max_crop_per_side": {"value": 0.05, "status": "HYPOTHESE", "source": "eigen keuze: gelijk aan VS08 van visual_checks (ontwerp §5.4 en vak P12: hooguit 5 % per kant); bij een vierkant beeld op de voorkant (231 × 254 mm met de omgevouwen rand) valt 4,5 % per kant weg"}
++     }
++    },
++    "elsewhere": "De omslag-PDF (afloop, rug, achterkant) controleert de opmaak (engine/checks.py, engine/pdf.py).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-11": {
++    "name": "Rechten en privacy",
++    "check": "Voorkom ongeautoriseerde herkenbare kinderfoto's en het kopiëren van andermans kaften, logo's, personages of specifieke typografische composities. Externe coverreferenties alleen als abstracte ontwerpprincipes, niet als productiecanon.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "Rechten/privacy",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Ja: rechten zijn kritiek.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": {
++     "targets": ["cover"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Lijkt de kaft op een bestaande kaft, een logo of een personage van een ander, of op een foto van een echt kind?"
++    },
++    "code": null,
++    "elsewhere": "Herkomst en rechten van elke referentie: de referentiestap (E-REF).",
++    "source": "spec 03 §7.4 en §7.5"
++   },
++   "CV-12": {
++    "name": "Regressie na revisie",
++    "check": "Controleer na iedere revisie of eerder correcte eigenschappen zijn behouden. Geen auto-acceptatie op basis van één AI-score.",
++    "check_basis": "letterlijk, spec 03 §7.4",
++    "type": "QA-gate",
++    "levels": ["comparative"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Ja als een kritieke eigenschap door de revisie fout is geworden; anders revisie.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["cover_revision"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Vergelijk de vorige en de nieuwe kaft: is iets wat eerder goed was door de revisie fout geworden?"
++    },
++    "code": null,
++    "elsewhere": "Eerder goed, nu fout: engine/autorevise.py regression (E-ART). Eén AI-score keurt nooit vanzelf goed.",
++    "source": "spec 03 §7.4 en §7.5"
++   }
++  }
++ }
++}
+diff --git a/src/kinderboek/engine/standards/data/visual_checks@1.1.json b/src/kinderboek/engine/standards/data/visual_checks@1.1.json
+new file mode 100644
+index 0000000..0e4a9b7
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/visual_checks@1.1.json
+@@ -0,0 +1,438 @@
++{
++ "key": "visual_checks",
++ "version": "1.1",
++ "status": "provisional",
++ "source": "docs/specs/03-beeld-qa-en-opmaak.md deel 8 (8.1-8.7; de tekst van de poorten VASTGESTELD, de verdeling over code, model en mens AFGELEID) en deel 11 punten 1, 4, 6, 14 en 16; docs/ONTWERP-PRODUCTIE-ENGINE.md §4.9, §5.4 (O-24), §5.6, §7.2 en §8.2-8.4; docs/specs/04-externe-diensten.md §3.5. Elke numerieke drempel: HYPOTHESE.",
++ "data": {
++  "about": "De visuele poorten VS01-VS10 en QA-NEW01-QA-NEW06 uit de Master, plus LETTERS-01 (losse letters in het beeld, een eigen controle buiten de 28 poorten, spec 03 deel 11 punt 14). Per controle: niveau, wie hem uitvoert (code, model, mens), de ernst, of het model uitsneden op volle resolutie krijgt (detail) en in welk vak van de prompt een correctie komt (correction_slot).",
++  "severities": {
++   "critical": "blokkeert altijd: een harde fout (spec 03 §8.3)",
++   "reject": "afkeur: reviseren, of een mens laat de afwijking bewust zo (spec 03 §8.3)",
++   "signal": "een melding voor de beoordelaar, geen afkeur (spec 03 §8.3)"
++  },
++  "scoring": {
++   "total_score": false,
++   "blocking_severities": ["critical", "reject"],
++   "rule": "Er is geen totaalscore en geen algemene drempel. Een blokkerende bevinding wordt nooit goedgemaakt door een score, door een zekerheid of door andere controles die wel slagen.",
++   "source": "spec 03 §8.2 ('Geen fictieve totaalscores', 'Kritieke fout = blokkeren, niet uitmiddelen'); ontwerp §5.6"
++  },
++  "evidence": {
++   "code": "Aantoonbaar werkend: de metingen met code (bestand, verhouding, uitsnede, resolutie, tekstzone, contrast, bijna-dubbel) zijn getest op geschilderde proefbeelden. Of de drempels bij echte illustraties goed liggen, is onbewezen: elke drempel heeft de status HYPOTHESE.",
++   "model": "Productkwaliteit onbewezen: hoe vaak een modeloordeel op echte beelden klopt (trefzekerheid), is niet gemeten. In deze ronde draaien de modelcontroles alleen op een nepoordeel (mock_judge, MOCK): gesimuleerd, geen beoordeling.",
++   "source": "ontwerp §0.3 en §8.4; spec 03 §8.9 en deel 11 punt 16"
++  },
++  "not_executable": {
++   "rule": "Een controle die niet kon worden uitgevoerd, wordt nooit 'geslaagd' of 'bevinding': ze komt als not_executable met haar reden in qa_results. Kan die controle blokkeren (ernst critical of reject), dan eindigt de uitvoering voor dat beeld nooit in een goedkeuring: alle uitkomsten van één beeld in één uitvoering worden samen vastgelegd (één record_results), zodat QAService de goedkeuring tegenhoudt, en de keuze van een poging gaat dan naar een mens.",
++   "source": "ontwerp §5.6; spec 03 deel 11 punt 1 ('niet uitvoerbaar: master ontbreekt' is geen goed en geen fout)"
++  },
++  "facts": {
++   "vision_max_side_px": {"value": 2576, "status": "VERIFIED", "source": "docs/specs/04-externe-diensten.md §3.5: het model bekijkt hooguit 2.576 pixels aan de lange zijde"},
++   "vision_max_tokens": {"value": 4784, "status": "VERIFIED", "source": "docs/specs/04-externe-diensten.md §3.5: hooguit 4.784 visuele tokens per beeld"},
++   "vision_token_px": {"value": 28, "status": "VERIFIED", "source": "docs/specs/04-externe-diensten.md §3.5: een beeld kost ⌈breedte / 28⌉ × ⌈hoogte / 28⌉ tokens"},
++   "vision_max_base64_bytes": {"value": 10000000, "status": "VERIFIED", "source": "docs/specs/04-externe-diensten.md §3.5: 10 MB per beeld, gemeten ná base64"}
++  },
++  "detail_tiles": {
++   "what": "Voor controles met detail: true krijgt het model naast het overzicht het afgedrukte deel van het beeld in vakken op volle resolutie (label DETAIL:<rij>,<kolom>), elk binnen de grenzen van facts: zo verkleint het model ze niet. Het overzicht verkleint de adapter (ontwerp §4.5).",
++   "source": "ontwerp §4.9; docs/specs/04-externe-diensten.md §3.5, gevolg 2"
++  },
++  "rules": {
++   "VS01": {
++    "name": "Stijl",
++    "check": "Schildertechniek, randen, materiaal- en gezichtstextuur matchen stijlmaster",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Plots cartoonachtig of glad 3D; style drift",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual", "comparative"],
++    "methods": ["model", "human"],
++    "blocking": "Afkeur. Stijl staat niet in de lijst van harde fouten. Zolang de stijlmaster ontbreekt, is deze poort niet uit te voeren.",
++    "category": "style",
++    "detail": true,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["scene", "reference", "comparative"],
++     "severity_on_fail": "reject",
++     "needs": ["STYLE_MASTER"],
++     "question": "Komen de schildertechniek, de randen en de textuur van materialen en gezichten overeen met de stijlmaster (STYLE_MASTER)? Fout: plotseling cartoonachtig, glad 3D of een andere stijl."
++    },
++    "code": null,
++    "elsewhere": "De randvoorwaarden (master aanwezig, juiste versie en hash) bewaakt de referentiestap (E-REF).",
++    "source": "spec 03 §8.4, §8.5 en deel 11 punt 1"
++   },
++   "VS02": {
++    "name": "Personages",
++    "check": "Identiteit, leeftijd, haar, kledingcontext en anatomie",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Verkeerde bril, andere moeder, volwassen peuter; character drift",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual", "comparative"],
++    "methods": ["model", "human"],
++    "blocking": "Blokkeert altijd bij een verkeerde identiteit of rol en bij ernstige anatomie; een kleine afwijking is afkeur. De vraag aan het model gaat over de harde fouten; daarom ernst critical.",
++    "category": "character",
++    "detail": true,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["scene", "reference", "comparative"],
++     "severity_on_fail": "critical",
++     "needs": ["CHARACTER"],
++     "question": "Kloppen identiteit, leeftijd, haar, bril, kleding en anatomie van elk personage met de personagereferenties (CHARACTER) en de scene brief? Fout: een ander gezicht of een andere rol, een volwassen peuter, ernstige fouten aan handen of ledematen."
++    },
++    "code": null,
++    "elsewhere": "Administratie (referenties bestaan en horen bij dit project) bewaakt de referentiestap (E-REF).",
++    "source": "spec 03 §8.4 en §8.5"
++   },
++   "VS03": {
++    "name": "Plek en voorwerpen",
++    "check": "Eigen locatie, meubilair en terugkerende objecten bij scene/time continuity",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Verplaatste ramen/radiator, andere auto, onverklaarde ontbrekende stoel; spatial/object drift",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual", "comparative"],
++    "methods": ["model", "human"],
++    "blocking": "Afkeur. Een mens kijkt altijd mee: juist hier miste de AI eerder fouten.",
++    "category": "spatial_layout",
++    "detail": false,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["scene", "comparative"],
++     "severity_on_fail": "reject",
++     "needs": [],
++     "question": "Kloppen de plek, de meubels en de terugkerende voorwerpen met de referenties en met eerdere spreads van dezelfde plek, behalve wat de brief als bedoelde wijziging noemt? Fout: verplaatste ramen of radiator, een andere auto, een onverklaard ontbrekende stoel."
++    },
++    "code": null,
++    "elsewhere": "",
++    "source": "spec 03 §8.4 en §8.5"
++   },
++   "VS04": {
++    "name": "Verhaal en gezin",
++    "check": "Manuscript en scène kloppen, verhaalfase baby correct, geen extra gezinsleden",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Geboren baby in Noahs voorbereidingsverhaal; verkeerd aantal auto's; copy van Sophie-hond",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Blokkeert altijd bij een verkeerde rol, een verkeerde babyfase of een extra gezinslid; een andere afwijking (zoals een verkeerd aantal voorwerpen) is afkeur. De vraag aan het model gaat over de harde fouten; daarom ernst critical.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": "P05",
++    "model": {
++     "targets": ["scene"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Klopt het beeld met de spreadtekst en de scene brief: de juiste personen in de juiste rol, geen extra gezinsleden, de juiste fase van de baby? Fout: een geboren baby in een verhaal waarin de baby nog moet komen, of een gezinslid dat er niet hoort."
++    },
++    "code": null,
++    "elsewhere": "De brief tegen de Story Bible (alleen bevestigde gezinsleden, de babyfase) controleert de storyboardstap (brief_checks, ontwerp §5.3).",
++    "source": "spec 03 §8.4 en §8.5"
++   },
++   "VS05": {
++    "name": "Tekstzone en overgang",
++    "check": "Rustige titelvrije tekstzone, natuurlijk geschilderde overgang en bladaccent",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Tekst over gezicht, abrupt verticaal afsnijden van scène, planten die als nieuw kamerobject worden gelezen",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Afkeur. Wordt de gezette tekst er onleesbaar door, dan blokkeert het altijd; dat meet de opmaak (stap 9, engine/checks.py). 'Bladaccent' lees je als het paginaornament van dit kind.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": {
++     "targets": ["scene"],
++     "severity_on_fail": "reject",
++     "needs": [],
++     "question": "Is de tekstzone links rustig en licht, zonder titel, letters of belangrijke inhoud, met een natuurlijk geschilderde overgang naar de scène, en leest het ornament als ornament? Fout: een gezicht of belangrijke inhoud in de tekstzone, een abrupte verticale rand, planten die als nieuw voorwerp in de kamer lezen."
++    },
++    "code": {
++     "runs_in": "kinderboek.engine.visualqa.deterministic_checks",
++     "targets": ["scene"],
++     "severity": "reject",
++     "measures": "Lichtheid (gemiddelde L*) en rust (spreiding van L*) van de illustratie onder het hele tekstvak, ná de uitsnede van de opmaak: layout.text_zone_frame, layout.place_image, layout.artwork_region en imaging.region_tone, precies zoals imaging.measure_text_zones.",
++     "thresholds": {
++      "min_lightness": {"value": 85.0, "status": "HYPOTHESE", "source": "eigen keuze (spec 03 deel 11 punt 6: afstellen op de layoutmaster, die ontbreekt). Gemeten op proefbeelden: het ivoor van services.painter L* 96,6; de Master-proef van tests/engine_helpers.master_artwork 94,6 (rustige zone tot 38 %) en 92,7 (tot 30 %); te donker vlak 36,2; rustige zone tot 20 % 82,2; druk tekstvak 62,9."},
++      "max_variation": {"value": 8.0, "status": "HYPOTHESE", "source": "eigen keuze (spec 03 deel 11 punt 6). Spreiding van L* op proefbeelden: ivoor 0,0; Master-proef 0,0 (rustige zone tot 38 %) en 4,6 (tot 30 %); rustige zone tot 20 % 12,9; druk tekstvak 30,5. Ruim gekozen: een geschilderde zone met papierstructuur mag."}
++     },
++     "not_measured": "Een harde rechte rand en de hoeveelheid detail: daarvoor is er nog geen meting (model en mens)."
++    },
++    "elsewhere": "Of het gezette tekstblok binnen de rustige zone valt en leesbaar is, controleert de opmaak (engine/checks.py, stap 9).",
++    "source": "spec 03 §8.4, §8.5, deel 6.2 en deel 11 punten 5 en 6; ontwerp §5.4 (O-24)"
++   },
++   "VS06": {
++    "name": "Typografie, contrast en vouw",
++    "check": "Typografische exactheid, contrast, regels, marges en vouwveiligheid",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Verkeerde spelling, gemiste zin, overloop, onleesbare tekst of gezicht in rug",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Blokkeert altijd bij gewijzigde tekst, overloop, onleesbare tekst of tekst buiten de veilige marge (stap 9, engine/checks.py). Anders afkeur: een gezicht in de vouw, of te weinig contrast terwijl de tekst nog leesbaar is. Bij het beeld (stap 5) is er nog geen gezette tekst: dan meet de code het contrast van de tekstkleur met het hele tekstvak, met ernst reject.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": {
++     "targets": ["scene"],
++     "severity_on_fail": "reject",
++     "needs": [],
++     "question": "Staat er geen gezicht, hand of belangrijk detail in de vouw (het midden van de spread)? Fout: een gezicht of hand in de rug."
++    },
++    "code": {
++     "runs_in": "kinderboek.engine.visualqa.deterministic_checks",
++     "targets": ["scene"],
++     "severity": "reject",
++     "typography": "taxonomy.MASTER_TYPOGRAPHY (de tekstkleur en lettergrootte van de Master)",
++     "measures": "Contrastverhouding van de tekstkleur met de gemiddelde lichtheid van de illustratie onder het hele tekstvak, ná de uitsnede (zelfde meting als VS05).",
++     "thresholds": {
++      "contrast_min": {"value": 4.5, "status": "HYPOTHESE", "source": "WCAG 2.2 succescriterium 1.4.3 (niveau AA), voorlopig: voor gedrukte prentenboeken is er geen vastgestelde norm. Gelijk aan engine/checks.py CONTRAST_MIN (L2)."},
++      "contrast_min_large": {"value": 3.0, "status": "HYPOTHESE", "source": "WCAG 2.2 succescriterium 1.4.3 voor grote tekst, voorlopig. Gelijk aan engine/checks.py CONTRAST_MIN_LARGE (L2)."},
++      "large_text_pt": {"value": 18.0, "status": "HYPOTHESE", "source": "WCAG: grote tekst vanaf 18 pt. Gelijk aan engine/checks.py LARGE_TEXT_PT (L2)."},
++      "large_bold_text_pt": {"value": 14.0, "status": "HYPOTHESE", "source": "WCAG: vette tekst is groot vanaf 14 pt. Gelijk aan engine/checks.py LARGE_BOLD_TEXT_PT (L2)."}
++     }
++    },
++    "elsewhere": "Tekst gelijk aan de bron, overloop, marges, niets in de vouw en het contrast onder de gezette letters: engine/checks.py (stap 9: text_overflow, text_low_contrast en verwante controles).",
++    "source": "spec 03 §8.4 en §8.5; engine/checks.py (L2)"
++   },
++   "VS07": {
++    "name": "Licht en tijd",
++    "check": "Licht, tijdlijn en kleuren consistent of bewust veranderd",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Nacht buiten maar harde directe zonnestralen binnen; verkeerde dagkleding",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual", "comparative"],
++    "methods": ["model", "human"],
++    "blocking": "Afkeur.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": "P05",
++    "model": {
++     "targets": ["scene", "comparative"],
++     "severity_on_fail": "reject",
++     "needs": [],
++     "question": "Passen het licht, de kleuren en de kleding bij het tijdstip en het moment uit de scene brief, of is het verschil een bedoelde wijziging? Fout: nacht buiten maar fel zonlicht binnen, verkeerde dagkleding."
++    },
++    "code": null,
++    "elsewhere": "Kleurverschillen meten kan hooguit een signaal geven; daar is nog geen meting voor.",
++    "source": "spec 03 §8.4 en §8.5"
++   },
++   "VS08": {
++    "name": "Technische export",
++    "check": "Technische export",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Verkeerde aspectratio, screenshot als drukasset, onvoldoende resolutie, foutieve bleed",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code"],
++    "blocking": "Blokkeert altijd (mislukte technische controle). Resolutie: blokkeren onder het minimum van de drukker; tussen minimum en werkdoel een waarschuwing met de gemeten waarde.",
++    "category": "artifact",
++    "detail": false,
++    "correction_slot": "P12",
++    "model": null,
++    "code": {
++     "runs_in": "kinderboek.engine.visualqa.deterministic_checks",
++     "targets": ["scene", "reference"],
++     "severity": "critical",
++     "measures": "Het bestand (hash gelijk aan het vastgelegde beeld, leesbaar, afmetingen gelijk aan wat is vastgelegd), de werkelijke verhouding tegen de gevraagde, en bij een spread de uitsnede per kant en de resolutie in druk (layout.place_image, printspec.pixels_for).",
++     "resolution": {
++      "from": "kinderboek.engine.printspec.PrintSpec.dpi_min en dpi_target (de maten van de drukker)",
++      "below_min": "critical",
++      "below_target": "signal"
++     },
++     "thresholds": {
++      "max_aspect_deviation": {"value": 0.02, "status": "HYPOTHESE", "source": "ontwerp §5.4 (O-24): VS08 blokkeert als de gemeten verhouding meer dan 2 % afwijkt van de gevraagde; spec 03 §8.5: 'Werkelijke modeluitvoer inspecteren, niet uit screenshot of 4K-label afleiden.'"},
++      "max_crop_per_side": {"value": 0.05, "status": "HYPOTHESE", "source": "ontwerp §5.4 (O-24) en vak P12: bij 16:9 staat niets belangrijks in de bovenste en onderste 5 % van het beeld; de uitsnede van de opmaak (layout.place_image, met de afloop) mag per kant niet meer wegnemen. Bij de maten van de drukker (210 × 210 mm, 3 mm afloop) valt van 16:9 4,9 % per kant weg."}
++     }
++    },
++    "elsewhere": "De afloop en de export zelf controleert de opmaak (engine/checks.py, engine/pdf.py; stap 11).",
++    "source": "spec 03 §8.4, §8.5 en deel 11 punt 4; ontwerp §5.4 (O-24)"
++   },
++   "VS09": {
++    "name": "Het hele boek",
++    "check": "Integrale consistentie over alle spreads én cover",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Individueel mooie beelden maar verschillende gezinnen, techniek of onveranderde objecten wisselen",
++    "spec_status": "VASTGESTELD",
++    "levels": ["integral"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Blokkeert altijd als het gezin tussen spreads verschilt; anders afkeur. De vraag aan het model gaat over het gezin; daarom ernst critical.",
++    "category": "character",
++    "detail": false,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["integral"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Is het over alle spreads en de kaft hetzelfde gezin, in dezelfde techniek, met dezelfde terugkerende voorwerpen? Fout: een ander gezin of andere personages tussen spreads."
++    },
++    "code": null,
++    "elsewhere": "Volledigheid (alle spreads aanwezig, dezelfde profielversies) controleert de boekstap (E-BOOK).",
++    "source": "spec 03 §8.4 en §8.5"
++   },
++   "VS10": {
++    "name": "Regressie na revisie",
++    "check": "Regressie na revisie",
++    "check_basis": "letterlijk, spec 03 §8.4",
++    "reject_example": "Correctie stijl verandert eerder juiste locatie of personage",
++    "spec_status": "VASTGESTELD",
++    "levels": ["comparative"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Blokkeert altijd als de revisie een harde fout heeft gemaakt; anders afkeur (opnieuw reviseren).",
++    "category": "other",
++    "detail": false,
++    "correction_slot": "P07",
++    "model": {
++     "targets": ["scene_revision"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Vergelijk de vorige en de nieuwe versie: is door de revisie iets wat eerder goed was fout geworden (personage, plek, voorwerp, stijl)? Fout: een eerder juist personage of een eerder juiste plek is veranderd."
++    },
++    "code": null,
++    "elsewhere": "Eerder goed, nu fout: alle controles met code opnieuw en de uitkomsten vergeleken door engine/autorevise.py regression (E-ART).",
++    "source": "spec 03 §8.4 en §8.5"
++   },
++   "QA-NEW01": {
++    "name": "Exacte tekst",
++    "check": "exact source text comparison (no invented passages, punctuation/paragraph checks)",
++    "check_basis": "letterlijk, spec 03 §8.6",
++    "reject_example": "",
++    "spec_status": "VASTGESTELD",
++    "levels": ["integral"],
++    "methods": ["code"],
++    "blocking": "Blokkeert altijd (gewijzigd manuscript).",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: de tekst komt alleen uit de vergrendeling (redactie).",
++    "model": null,
++    "code": null,
++    "elsewhere": "De opmaak zet de tekst letterlijk uit de vergrendeling; de vergelijking teken voor teken hoort bij stap 9 (E-BOOK, engine/checks.py).",
++    "source": "spec 03 §8.6 en §8.7"
++   },
++   "QA-NEW02": {
++    "name": "Lengte en passen",
++    "check": "age/length/read-aloud and text-zone fit",
++    "check_basis": "letterlijk, spec 03 §8.6",
++    "reject_example": "",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code"],
++    "blocking": "Blokkeert altijd bij overloop; een lengte buiten het kandidaatprofiel is een signaal.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: lengte hoort bij de redactie, passen bij de opmaak.",
++    "model": null,
++    "code": null,
++    "elsewhere": "Lengte: de verhaalstap (stap 2). Passen in het tekstvak: engine/checks.py (text_overflow, stap 9).",
++    "source": "spec 03 §8.6 en §8.7"
++   },
++   "QA-NEW03": {
++    "name": "Accent van dit kind",
++    "check": "child-specific accent appropriate/subordinate/timeline-safe",
++    "check_basis": "letterlijk, spec 03 §8.6",
++    "reject_example": "",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Blokkeert altijd bij een onjuiste familieafbeelding of een nieuw onbevestigd persoonlijk detail; afkeur bij een spoiler, een verhaalvoorwerp vóór zijn ontstaan of een accent dat niet ondergeschikt blijft. De vraag aan het model gaat ook over de harde fouten; daarom ernst critical.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": "P05",
++    "model": {
++     "targets": ["scene"],
++     "severity_on_fail": "critical",
++     "needs": [],
++     "question": "Past het paginaornament (accent) bij dit kind en de brief, blijft het ondergeschikt aan de tekst, verklapt het niets en toont het geen verhaalvoorwerp vóór het in het verhaal ontstaat? Fout: een onjuiste familieafbeelding of een persoonlijk detail dat niet in de brief staat."
++    },
++    "code": null,
++    "elsewhere": "Of er een motief of NONE is, en geen verhaalvoorwerp vóór zijn spread, controleert de storyboardstap (brief_checks).",
++    "source": "spec 03 §8.6, §8.7 en deel 3.5"
++   },
++   "QA-NEW04": {
++    "name": "Nieuw moment of bijna-dubbel",
++    "check": "meaningful new narrative moment versus near-duplicate",
++    "check_basis": "letterlijk, spec 03 §8.6",
++    "reject_example": "",
++    "spec_status": "VASTGESTELD",
++    "levels": ["comparative"],
++    "methods": ["code", "model", "human"],
++    "blocking": "Signaal: nooit blokkerend, ook niet samen met andere signalen.",
++    "category": "story_fidelity",
++    "detail": false,
++    "correction_slot": "P06",
++    "model": {
++     "targets": ["comparative"],
++     "severity_on_fail": "signal",
++     "needs": [],
++     "question": "Toont elk beeld een nieuw, betekenisvol verhaalmoment, of lijken twee beelden te veel op elkaar zonder dat de brief dat zo bedoelt?"
++    },
++    "code": {
++     "runs_in": "kinderboek.engine.visualqa.near_duplicate_findings",
++     "targets": ["comparative"],
++     "severity": "signal",
++     "measures": "Het verschil in bits tussen de dHash (64 bits) van twee beelden; de engine toont het getal.",
++     "thresholds": {
++      "max_distance": {"value": 4, "status": "HYPOTHESE", "source": "eigen keuze: Notion geeft geen grens (spec 03 §8.7 en deel 11 punt 16: toon de gelijkenis als getal). Op proefbeelden van services.painter: hetzelfde beeld in een andere maat 0 bits, met losse letters erbij 2, andere scènes 5 tot 29."}
++     }
++    },
++    "elsewhere": "",
++    "source": "spec 03 §8.6, §8.7 en deel 11 punt 16; ontwerp §4.9"
++   },
++   "QA-NEW05": {
++    "name": "Handmatig en API gelijkwaardig",
++    "check": "same prompt manifest for manual/API, visual parity of final typeset output",
++    "check_basis": "letterlijk, spec 03 §8.6",
++    "reject_example": "",
++    "spec_status": "VASTGESTELD",
++    "levels": ["integral"],
++    "methods": ["code", "human"],
++    "blocking": "Afkeur tot het verschil is onderzocht.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: het verschil tussen twee routes onderzoekt een mens.",
++    "model": null,
++    "code": null,
++    "elsewhere": "Alleen bij een handmatige proef: de manifesten vergelijken (promptcompiler, E-VIS1). De automatische productie kent één route.",
++    "source": "spec 03 §8.6 en §8.7"
++   },
++   "QA-NEW06": {
++    "name": "Geen open invulvelden",
++    "check": "no unresolved placeholders or unknown canonical asset treated as [vrijgegeven]",
++    "check_basis": "letterlijk, spec 03 §8.6, behalve het laatste woord: daar staat in de bron het Engelse woord voor 'vrijgegeven'",
++    "reject_example": "",
++    "spec_status": "VASTGESTELD",
++    "levels": ["individual"],
++    "methods": ["code"],
++    "blocking": "Blokkeert altijd: de compiler geeft de prompt niet uit.",
++    "category": "other",
++    "detail": false,
++    "correction_slot": null,
++    "correction_note": "Geen beeldcorrectie: de promptcompiler weigert de prompt.",
++    "model": null,
++    "code": null,
++    "elsewhere": "De promptcompiler (E-VIS1), vóór elke generatie.",
++    "source": "spec 03 §8.6 en §8.7"
++   },
++   "LETTERS-01": {
++    "name": "Losse letters in het beeld",
++    "check": "Geen letters, woorden of tekstachtige tekens in het beeld (ARTWORK_ONLY: de tekst komt als eigen laag).",
++    "check_basis": "eigen formulering bij spec 03 deel 11 punt 14 en §3.4",
++    "reject_example": "Letters of woorden op voorwerpen of in de achtergrond",
++    "spec_status": "VOORSTEL (spec 03 deel 11 punt 14); de eigenaar beslist of dit een officiële poort wordt",
++    "levels": ["individual"],
++    "methods": ["model", "human"],
++    "blocking": "Afkeur (reviseren of bewust laten staan).",
++    "category": "artifact",
++    "detail": true,
++    "correction_slot": "P12",
++    "model": {
++     "targets": ["scene", "cover", "reference"],
++     "severity_on_fail": "reject",
++     "needs": [],
++     "question": "Staan er letters, cijfers, woorden of tekstachtige tekens in het beeld, ook klein, op voorwerpen of in de achtergrond? Het beeld hoort geen letters te bevatten."
++    },
++    "code": null,
++    "elsewhere": "",
++    "source": "spec 03 deel 11 punt 14 en §3.4"
++   }
++  }
++ }
++}
+diff --git a/src/kinderboek/engine/visualqa.py b/src/kinderboek/engine/visualqa.py
+new file mode 100644
+index 0000000..8eecef2
+--- /dev/null
++++ b/src/kinderboek/engine/visualqa.py
+@@ -0,0 +1,1537 @@
++"""Visuele controles van beelden (pakket E-VQA; ontwerp §4.9, §5.4 O-24, §5.6, §8.2-8.3; spec 03 deel 7 en 8).
++
++Wat deze module doet, en wat niet:
++
++- ``deterministic_checks``: gewone code op de bytes van een beeld. VS08 (bij de kaft CV-10): is het bestand nog
++  het vastgelegde beeld, is het leesbaar, klopt de werkelijke verhouding met de gevraagde, hoeveel snijdt de
++  opmaak per kant weg en hoeveel DPI haalt het in druk. VS05 en VS06: hoe licht en rustig is de illustratie onder
++  het tekstvak, en hoeveel contrast krijgt de tekstkleur daar. Gemeten wordt ná de uitsnede die de opmaak echt
++  toepast (``layout.place_image``, ``layout.artwork_region``, ``imaging.region_tone``): dezelfde getallen als in
++  de PDF en als ``imaging.measure_text_zones``.
++- ``vision_checks`` en ``findings_from_judgement``: de vragen aan een beeldmodel en wat het antwoord betekent.
++  Deze ronde is er alleen een nepoordeel (``mock_judge``, MOCK).
++- ``printed_part`` en ``detail_tiles``: het afgedrukte deel in vakken op volle resolutie, voor de controles met
++  ``detail: true`` (spec 04 §3.5).
++- ``perceptual_hash``, ``near_duplicates`` en ``near_duplicate_findings``: bijna-dubbele beelden (QA-NEW04),
++  alleen een signaal.
++
++Deze module schrijft niets en kent geen database: de stap die controleert (E-ART, E-REF, E-BOOK) legt de
++uitkomsten vast met ``backend.qa.record_results``. Drempels en ernst staan in de standaarden
++``visual_checks@1.1`` en ``cover_checks@0.1``, niet in deze code.
++
++Bewijs (ontwerp §0.3):
++
++- *Aantoonbaar werkend*: de metingen met code, getest op geschilderde proefbeelden (ook op mockbeelden: de
++  meting zelf is echt; ``is_mock`` zegt dat het beeld nep is).
++- *Gesimuleerd*: ``mock_judge`` en alles wat erop berust (``basis`` ``simulated``).
++- *Productkwaliteit onbewezen*: of de drempels (status HYPOTHESE) bij echte illustraties goed liggen, en hoe vaak
++  een modeloordeel op echte beelden klopt.
++
++Geen totaalscore: niets in deze module telt uitkomsten op. Blokkerend is een bevinding met ernst ``critical`` of
++``reject`` (``core.qa.BLOCKING_QA_SEVERITIES``); een blokkerende bevinding wordt nooit goedgemaakt door andere
++controles die slagen, door een zekerheid of door een score.
++
++Niet uit te voeren (besluit van E-VQA). Een controle die niet kon worden uitgevoerd, wordt nooit 'geslaagd' of
++'bevinding': ze komt als ``not_executable`` met haar reden in ``qa_results``. Kan die controle blokkeren
++(``blocking_not_executed``), dan eindigt de uitvoering voor dat beeld nooit in een goedkeuring:
++
++1. de stap legt alle uitkomsten van één beeld in één uitvoering samen vast, in één ``record_results``
++   (code én modeloordeel). Dan houdt ``QAService`` de goedkeuring tegen (``APPROVAL_WITHHELD['not_executable']``).
++   Een latere aanroep in dezelfde uitvoering trekt een goedkeuring van eerder níet in (C2), dus samen vastleggen
++   is nodig;
++2. ``choose`` (E-ART) kiest zo'n poging niet als geslaagd: de keuze gaat naar een mens.
++
++Afhankelijkheid van E-ART (ronde 6). Een latere uitvoering van een andere stap zonder blokkerende bevindingen kan
++een beeld goedkeuren dat een eerdere uitvoering van de engine afkeurde. Dat is alleen veilig omdat E-ART een
++afgekeurde poging de status ``rejected`` geeft (ontwerp §5.5): ``QAService`` keurt een beeld met die status nooit
++goed (``APPROVAL_WITHHELD['image_rejected']``).
++"""
++
++from __future__ import annotations
++
++import hashlib
++import io
++import json
++import math
++import re
++from collections.abc import Iterator, Mapping, Sequence
++from dataclasses import dataclass
++from types import MappingProxyType
++from typing import Any
++
++from PIL import Image
++from PIL.PngImagePlugin import PngInfo
++
++from kinderboek.core.canonical import canonical_json
++from kinderboek.core.db import is_sqlite_integer
++from kinderboek.core.errors import ValidationError
++from kinderboek.core.models import ImageRecord
++from kinderboek.core.qa import BLOCKING_QA_SEVERITIES, QAFinding
++from kinderboek.core.taxonomy import (
++    ISSUE_CATEGORIES,
++    MASTER_TYPOGRAPHY,
++    MOCK_GENERATOR_PREFIX,
++    QA_CERTAINTIES,
++    QA_LEVELS,
++    QA_SEVERITIES,
++    QA_TARGET_TYPES,
++)
++from kinderboek.engine import imaging, layout
++from kinderboek.engine.layout import Box
++from kinderboek.engine.printspec import PrintSpec, pixels_for
++from kinderboek.engine.standards import Standard
++from kinderboek.engine.standards import load as load_standard
++from kinderboek.services.faults import responder_faults
++from kinderboek.services.types import CallContext, GatewayResult, ImageInput, VisionCheck, VisionRequest
++
++# ----------------------------------------------------------------------------
++# Vaste woorden en feiten
++# ----------------------------------------------------------------------------
++
++#: Wat ``deterministic_checks`` en ``printed_region`` controleren: een spread, de kaft of een referentie.
++TARGETS: tuple[str, ...] = ("scene", "cover", "reference")
++#: Het soort doel van een uitkomst (``taxonomy.QA_TARGET_TYPES``) per doel.
++TARGET_TYPES: Mapping[str, str] = MappingProxyType({"scene": "image", "cover": "cover", "reference": "reference"})
++#: De doelen van ``vision_checks`` (``model.targets`` in de standaarden).
++VISION_TARGETS: tuple[str, ...] = (
++    "scene",  # één spread tegen de brief en de referenties (image_qa)
++    "cover",  # het kaftbeeld zonder tekst (image_qa)
++    "reference",  # een referentiebeeld (reference_qa)
++    "comparative",  # beelden onderling (comparative_qa)
++    "integral",  # het hele boek (integral_qa)
++    "scene_revision",  # de vorige en de nieuwe versie van een spread (VS10)
++    "cover_revision",  # de vorige en de nieuwe kaft (CV-12)
++    "cover_typeset",  # de gezette kaft, ook verkleind (CV-08; de boekstap)
++)
++#: De sleutels van de twee standaarden van deze module.
++VISUAL_CHECKS = "visual_checks"
++COVER_CHECKS = "cover_checks"
++#: De regel van de technische controle per doel.
++TECHNICAL_RULES: Mapping[str, str] = MappingProxyType({"scene": "VS08", "cover": "CV-10", "reference": "VS08"})
++
++#: MOCK: welke fout van een proefbeeld (PNG-tekstveld ``mock-defect`` van ``services.painter``) bij welke controle
++#: van het model hoort (ontwerp §8.2). ``busy_text_zone`` en ``low_contrast`` vindt de code (VS05, VS06), en
++#: ``wrong_aspect``/``low_resolution`` meet VS08: die horen hier bewust niet bij (ontwerp §8.3).
++MOCK_DEFECT_CHECKS: Mapping[str, str] = MappingProxyType({"letters": "LETTERS-01"})
++
++#: Wat een beeldmodel van Claude ziet (spec 04 §3.5, VERIFIED; ook in ``visual_checks`` onder ``facts``).
++VISION_MAX_SIDE_PX = 2576  # lange zijde; groter verkleint het model vooraf
++VISION_MAX_TOKENS = 4784  # visuele tokens per beeld; meer verkleint het model vooraf
++VISION_TOKEN_PX = 28  # een beeld kost ceil(breedte / 28) * ceil(hoogte / 28) tokens
++VISION_MAX_BASE64_BYTES = 10_000_000  # 10 MB per beeld, gemeten ná base64
++#: Zoveel pixels overlappen naburige vakken (eigen keuze): een gezicht of hand op de grens staat zo in elk geval
++#: voor een groot deel in één vak. Geen drempel: het verandert geen oordeel, alleen hoe het beeld wordt aangeboden.
++TILE_OVERLAP_PX = 128
++#: Het label van een vak: ``DETAIL:<rij>,<kolom>``, vanaf 1 (ontwerp §4.9).
++DETAIL_LABEL = "DETAIL:{row},{column}"
++#: Het label van het afgedrukte deel als overzicht (voor wie het meestuurt naast de vakken).
++PRINTED_LABEL = "PRINTED"
++
++_ASPECT = re.compile(r"([1-9][0-9]{0,3}):([1-9][0-9]{0,3})")
++_STANDARD_VERSION = re.compile(r"([a-z][a-z0-9_]{0,63})@((?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8}))")
++_ZONE_KEYS = ("left", "right", "top", "bottom")
++_REGION_KEYS = ("x", "y", "w", "h")
++_SEVERITY_ORDER = {"signal": 0, "reject": 1, "critical": 2}
++#: Zo lang mag een tekst van het model in een uitkomst zijn; de rest valt weg (dat staat dan in het bewijs).
++_MAX_MODEL_TEXT = 2000
++#: PNG-tekstvelden die een vak of uitsnede van een mockbeeld overneemt, zodat ook die herkenbaar MOCK blijft.
++_KEPT_TEXT_PREFIX = "mock"
++
++
++# ----------------------------------------------------------------------------
++# De invoer van één beeld
++# ----------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class ImageCheckInput:
++    """Wat de controles met code van één beeld nodig hebben (ontwerp §4.9).
++
++    ``image`` is het vastgelegde beeld en ``data`` zijn bytes (``deterministic_checks`` rekent de hash na).
++    ``target`` is ``scene`` (een spread volgens de Master), ``cover`` (het kaftbeeld zonder tekst) of ``reference``.
++    ``zone`` is het tekstvak in procenten van de afgewerkte dubbele pagina (``left``, ``right``, ``top``,
++    ``bottom``; zoals ``taxonomy.MASTER_TEXT_ZONE``), of leeg als er geen tekst op komt; alleen bij ``scene``.
++    ``requested_aspect`` is de gevraagde verhouding (``"16:9"``); verplicht bij ``scene`` en ``cover``.
++    """
++
++    image: ImageRecord
++    data: bytes
++    target: str  # 'scene' | 'cover' | 'reference'
++    brief: Mapping[str, Any]
++    spec: PrintSpec
++    zone: Mapping[str, float]
++    requested_aspect: str
++
++    def __post_init__(self) -> None:
++        _check_record(self.image)
++        data = self.data
++        if isinstance(data, (bytearray, memoryview)):
++            data = bytes(data)
++            object.__setattr__(self, "data", data)
++        if not isinstance(data, bytes) or not data:
++            raise ValidationError("De bytes van het beeld ontbreken.")
++        target = _target(self.target)
++        object.__setattr__(self, "brief", MappingProxyType(_plain_json_object(self.brief, "De brief")))
++        _check_spec(self.spec)
++        zone = _clean_zone(self.zone)
++        object.__setattr__(self, "zone", zone)
++        if target != "scene" and zone:
++            raise ValidationError("Een tekstvak hoort alleen bij een spread (doel 'scene').")
++        layout_type = self.brief.get("layout_type")
++        if target == "scene" and layout_type == "TEXT_PLUS_ART" and not zone:
++            raise ValidationError("Een spread met tekst (TEXT_PLUS_ART) heeft een tekstvak nodig: anders blijven VS05 en VS06 ongemeten.")
++        if target == "scene" and layout_type == "FULL_ART" and zone:
++            raise ValidationError("Een spread zonder tekst (FULL_ART) heeft geen tekstvak.")
++        if not isinstance(self.requested_aspect, str):
++            raise ValidationError("De gevraagde beeldverhouding moet tekst zijn, bijvoorbeeld '16:9'.")
++        if self.requested_aspect:
++            if _aspect_ratio(self.requested_aspect) is None:
++                raise ValidationError("De gevraagde beeldverhouding moet de vorm 'breedte:hoogte' hebben, bijvoorbeeld '16:9'.")
++        elif target != "reference":
++            raise ValidationError("Bij een spread of een kaft hoort de gevraagde beeldverhouding: VS08 meet de afwijking daarvan.")
++
++
++# ----------------------------------------------------------------------------
++# Het afgedrukte deel
++# ----------------------------------------------------------------------------
++
++
++def printed_region(image: ImageRecord, spec: PrintSpec, *, target: str) -> tuple[float, float, float, float]:
++    """Welk deel van het bronbeeld in het boek te zien is: fracties (links, boven, rechts, onder), 0..1.
++
++    Precies zoals de opmaak het beeld plaatst (``layout.place_image``: vullen, vanuit het midden bijsnijden):
++
++    - ``scene``: het beeld over de hele spread met afloop (``layout.spread_frames``); te zien is de afgewerkte
++      dubbele pagina (zonder afloop).
++    - ``cover``: het beeld op de voorkant (``layout.cover_geometry``, indeling ``front`` van de opmaak); te zien is
++      wat van buiten zichtbaar is (zonder de omgevouwen rand). De indeling ``wrap`` valt hier buiten.
++    - ``reference``: het hele beeld (een referentie wordt niet gedrukt).
++    """
++    _check_record(image)
++    _check_spec(spec)
++    target = _target(target)
++    if target == "reference":
++        return (0.0, 0.0, 1.0, 1.0)
++    frame, page, visible = _print_geometry(spec, target)
++    placed = layout.place_image(image, frame, page)
++    region = None if placed is None else layout.artwork_region(placed, visible)
++    if region is None:  # kan niet bij een beeld met afmetingen; voor de zekerheid geen stille aanname
++        raise ValidationError(f"Afbeelding #{image.id} valt buiten het zichtbare deel van de pagina.")
++    return _clamped(region)
++
++
++def printed_part(data: bytes, region: tuple[float, float, float, float]) -> bytes:
++    """Het deel ``region`` (fracties, zoals ``printed_region``) van een beeld als PNG, op volle resolutie, in sRGB.
++
++    Gesneden op hele pixels: alles wat ook maar gedeeltelijk zichtbaar is, zit erin. De PNG-tekstvelden van een
++    mockbeeld (``mock``, ``mock-defect``, ...) gaan mee, zodat ook de uitsnede herkenbaar MOCK blijft.
++    """
++    image, text = _decode_for_tiles(data)
++    left, top, right, bottom = _check_fractions(region)
++    width, height = image.size
++    box = (
++        max(0, math.floor(left * width + 1e-6)),
++        max(0, math.floor(top * height + 1e-6)),
++        min(width, math.ceil(right * width - 1e-6)),
++        min(height, math.ceil(bottom * height - 1e-6)),
++    )
++    if box[2] <= box[0] or box[3] <= box[1]:
++        raise ValidationError("Het gevraagde deel van het beeld is kleiner dan één pixel.")
++    return _encode_png(image.crop(box), text)
++
++
++def detail_tiles(data: bytes, *, max_side: int = 2576) -> tuple[ImageInput, ...]:
++    """Het beeld in vakken op volle resolutie (label ``DETAIL:<rij>,<kolom>``), voor controles met ``detail: true``.
++
++    Geef het afgedrukte deel mee (``printed_part(data, printed_region(...))``): wat niet gedrukt wordt, hoeft het
++    model niet te beoordelen. Elk vak is hooguit ``max_side`` pixels per zijde én hooguit 4.784 visuele tokens
++    (spec 04 §3.5): zo verkleint het model een vak niet en ziet het gezichten, handen en randen op de pixels van
++    het origineel. Zo min mogelijk vakken, die elkaar ``TILE_OVERLAP_PX`` overlappen; rij voor rij, van links naar
++    rechts. Een vak is een PNG (met de mock-tekstvelden van het origineel); alleen als een PNG groter zou zijn dan
++    de grens van 10 MB na base64 wordt het een JPEG van kwaliteit 95 op dezelfde pixels. Past ook dat niet (bijna
++    nooit: alleen bij beelden vol ruis), dan worden de vakken kleiner; nooit een lagere kwaliteit of minder pixels.
++    """
++    if isinstance(max_side, bool) or not isinstance(max_side, int):
++        raise ValidationError("max_side moet een heel getal zijn.")
++    if not 2 * TILE_OVERLAP_PX < max_side <= VISION_MAX_SIDE_PX:
++        raise ValidationError(
++            f"max_side moet groter zijn dan {2 * TILE_OVERLAP_PX} en hooguit {VISION_MAX_SIDE_PX}: groter verkleint het "
++            "model het vak, en dan is het niet meer op volle resolutie."
++        )
++    image, text = _decode_for_tiles(data)
++    width, height = image.size
++    for columns, rows, tile_w, tile_h in _grids(width, height, max_side):
++        tiles = _cut(image, text, columns, rows, tile_w, tile_h)
++        if tiles is not None:
++            return tiles
++    raise ValidationError("Het beeld is te groot om in vakken te verdelen.")
++
++
++def _cut(image: Image.Image, text: Mapping[str, str], columns: int, rows: int, tile_w: int,
++         tile_h: int) -> tuple[ImageInput, ...] | None:
++    """De vakken van één verdeling, of ``None`` als een vak ook als JPEG boven de grens van 10 MB blijft (dan
++    probeert ``detail_tiles`` kleinere vakken: nooit een lagere kwaliteit dan 95 en nooit verkleinen)."""
++    width, height = image.size
++    tiles: list[ImageInput] = []
++    for row in range(rows):
++        top = _tile_start(row, rows, height, tile_h)
++        for column in range(columns):
++            left = _tile_start(column, columns, width, tile_w)
++            encoded = _encode_tile(image.crop((left, top, left + tile_w, top + tile_h)), text)
++            if encoded is None:
++                return None
++            label = DETAIL_LABEL.format(row=row + 1, column=column + 1)
++            tiles.append(ImageInput.from_bytes(encoded[0], mime_type=encoded[1], label=label))
++    return tuple(tiles)
++
++
++def detail_check_ids(checks: Sequence[VisionCheck], *, standard: Standard, cover_standard: Standard) -> tuple[str, ...]:
++    """De controles uit ``checks`` met ``detail: true`` in hun standaard: daarvoor gaan vakken mee (``detail_tiles``)."""
++    rules = _all_rules(standard, cover_standard)
++    found: list[str] = []
++    for check in _checks(checks):
++        rule = rules.get(check.check_id)
++        if rule is None:
++            raise ValidationError(f"Controle {check.check_id!r} staat niet in visual_checks of cover_checks.")
++        if rule.get("detail") is True:
++            found.append(check.check_id)
++    return tuple(found)
++
++
++# ----------------------------------------------------------------------------
++# Controles met code
++# ----------------------------------------------------------------------------
++
++
++def deterministic_checks(inp: ImageCheckInput, *, standard: Standard, cover_standard: Standard,
++                         is_mock: bool) -> list[QAFinding]:
++    """De controles met code van één beeld, elk als één uitkomst: ``pass``, ``finding`` of ``not_executable``.
++
++    - ``scene``: VS08 (bestand, verhouding, uitsnede, resolutie) en, met een tekstvak, VS05 (licht en rustig) en
++      VS06 (contrast van de tekstkleur van de Master). Zonder tekstvak (een spread zonder tekst) gelden VS05 en
++      VS06 niet en komen ze er niet in.
++    - ``cover``: CV-10 (bestand, verhouding, uitsnede en resolutie op de voorkant).
++    - ``reference``: VS08 (bestand en, als er een gevraagd is, de verhouding).
++
++    Is het bestand niet het vastgelegde beeld, niet te lezen, of kloppen de afmetingen niet, dan is VS08/CV-10
++    een kritieke bevinding en zijn VS05 en VS06 ``not_executable`` met de reden. ``basis`` is altijd
++    ``deterministic``; ``is_mock`` zegt of het beeld van een nepdienst komt (verplicht ``True`` voor een mockbeeld).
++    """
++    if not isinstance(inp, ImageCheckInput):
++        raise ValidationError("deterministic_checks verwacht een ImageCheckInput.")
++    visual = _standard(standard, VISUAL_CHECKS)
++    cover = _standard(cover_standard, COVER_CHECKS)
++    if not isinstance(is_mock, bool):
++        raise ValidationError("is_mock moet True of False zijn.")
++    if inp.image.generator.lower().startswith(MOCK_GENERATOR_PREFIX) and not is_mock:
++        raise ValidationError(
++            f"Afbeelding #{inp.image.id} komt van een nepdienst ({MOCK_GENERATOR_PREFIX}...): een controle erop is altijd "
++            "is_mock=True."
++        )
++    measured = _measure_file(inp)
++    if measured.text.get("mock") == "1" and not is_mock:
++        raise ValidationError(f"Afbeelding #{inp.image.id} is een proefbeeld (MOCK): een controle erop is altijd is_mock=True.")
++    work = _Work(inp, visual, cover, is_mock)
++    findings = [_technical(work, measured)]
++    if inp.target == "scene" and inp.zone:
++        findings.extend(_text_zone(work, measured))
++    return findings
++
++
++@dataclass(frozen=True)
++class _Work:
++    inp: ImageCheckInput
++    visual: Standard
++    cover: Standard
++    is_mock: bool
++
++
++@dataclass(frozen=True)
++class _Measured:
++    """Wat het bestand zelf zegt: leesbaar of niet (met de reden), het beeld in sRGB en de PNG-tekstvelden."""
++
++    rgb: Image.Image | None
++    problem: str  # leeg = het bestand is het vastgelegde beeld en is te lezen
++    evidence: Mapping[str, Any]
++    text: Mapping[str, str]
++
++
++def _measure_file(inp: ImageCheckInput) -> _Measured:
++    image = inp.image
++    digest = hashlib.sha256(inp.data).hexdigest()
++    evidence: dict[str, Any] = {
++        "sha256_matches": digest == image.sha256,
++        "recorded_px": [image.width, image.height],
++    }
++    if digest != image.sha256:
++        return _Measured(None, (
++            f"Het bestand is niet meer het vastgelegde beeld #{image.id}: de hash wijkt af. Een beschadigd bestand wordt "
++            "alleen hersteld met precies dezelfde bytes."
++        ), evidence, {})
++    text = _png_text(inp.data)
++    try:
++        rgb = imaging.load_rgb(io.BytesIO(inp.data))
++    except imaging.UnsupportedImage as exc:
++        evidence["readable"] = False
++        return _Measured(None, f"Het beeld heeft een kleurmodus die de opmaak niet kan drukken ({exc}).", evidence, text)
++    except imaging.READ_ERRORS:
++        evidence["readable"] = False
++        return _Measured(None, "Het bestand is niet te lezen als afbeelding.", evidence, text)
++    evidence["readable"] = True
++    evidence["measured_px"] = [rgb.width, rgb.height]
++    if (rgb.width, rgb.height) != (image.width, image.height):
++        return _Measured(None, (
++            f"Het bestand is {rgb.width} × {rgb.height} pixels, maar vastgelegd is {image.width} × {image.height}: de "
++            "opmaak zou anders bijsnijden dan hier gemeten."
++        ), evidence, text)
++    return _Measured(rgb, "", evidence, text)
++
++
++def _technical(work: _Work, measured: _Measured) -> QAFinding:
++    """VS08 of CV-10: één uitkomst met alle metingen; de ernst is de zwaarste van wat faalt."""
++    inp = work.inp
++    rule_id = TECHNICAL_RULES[inp.target]
++    standard = work.cover if inp.target == "cover" else work.visual
++    code = _code_part(standard, rule_id)
++    severity = _severity(code.get("severity"), f"{rule_id}: code.severity")
++    measures: dict[str, Any] = {"file": dict(measured.evidence)}
++    problems: list[tuple[str, str]] = []  # (ernst, tekst)
++    thresholds: dict[str, Any] = {}
++    if measured.problem:
++        problems.append((severity, measured.problem))
++    else:
++        width, height = inp.image.width, inp.image.height
++        requested = _aspect_ratio(inp.requested_aspect) if inp.requested_aspect else None
++        if requested is not None:
++            limit = threshold(standard, rule_id, "max_aspect_deviation")
++            thresholds["max_aspect_deviation"] = _threshold_note(standard, rule_id, "max_aspect_deviation")
++            ratio = width / height
++            deviation = abs(ratio / requested - 1.0)
++            measures["aspect"] = {
++                "requested": inp.requested_aspect,
++                "measured_ratio": round(ratio, 4),
++                "deviation": round(deviation, 4),
++            }
++            if deviation > limit:
++                problems.append((severity, (
++                    f"De verhouding is {_num(ratio, 3)}:1 ({width} × {height} pixels); gevraagd is {inp.requested_aspect}. "
++                    f"Dat wijkt {_percent(deviation)} af; de grens is {_percent(limit)} (HYPOTHESE)."
++                )))
++        if inp.target in ("scene", "cover"):
++            frame, page, _visible = _print_geometry(inp.spec, inp.target)
++            placed = layout.place_image(inp.image, frame, page)
++            if placed is None:  # kan niet bij een beeld met afmetingen
++                problems.append((severity, "Het beeld valt buiten het vlak van de pagina."))
++            else:
++                problems.extend(_crop_and_resolution(work, standard, rule_id, code, placed, frame, measures, thresholds))
++    failed = [text for _, text in problems]
++    if not problems:
++        return _make(work, standard, rule_id, "pass", observed=_technical_summary(inp, measures),
++                     expected=_technical_expected(work, standard, rule_id), evidence=_evidence(standard, measures, thresholds))
++    worst = max((level for level, _ in problems), key=_SEVERITY_ORDER.__getitem__)
++    return _make(
++        work,
++        standard,
++        rule_id,
++        "finding",
++        severity=worst,
++        observed=" ".join(failed),
++        expected=_technical_expected(work, standard, rule_id),
++        evidence=_evidence(standard, measures, thresholds, failed=len(failed)),
++    )
++
++
++def _crop_and_resolution(work: _Work, standard: Standard, rule_id: str, code: Mapping[str, Any],
++                         placed: layout.PlacedImage, frame: Box, measures: dict[str, Any],
++                         thresholds: dict[str, Any]) -> list[tuple[str, str]]:
++    inp = work.inp
++    spec = inp.spec
++    severity = _severity(code.get("severity"), f"{rule_id}: code.severity")
++    problems: list[tuple[str, str]] = []
++    left, top, right, bottom = placed.crop
++    sides = {"left": left, "top": top, "right": 1.0 - right, "bottom": 1.0 - bottom}
++    worst_side = max(sides, key=sides.__getitem__)
++    limit = threshold(standard, rule_id, "max_crop_per_side")
++    thresholds["max_crop_per_side"] = _threshold_note(standard, rule_id, "max_crop_per_side")
++    measures["crop"] = {side: round(max(0.0, share), 4) for side, share in sides.items()}
++    if sides[worst_side] > limit + 1e-9:
++        names = {"left": "links", "top": "boven", "right": "rechts", "bottom": "onder"}
++        problems.append((severity, (
++            f"De opmaak snijdt {names[worst_side]} {_percent(sides[worst_side])} van het beeld weg; de grens is "
++            f"{_percent(limit)} per kant (HYPOTHESE). Wat daar staat, komt niet in het boek."
++        )))
++    resolution = code.get("resolution")
++    if not isinstance(resolution, Mapping):
++        raise ValidationError(f"Standaard {standard.key}@{standard.version}: {rule_id} mist code.resolution.")
++    below_min = _severity(resolution.get("below_min"), f"{rule_id}: code.resolution.below_min")
++    below_target = _severity(resolution.get("below_target"), f"{rule_id}: code.resolution.below_target")
++    needed_min, needed_target = _needed_pixels(inp.target, frame, spec.dpi_min), _needed_pixels(inp.target, frame, spec.dpi_target)
++    measures["resolution"] = {
++        "dpi": round(placed.dpi, 1),
++        "dpi_min": spec.dpi_min,
++        "dpi_target": spec.dpi_target,
++        "frame_mm": [round(frame.w, 2), round(frame.h, 2)],
++        "needed_min_px": list(needed_min),
++        "needed_target_px": list(needed_target),
++    }
++    size = f"{inp.image.width} × {inp.image.height} pixels"
++    # Dezelfde halve DPI speling als engine/checks.py: beide controles zeggen hetzelfde over hetzelfde beeld.
++    if placed.dpi < spec.dpi_min - 0.5:
++        problems.append((below_min, (
++            f"Het beeld ({size}) komt in druk op {placed.dpi:.0f} DPI; het minimum van de drukker is {spec.dpi_min} "
++            f"(minstens {needed_min[0]} × {needed_min[1]} pixels; {needed_target[0]} × {needed_target[1]} voor "
++            f"{spec.dpi_target} DPI)."
++        )))
++    elif placed.dpi < spec.dpi_target - 0.5:
++        problems.append((below_target, (
++            f"Het beeld ({size}) komt in druk op {placed.dpi:.0f} DPI: boven het minimum van {spec.dpi_min}, onder het "
++            f"werkdoel van {spec.dpi_target} ({needed_target[0]} × {needed_target[1]} pixels). Een waarschuwing; of dat "
++            "moet blokkeren, beslist de eigenaar."
++        )))
++    return problems
++
++
++def _needed_pixels(target: str, frame: Box, dpi: int) -> tuple[int, int]:
++    """Hoeveel pixels het vlak op ``dpi`` vraagt (``printspec.pixels_for``); bij een spread als 2:1, zoals
++    ``engine/checks.py`` het voor de Master noemt."""
++    height = pixels_for(frame.h, dpi)
++    width = pixels_for(frame.w, dpi)
++    if target == "scene":
++        return max(2 * height, width), height
++    return width, height
++
++
++def _technical_summary(inp: ImageCheckInput, measures: Mapping[str, Any]) -> str:
++    parts = [f"{inp.image.width} × {inp.image.height} pixels, het vastgelegde bestand"]
++    aspect = measures.get("aspect")
++    if aspect:
++        parts.append(f"verhouding {_num(aspect['measured_ratio'], 3)}:1 (gevraagd {aspect['requested']})")
++    crop = measures.get("crop")
++    if crop:
++        parts.append(f"bijgesneden hooguit {_percent(max(crop.values()))} per kant")
++    resolution = measures.get("resolution")
++    if resolution:
++        parts.append(f"{resolution['dpi']:.0f} DPI in druk")
++    return "Gemeten: " + "; ".join(parts) + "."
++
++
++def _technical_expected(work: _Work, standard: Standard, rule_id: str) -> str:
++    inp = work.inp
++    parts = ["het vastgelegde, leesbare bestand"]
++    if inp.requested_aspect:
++        parts.append(f"verhouding binnen {_percent(threshold(standard, rule_id, 'max_aspect_deviation'))} van "
++                     f"{inp.requested_aspect} (HYPOTHESE)")
++    if inp.target in ("scene", "cover"):
++        parts.append(f"hooguit {_percent(threshold(standard, rule_id, 'max_crop_per_side'))} bijsnijden per kant "
++                     "(HYPOTHESE)")
++        parts.append(f"minstens {inp.spec.dpi_min} DPI in druk (werkdoel {inp.spec.dpi_target}; maten van de drukker)")
++    return "; ".join(parts) + "."
++
++
++def _text_zone(work: _Work, measured: _Measured) -> list[QAFinding]:
++    """VS05 (licht en rustig) en VS06 (contrast) onder het tekstvak, ná de uitsnede van de opmaak."""
++    inp = work.inp
++    standard = work.visual
++    if measured.problem or measured.rgb is None:
++        reason = f"Het tekstvak kon niet worden gemeten: {measured.problem}"
++        return [
++            _make(work, standard, "VS05", "not_executable", reason=reason),
++            _make(work, standard, "VS06", "not_executable", reason=reason),
++        ]
++    spec = inp.spec
++    zone = dict(inp.zone)
++    index, frame = layout.text_zone_frame(spec, zone)
++    page = layout.page_boxes(spec, layout.page_side(index))[0]  # de pagina zelf is links en rechts even groot
++    placed = layout.place_image(inp.image, layout.spread_frames(spec)[index], page)
++    region = None if placed is None else layout.artwork_region(placed, frame)
++    if region is None:
++        reason = "Het tekstvak valt buiten het beeld op deze pagina; er valt niets te meten."
++        return [
++            _make(work, standard, "VS05", "not_executable", reason=reason),
++            _make(work, standard, "VS06", "not_executable", reason=reason),
++        ]
++    region = _clamped(region)
++    tone = imaging.region_tone(measured.rgb, region)
++    where = {
++        "zone_percent": zone,
++        "page": "links" if index == 0 else "rechts",
++        "frame_mm": [round(frame.x, 2), round(frame.y, 2), round(frame.w, 2), round(frame.h, 2)],
++        "region": [round(value, 5) for value in region],
++        "method": "layout.place_image + layout.artwork_region + imaging.region_tone (zoals imaging.measure_text_zones)",
++    }
++    box = _region_percent(region)
++    return [_zone_quiet(work, tone, where, box), _zone_contrast(work, tone, where, box)]
++
++
++def _zone_quiet(work: _Work, tone: imaging.Tone, where: Mapping[str, Any], box: Mapping[str, float]) -> QAFinding:
++    standard = work.visual
++    code = _code_part(standard, "VS05")
++    severity = _severity(code.get("severity"), "VS05: code.severity")
++    min_lightness = threshold(standard, "VS05", "min_lightness")
++    max_variation = threshold(standard, "VS05", "max_variation")
++    thresholds = {name: _threshold_note(standard, "VS05", name) for name in ("min_lightness", "max_variation")}
++    measures = {**where, "lightness": tone.lightness, "variation": tone.variation}
++    observed = (f"Onder het tekstvak: lichtheid L* {_num(tone.lightness, 1)}, spreiding {_num(tone.variation, 1)} "
++                f"(gemeten ná de uitsnede van de opmaak).")
++    expected = (f"Een lichte, rustige zone: lichtheid minstens {_num(min_lightness, 1)}, spreiding hooguit "
++                f"{_num(max_variation, 1)} (beide HYPOTHESE).")
++    problems: list[str] = []
++    if tone.lightness < min_lightness:
++        problems.append(f"De zone is te donker voor de tekst (L* {_num(tone.lightness, 1)}, minimum {_num(min_lightness, 1)}).")
++    if tone.variation > max_variation:
++        problems.append(f"De zone is te druk voor de tekst (spreiding {_num(tone.variation, 1)}, maximum {_num(max_variation, 1)}).")
++    evidence = _evidence(standard, measures, thresholds, failed=len(problems))
++    if not problems:
++        return _make(work, standard, "VS05", "pass", observed=observed, expected=expected, evidence=evidence, region=box)
++    return _make(work, standard, "VS05", "finding", severity=severity, observed=" ".join([observed, *problems]),
++                 expected=expected, evidence=evidence, region=box)
++
++
++def _zone_contrast(work: _Work, tone: imaging.Tone, where: Mapping[str, Any], box: Mapping[str, float]) -> QAFinding:
++    standard = work.visual
++    code = _code_part(standard, "VS06")
++    severity = _severity(code.get("severity"), "VS06: code.severity")
++    names = ("contrast_min", "contrast_min_large", "large_text_pt", "large_bold_text_pt")
++    values = {name: threshold(standard, "VS06", name) for name in names}
++    thresholds = {name: _threshold_note(standard, "VS06", name) for name in names}
++    color = MASTER_TYPOGRAPHY["text_color"]
++    size_pt = float(MASTER_TYPOGRAPHY["font_size"])
++    bold = False  # de Master zet de verhaaltekst in de gewone (niet vette) letter
++    large = size_pt >= (values["large_bold_text_pt"] if bold else values["large_text_pt"]) - 1e-9
++    need = values["contrast_min_large"] if large else values["contrast_min"]
++    ratio = imaging.contrast_ratio(imaging.relative_luminance(layout.hex_to_rgb(color)), tone.luminance)
++    measures = {**where, "contrast": ratio, "text_color": color, "font_size_pt": size_pt, "large_text": large,
++                "contrast_needed": need, "typography": "taxonomy.MASTER_TYPOGRAPHY"}
++    observed = (f"Contrast van de tekstkleur {color} met het tekstvak: {_num(ratio, 2)} : 1 "
++                f"({'grote' if large else 'gewone'} tekst, {_num(size_pt, 0)} pt).")
++    expected = f"Minstens {_num(need, 1)} : 1 (WCAG als voorlopige drempel, HYPOTHESE)."
++    evidence = _evidence(standard, measures, thresholds, failed=int(ratio < need))
++    if ratio >= need:
++        return _make(work, standard, "VS06", "pass", observed=observed, expected=expected, evidence=evidence, region=box)
++    observed += " De tekst wordt daar slecht leesbaar."
++    return _make(work, standard, "VS06", "finding", severity=severity, observed=observed, expected=expected,
++                 evidence=evidence, region=box)
++
++
++def _make(work: _Work, standard: Standard, rule_id: str, outcome: str, *, severity: str = "", observed: str = "",
++          expected: str = "", evidence: Mapping[str, Any] | None = None, reason: str = "",
++          region: Mapping[str, float] | None = None) -> QAFinding:
++    inp = work.inp
++    rule = _rule(standard, rule_id)
++    category = _category(standard, rule_id, rule) if outcome == "finding" else ""
++    return QAFinding(
++        rule_id=rule_id,
++        rule_version=rule_version(standard),
++        level="individual",
++        target_type=TARGET_TYPES[inp.target],
++        outcome=outcome,
++        basis="deterministic",
++        is_mock=work.is_mock,
++        severity=severity,
++        image_id=inp.image.id,
++        scene_id=inp.image.scene_id if inp.target == "scene" else None,
++        expected=expected,
++        observed=observed,
++        region=dict(region or {}),
++        evidence=dict(evidence or {}),
++        reason=reason,
++        category=category,
++    )
++
++
++def _evidence(standard: Standard, measures: Mapping[str, Any], thresholds: Mapping[str, Any], *,
++              failed: int = 0) -> dict[str, Any]:
++    return {
++        "measures": dict(measures),
++        "thresholds": dict(thresholds),
++        "failed": failed,
++        "standard": {"key": standard.key, "version": standard.version, "sha256": standard.sha256},
++    }
++
++
++# ----------------------------------------------------------------------------
++# Controles door een model
++# ----------------------------------------------------------------------------
++
++
++def vision_checks(target: str, *, standard: Standard, cover_standard: Standard) -> tuple[VisionCheck, ...]:
++    """De vragen aan een beeldmodel voor dit doel, in de volgorde van de standaarden (``model.targets``).
++
++    ``version`` van elke vraag is ``<sleutel>@<versie>`` van haar standaard (bijv. ``visual_checks@1.1``); zo komt
++    hij als ``rule_version`` in de uitkomst. Een controle met ``needs`` (bijv. VS01: de stijlmaster) heeft dat
++    bewijs nodig; ontbreekt het, dan stelt de stap die vraag niet maar legt hij haar vast als ``not_executable``
++    (``not_executable_findings``), nooit als geslaagd.
++    """
++    if not isinstance(target, str) or target not in VISION_TARGETS:
++        raise ValidationError("Onbekend doel voor de beoordeling door een model; kies uit: " + ", ".join(VISION_TARGETS) + ".")
++    checks: list[VisionCheck] = []
++    for current in (_standard(standard, VISUAL_CHECKS), _standard(cover_standard, COVER_CHECKS)):
++        for rule_id, rule in _rules(current).items():
++            model = rule.get("model")
++            if model is None:
++                continue
++            model = _model_part(current, rule_id)
++            if target not in model["targets"]:
++                continue
++            checks.append(VisionCheck(
++                check_id=rule_id,
++                version=rule_version(current),
++                question=model["question"],
++                severity_on_fail=model["severity_on_fail"],
++            ))
++    return tuple(checks)
++
++
++def needed_references(checks: Sequence[VisionCheck], *, standard: Standard,
++                      cover_standard: Standard) -> dict[str, tuple[str, ...]]:
++    """Per controle de rollen van referenties die ze nodig heeft (``model.needs``; leeg = geen)."""
++    rules = _all_rules(standard, cover_standard)
++    needs: dict[str, tuple[str, ...]] = {}
++    for check in _checks(checks):
++        rule = rules.get(check.check_id)
++        if rule is None:
++            raise ValidationError(f"Controle {check.check_id!r} staat niet in visual_checks of cover_checks.")
++        model = rule.get("model")
++        roles = model.get("needs", []) if isinstance(model, Mapping) else []
++        if not isinstance(roles, list) or not all(isinstance(role, str) and role for role in roles):
++            raise ValidationError(f"Controle {check.check_id!r}: model.needs moet een lijst van rollen zijn.")
++        needs[check.check_id] = tuple(roles)
++    return needs
++
++
++def not_executable_findings(checks: Sequence[VisionCheck], *, reason: str, image_ids: Sequence[int],
++                            scene_id: int | None, level: str, target_type: str, is_mock: bool) -> list[QAFinding]:
++    """Controles die niet aan een model gevraagd konden worden (bijv. "niet uitvoerbaar: master ontbreekt",
++    spec 03 deel 11 punt 1), als ``not_executable`` met de reden: per controle één uitkomst per beeld.
++
++    ``basis`` is ``simulated`` in een productie met nepdiensten (``is_mock``), anders ``model_judgement``: het is
++    een controle van het model die niet kon. Zo'n uitkomst houdt een goedkeuring tegen (zie de moduletekst).
++    """
++    if not isinstance(reason, str) or not reason.strip():
++        raise ValidationError("Bij 'niet uit te voeren' hoort de reden.")
++    if not _storable(reason):
++        raise ValidationError("De reden bevat een teken dat niet kan worden opgeslagen (een half teken of NUL).")
++    reason = reason.strip()
++    if not isinstance(is_mock, bool):
++        raise ValidationError("is_mock moet True of False zijn.")
++    level, target_type = _level(level), _target_type(target_type)
++    image_ids = _image_ids(image_ids)
++    scene_id = _optional_id(scene_id, "De scène")
++    findings: list[QAFinding] = []
++    for check in _checks(checks):
++        for image_id in image_ids or (None,):
++            findings.append(QAFinding(
++                rule_id=check.check_id,
++                rule_version=check.version,
++                level=level,
++                target_type=target_type,
++                outcome="not_executable",
++                basis="simulated" if is_mock else "model_judgement",
++                is_mock=is_mock,
++                image_id=image_id,
++                scene_id=scene_id,
++                expected=_clean_model_text(check.question)[0],
++                reason=reason,
++                evidence={"asked": False},
++            ))
++    return findings
++
++
++def findings_from_judgement(result: GatewayResult, checks: Sequence[VisionCheck], *, image_ids: Sequence[int],
++                            scene_id: int | None, level: str, target_type: str) -> list[QAFinding]:
++    """Wat een beoordeling door een model betekent: per controle en per beeld één uitkomst.
++
++    - ``pass`` -> geslaagd; ``fail`` -> bevinding met de ernst van de controle (``severity_on_fail``) en de categorie
++      uit haar standaard; ``not_executable`` -> niet uit te voeren, met de reden van het model. Een controle zonder
++      oordeel wordt ook ``not_executable`` ("geen oordeel"): niets valt stil weg en niets wordt 'geslaagd'.
++    - Welk beeld: met één beeld-id gaat alles over dat beeld (ook oordelen over de vakken van dat beeld). Met meer
++      ids wijst ``image_index`` het beeld aan (beeld 0 = ``image_ids[0]``); zonder ``image_index`` gaat het oordeel
++      over de groep (``image_id`` leeg, de ids in het bewijs).
++    - Meer oordelen over dezelfde controle en hetzelfde beeld worden één uitkomst: een ``fail`` gaat altijd voor,
++      dan ``not_executable``, dan ``pass``. Een zekerheid of een ander oordeel maakt een ``fail`` nooit goed.
++    - ``basis`` is ``simulated`` bij een nepdienst (``result.is_mock``), anders ``model_judgement``;
++      ``provider_call_id`` is de aanroep in het grootboek.
++    - Een plek (``region``) neemt de uitkomst alleen over van een oordeel over het beeld zelf (bij één beeld-id: geen
++      ``image_index`` of 0, dus niet van een vak of referentie; bij meer ids: het beeld op die plaats) en alleen als
++      het een geldige rechthoek in procenten is; anders staat in het bewijs dat hij is weggelaten.
++    """
++    if not isinstance(result, GatewayResult):
++        raise ValidationError("findings_from_judgement verwacht een GatewayResult.")
++    checks = _checks(checks)
++    by_id = {check.check_id: check for check in checks}
++    image_ids = _image_ids(image_ids)
++    scene_id = _optional_id(scene_id, "De scène")
++    level, target_type = _level(level), _target_type(target_type)
++    response = result.response
++    data = response.data
++    if response.outcome != "ok" or not isinstance(data, Mapping) or not isinstance(data.get("results"), list):
++        raise ValidationError("Het oordeel van het model heeft niet de vorm {'results': [...]}; de gateway had het moeten weigeren.")
++    groups: dict[tuple[str, int | None], list[Mapping[str, Any]]] = {}
++    for number, raw in enumerate(data["results"], start=1):
++        if not isinstance(raw, Mapping):
++            raise ValidationError(f"Oordeel {number} van het model is geen object.")
++        check_id = raw.get("check_id")
++        if check_id not in by_id:
++            raise ValidationError(f"Oordeel {number} van het model noemt een controle die niet gevraagd is.")
++        if raw.get("verdict") not in ("pass", "fail", "not_executable"):
++            raise ValidationError(f"Oordeel {number} van het model heeft geen geldig oordeel (pass, fail of not_executable).")
++        groups.setdefault((check_id, _attributed(raw, image_ids)), []).append(raw)
++    categories = _categories_for(checks)
++    findings: list[QAFinding] = []
++    for check in checks:
++        keys = [key for key in groups if key[0] == check.check_id]
++        if not keys:
++            findings.append(_judged(result, check, [], None if len(image_ids) != 1 else image_ids[0], image_ids,
++                                    scene_id, level, target_type, categories[check.check_id]))
++            continue
++        for key in keys:
++            findings.append(_judged(result, check, groups[key], key[1], image_ids, scene_id, level, target_type,
++                                    categories[check.check_id]))
++    return findings
++
++
++def _attributed(raw: Mapping[str, Any], image_ids: tuple[int, ...]) -> int | None:
++    if len(image_ids) == 1:
++        return image_ids[0]
++    index = raw.get("image_index")
++    if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(image_ids):
++        return image_ids[index]
++    return None
++
++
++def _judged(result: GatewayResult, check: VisionCheck, raws: list[Mapping[str, Any]], image_id: int | None,
++            image_ids: tuple[int, ...], scene_id: int | None, level: str, target_type: str, category: str) -> QAFinding:
++    verdicts = [raw["verdict"] for raw in raws]
++    if "fail" in verdicts:
++        outcome, decisive = "finding", [raw for raw in raws if raw["verdict"] == "fail"]
++    elif "not_executable" in verdicts:
++        outcome, decisive = "not_executable", [raw for raw in raws if raw["verdict"] == "not_executable"]
++    elif raws:
++        outcome, decisive = "pass", raws
++    else:
++        outcome, decisive = "not_executable", []
++    shortened = False
++    observed_parts: list[str] = []
++    for raw in decisive:
++        text, cut = _clean_model_text(raw.get("observed"))
++        shortened = shortened or cut
++        if text and text not in observed_parts:
++            observed_parts.append(text)
++    observed, cut = _clean_model_text(" ".join(observed_parts))
++    shortened = shortened or cut
++    reason = ""
++    if outcome == "not_executable":
++        reasons = [_clean_model_text(raw.get("reason"))[0] for raw in decisive]
++        reason = next((text for text in reasons if text), "") or observed
++        if not reason:
++            reason = ("Het model gaf voor deze controle geen oordeel." if not raws
++                      else "Het model kon deze controle niet uitvoeren en gaf geen reden.")
++    elif outcome == "finding":
++        reason = next((text for text in (_clean_model_text(raw.get("reason"))[0] for raw in decisive) if text), "")
++    certainties = [raw.get("certainty") for raw in decisive if raw.get("certainty") in QA_CERTAINTIES]
++    if not certainties:
++        certainty = ""
++    elif outcome == "pass":  # een geslaagde controle is zo zeker als het minst zekere oordeel
++        certainty = min(certainties, key=("low", "medium", "high").index)
++    else:
++        certainty = max(certainties, key=("low", "medium", "high").index)
++    own_index = 0 if len(image_ids) <= 1 or image_id is None else image_ids.index(image_id)
++    region, dropped = _region_from(decisive, image_id, own_index)
++    evidence: dict[str, Any] = {
++        "call_id": result.call_id,
++        "requested_model": result.requested_model,
++        "served_model": result.served_model,
++        "fallback_used": result.fallback_used,
++        "reused": result.reused,
++        "attempt_no": result.attempt_no,
++        "judgements": [_judgement_note(raw) for raw in raws],
++    }
++    if image_id is None and image_ids:
++        evidence["compared_image_ids"] = list(image_ids)
++    if dropped:
++        evidence["region_dropped"] = True
++    if shortened:
++        evidence["text_shortened"] = True
++    if not raws:
++        evidence["asked"] = True
++        evidence["answered"] = False
++    return QAFinding(
++        rule_id=check.check_id,
++        rule_version=check.version,
++        level=level,
++        target_type=target_type,
++        outcome=outcome,
++        basis="simulated" if result.is_mock else "model_judgement",
++        is_mock=result.is_mock,
++        severity=check.severity_on_fail if outcome == "finding" else "",
++        image_id=image_id,
++        scene_id=scene_id,
++        provider_call_id=result.call_id,
++        certainty=certainty,
++        expected=_clean_model_text(check.question)[0],
++        observed=observed,
++        region=region,
++        evidence=evidence,
++        reason=reason,
++        category=category if outcome == "finding" else "",
++    )
++
++
++def _judgement_note(raw: Mapping[str, Any]) -> dict[str, Any]:
++    note: dict[str, Any] = {"verdict": raw["verdict"]}
++    if raw.get("certainty") in QA_CERTAINTIES:
++        note["certainty"] = raw["certainty"]
++    index = raw.get("image_index")
++    if isinstance(index, int) and not isinstance(index, bool):
++        note["image_index"] = index
++    return note
++
++
++def _region_from(raws: list[Mapping[str, Any]], image_id: int | None,
++                 own_index: int) -> tuple[dict[str, float], bool]:
++    """De eerste geldige plek in het beoordeelde beeld zelf (procenten), en of er een plek is weggelaten.
++
++    ``own_index`` is de plaats van dat beeld in de vraag (0 bij één beeld-id). Een plek in een ander beeld (een
++    vak, een referentie) staat in de maten van dát beeld en past dus niet op dit beeld: die valt weg."""
++    dropped = False
++    for raw in raws:
++        if "region" not in raw:
++            continue
++        index = raw.get("image_index", 0)
++        region = _valid_region(raw.get("region"))
++        if image_id is None or index != own_index or region is None:
++            dropped = True
++            continue
++        return region, dropped
++    return {}, dropped
++
++
++def _valid_region(value: Any) -> dict[str, float] | None:
++    if not isinstance(value, Mapping) or set(value) != set(_REGION_KEYS):
++        return None
++    numbers: dict[str, float] = {}
++    for key in _REGION_KEYS:
++        number = value[key]
++        if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
++            return None
++        numbers[key] = float(number)
++    if not (0 <= numbers["x"] <= 100 and 0 <= numbers["y"] <= 100 and numbers["w"] >= 0 and numbers["h"] >= 0):
++        return None
++    if numbers["x"] + numbers["w"] > 100 or numbers["y"] + numbers["h"] > 100:
++        return None
++    return numbers
++
++
++def _categories_for(checks: tuple[VisionCheck, ...]) -> dict[str, str]:
++    """De categorie van elke controle, uit de standaard die haar ``version`` noemt (``<sleutel>@<versie>``)."""
++    loaded: dict[str, Standard] = {}
++    categories: dict[str, str] = {}
++    for check in checks:
++        match = _STANDARD_VERSION.fullmatch(check.version)
++        if match is None or match[1] not in (VISUAL_CHECKS, COVER_CHECKS):
++            raise ValidationError(
++                f"Controle {check.check_id!r}: de versie moet '<standaard>@<versie>' van visual_checks of cover_checks "
++                "zijn (zoals vision_checks die maakt)."
++            )
++        if check.version not in loaded:
++            loaded[check.version] = load_standard(match[1], match[2])
++        standard = loaded[check.version]
++        categories[check.check_id] = _category(standard, check.check_id, _rule(standard, check.check_id))
++    return categories
++
++
++def blocking_not_executed(outcomes: Sequence[Any], *, standard: Standard, cover_standard: Standard) -> tuple[str, ...]:
++    """De regels die niet konden worden uitgevoerd én kunnen blokkeren (gesorteerd, zonder dubbele).
++
++    ``outcomes`` zijn ``QAFinding``'s of ``QAResult``'s (alles met ``rule_id`` en ``outcome``). Een regel kan
++    blokkeren als haar code of haar vraag aan het model de ernst ``critical`` of ``reject`` heeft. Een regel die in
++    geen van beide standaarden staat, telt als blokkerend: wat de engine niet kent, keurt ze niet goed.
++    Is dit niet leeg, dan mag de poging niet als geslaagd worden gekozen (zie de moduletekst).
++    """
++    rules = _all_rules(standard, cover_standard)
++    found: set[str] = set()
++    if isinstance(outcomes, (str, bytes)) or not isinstance(outcomes, Sequence):
++        raise ValidationError("De uitkomsten moeten een lijst zijn.")
++    for item in outcomes:
++        rule_id, outcome = getattr(item, "rule_id", None), getattr(item, "outcome", None)
++        if not isinstance(rule_id, str) or not isinstance(outcome, str):
++            raise ValidationError("Elke uitkomst heeft een rule_id en een outcome nodig.")
++        if outcome != "not_executable":
++            continue
++        rule = rules.get(rule_id)
++        if rule is None or _can_block(rule):
++            found.add(rule_id)
++    return tuple(sorted(found))
++
++
++def _can_block(rule: Mapping[str, Any]) -> bool:
++    severities: list[Any] = []
++    code = rule.get("code")
++    if isinstance(code, Mapping):
++        severities.append(code.get("severity"))
++        resolution = code.get("resolution")
++        if isinstance(resolution, Mapping):
++            severities.extend([resolution.get("below_min"), resolution.get("below_target")])
++    model = rule.get("model")
++    if isinstance(model, Mapping):
++        severities.append(model.get("severity_on_fail"))
++    return any(severity in BLOCKING_QA_SEVERITIES for severity in severities)
++
++
++# ----------------------------------------------------------------------------
++# Het nepoordeel (MOCK)
++# ----------------------------------------------------------------------------
++
++
++def mock_judge(request: VisionRequest, context: CallContext) -> dict:
++    """MOCK: een gesimuleerd oordeel, geen beoordeling (ontwerp §8.2). Deterministisch.
++
++    Elke gevraagde controle ``pass`` met zekerheid ``medium``; ``fail`` (zekerheid ``high``, met ``image_index``)
++    als het PNG-tekstveld ``mock-defect`` van een meegestuurd beeld bij die controle hoort (``MOCK_DEFECT_CHECKS``:
++    ``letters`` -> ``LETTERS-01``), en ``fail`` bij de gescripte fout ``vision_fail`` voor die controle (``detail``
++    = de ``check_id``; ``services.faults.responder_faults``). Elke tekst begint met "MOCK".
++    """
++    if not isinstance(request, VisionRequest):
++        raise TypeError("mock_judge verwacht een VisionRequest.")
++    if not isinstance(context, CallContext):
++        raise TypeError("mock_judge verwacht een CallContext.")
++    defects = [_png_text(image.data).get("mock-defect", "") for image in request.images]
++    forced = {detail for kind, detail in responder_faults(request) if kind == "vision_fail"}
++    results: list[dict[str, Any]] = []
++    for check in request.checks:
++        if check.check_id in forced:
++            results.append({"check_id": check.check_id, "verdict": "fail", "certainty": "high",
++                            "observed": "MOCK: gescripte fout vision_fail"})
++            continue
++        failing = [index for index, defect in enumerate(defects) if MOCK_DEFECT_CHECKS.get(defect) == check.check_id]
++        for index in failing:
++            results.append({
++                "check_id": check.check_id,
++                "verdict": "fail",
++                "certainty": "high",
++                "observed": (f"MOCK: het proefbeeld is gemaakt met de fout '{defects[index]}' (beeld {index + 1} van "
++                             f"{len(defects)}); gesimuleerd, geen echte beoordeling."),
++                "image_index": index,
++            })
++        if not failing:
++            results.append({"check_id": check.check_id, "verdict": "pass", "certainty": "medium",
++                            "observed": "MOCK: gesimuleerd oordeel, geen echte beoordeling."})
++    return {"results": results}
++
++
++# ----------------------------------------------------------------------------
++# Bijna-dubbele beelden (QA-NEW04): alleen een signaal
++# ----------------------------------------------------------------------------
++
++
++def perceptual_hash(data: bytes) -> int:
++    """dHash van 64 bits: het beeld in sRGB, grijs, verkleind tot 9 × 8, en per rij of elk punt lichter is dan
++    zijn rechterbuur. Gelijke beelden in een andere maat krijgen (bijna) dezelfde hash."""
++    if isinstance(data, (bytearray, memoryview)):
++        data = bytes(data)
++    if not isinstance(data, bytes) or not data:
++        raise ValidationError("De bytes van het beeld ontbreken.")
++    try:
++        image = imaging.load_rgb(io.BytesIO(data))
++    except (imaging.UnsupportedImage, *imaging.READ_ERRORS):
++        raise ValidationError("Het beeld is niet te lezen; er is geen gelijkenis te berekenen.") from None
++    small = image.convert("L").resize((9, 8), Image.Resampling.BOX)
++    pixels = small.tobytes()
++    bits = 0
++    for row in range(8):
++        for column in range(8):
++            left, right = pixels[row * 9 + column], pixels[row * 9 + column + 1]
++            bits = (bits << 1) | (1 if left > right else 0)
++    return bits
++
++
++def near_duplicates(hashes: Mapping[int, int], *, max_distance: int) -> list[tuple[int, int]]:
++    """De paren beelden (laagste id eerst, gesorteerd) waarvan de dHash hooguit ``max_distance`` bits verschilt.
++
++    Alleen een signaal (QA-NEW04, ernst ``signal``): een bijna-dubbel beeld blokkeert nooit, ook niet samen met
++    andere signalen. ``max_distance`` is een drempel met status HYPOTHESE (``visual_checks``: QA-NEW04).
++    """
++    clean = _hashes(hashes)
++    limit = _distance(max_distance)
++    ids = sorted(clean)
++    pairs: list[tuple[int, int]] = []
++    for position, first in enumerate(ids):
++        for second in ids[position + 1:]:
++            if _bits(clean[first] ^ clean[second]) <= limit:
++                pairs.append((first, second))
++    return pairs
++
++
++def near_duplicate_findings(hashes: Mapping[int, int], *, standard: Standard, is_mock: bool,
++                            scene_ids: Mapping[int, int | None] | None = None) -> list[QAFinding]:
++    """QA-NEW04 met code: per paar bijna-dubbele beelden een signaal bij het nieuwste beeld (hoogste id, met het
++    andere als vergelijkingsbeeld), en voor elk ander beeld een geslaagde controle met het kleinste verschil.
++
++    De ernst is altijd ``signal`` (ontwerp §4.9); staat er in de standaard iets anders, dan weigert dit. Het verschil
++    staat als getal in elke uitkomst (spec 03 deel 11 punt 16).
++    """
++    visual = _standard(standard, VISUAL_CHECKS)
++    if not isinstance(is_mock, bool):
++        raise ValidationError("is_mock moet True of False zijn.")
++    clean = _hashes(hashes)
++    if scene_ids is not None and not isinstance(scene_ids, Mapping):
++        raise ValidationError("scene_ids moet een overzicht beeld -> scène zijn.")
++    scenes = {} if scene_ids is None else dict(scene_ids)
++    code = _code_part(visual, "QA-NEW04")
++    if code.get("severity") != "signal":
++        raise ValidationError("QA-NEW04 is alleen een signaal (ontwerp §4.9); de standaard noemt een andere ernst.")
++    limit = threshold(visual, "QA-NEW04", "max_distance")
++    if isinstance(limit, float) and not limit.is_integer():
++        raise ValidationError("De drempel max_distance van QA-NEW04 moet een heel aantal bits zijn.")
++    limit = _distance(int(limit))
++    pairs = near_duplicates(clean, max_distance=limit)
++    note = {"max_distance": _threshold_note(visual, "QA-NEW04", "max_distance")}
++    findings: list[QAFinding] = []
++    flagged: set[int] = set()
++    category = _category(visual, "QA-NEW04", _rule(visual, "QA-NEW04"))
++    for first, second in pairs:
++        distance = _bits(clean[first] ^ clean[second])
++        flagged.add(second)
++        findings.append(QAFinding(
++            rule_id="QA-NEW04",
++            rule_version=rule_version(visual),
++            level="comparative",
++            target_type="image",
++            outcome="finding",
++            basis="deterministic",
++            is_mock=is_mock,
++            severity="signal",
++            image_id=second,
++            scene_id=_optional_id(scenes.get(second), "De scène"),
++            expected=f"Elk beeld een nieuw moment: een verschil van meer dan {limit} van de 64 bits (HYPOTHESE).",
++            observed=(f"Afbeelding #{second} lijkt sterk op afbeelding #{first}: {distance} van de 64 bits verschillen. "
++                      "Een signaal voor de beoordelaar, geen afkeur."),
++            evidence={"distance": distance, "hash": f"{clean[second]:016x}", "compared_hash": f"{clean[first]:016x}",
++                      "thresholds": note},
++            category=category,
++            compared_image_id=first,
++        ))
++    for image_id in sorted(clean):
++        if image_id in flagged:
++            continue
++        others = [_bits(clean[image_id] ^ clean[other]) for other in clean if other != image_id]
++        nearest = min(others) if others else None
++        findings.append(QAFinding(
++            rule_id="QA-NEW04",
++            rule_version=rule_version(visual),
++            level="comparative",
++            target_type="image",
++            outcome="pass",
++            basis="deterministic",
++            is_mock=is_mock,
++            image_id=image_id,
++            scene_id=_optional_id(scenes.get(image_id), "De scène"),
++            observed=("Geen ander beeld om mee te vergelijken." if nearest is None else
++                      f"Het kleinste verschil met een ander beeld is {nearest} van de 64 bits."),
++            evidence={"nearest_distance": nearest, "hash": f"{clean[image_id]:016x}", "thresholds": note},
++        ))
++    return findings
++
++
++def _hashes(hashes: Any) -> dict[int, int]:
++    if not isinstance(hashes, Mapping):
++        raise ValidationError("De hashes moeten een overzicht beeld-id -> dHash zijn.")
++    clean: dict[int, int] = {}
++    for image_id, value in hashes.items():
++        clean[_required_id(image_id, "Het beeld")] = _hash_value(value)
++    return clean
++
++
++def _hash_value(value: Any) -> int:
++    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**64:
++        raise ValidationError("Een dHash is een heel getal van 64 bits (0 tot 2^64).")
++    return value
++
++
++def _distance(value: Any) -> int:
++    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 64:
++        raise ValidationError("max_distance moet een heel getal van 0 tot en met 64 zijn.")
++    return value
++
++
++def _bits(value: int) -> int:
++    return bin(value).count("1")
++
++
++# ----------------------------------------------------------------------------
++# Standaarden lezen
++# ----------------------------------------------------------------------------
++
++
++def rule_version(standard: Standard) -> str:
++    """De versie van een regel in een uitkomst: ``<sleutel>@<versie>`` van haar standaard."""
++    return f"{standard.key}@{standard.version}"
++
++
++def threshold(standard: Standard, rule_id: str, name: str) -> float:
++    """Een drempel uit de standaard: ``rules[rule_id].code.thresholds[name]`` = ``{value, status, source}``."""
++    code = _code_part(standard, rule_id)
++    thresholds = code.get("thresholds")
++    item = thresholds.get(name) if isinstance(thresholds, Mapping) else None
++    if not isinstance(item, Mapping) or set(item) != {"value", "status", "source"}:
++        raise ValidationError(
++            f"Standaard {standard.key}@{standard.version}: drempel {name!r} van {rule_id} ontbreekt of heeft niet de vorm "
++            "{value, status, source}."
++        )
++    value = item["value"]
++    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
++        raise ValidationError(f"Standaard {standard.key}@{standard.version}: drempel {name!r} van {rule_id} is geen getal.")
++    if not isinstance(item["status"], str) or not item["status"]:
++        raise ValidationError(f"Standaard {standard.key}@{standard.version}: drempel {name!r} van {rule_id} heeft geen status.")
++    return value
++
++
++def _threshold_note(standard: Standard, rule_id: str, name: str) -> dict[str, Any]:
++    item = _code_part(standard, rule_id)["thresholds"][name]
++    return {"value": item["value"], "status": item["status"]}
++
++
++def _standard(standard: Any, key: str) -> Standard:
++    if not isinstance(standard, Standard) or standard.key != key:
++        raise ValidationError(f"Verwacht de standaard {key!r}.")
++    _rules(standard)
++    return standard
++
++
++def _rules(standard: Standard) -> Mapping[str, Mapping[str, Any]]:
++    rules = standard.data.get("rules") if isinstance(standard.data, Mapping) else None
++    if not isinstance(rules, Mapping) or not rules:
++        raise ValidationError(f"Standaard {standard.key}@{standard.version} heeft geen regels.")
++    return rules
++
++
++def _rule(standard: Standard, rule_id: str) -> Mapping[str, Any]:
++    rule = _rules(standard).get(rule_id)
++    if not isinstance(rule, Mapping):
++        raise ValidationError(f"Regel {rule_id!r} staat niet in standaard {standard.key}@{standard.version}.")
++    return rule
++
++
++def _all_rules(standard: Standard, cover_standard: Standard) -> dict[str, Mapping[str, Any]]:
++    return {**_rules(_standard(standard, VISUAL_CHECKS)), **_rules(_standard(cover_standard, COVER_CHECKS))}
++
++
++def _code_part(standard: Standard, rule_id: str) -> Mapping[str, Any]:
++    code = _rule(standard, rule_id).get("code")
++    if not isinstance(code, Mapping):
++        raise ValidationError(f"Standaard {standard.key}@{standard.version}: {rule_id} heeft geen controle met code.")
++    return code
++
++
++def _model_part(standard: Standard, rule_id: str) -> Mapping[str, Any]:
++    model = _rule(standard, rule_id).get("model")
++    where = f"Standaard {standard.key}@{standard.version}: {rule_id}"
++    if not isinstance(model, Mapping):
++        raise ValidationError(f"{where} heeft geen vraag aan een model.")
++    targets = model.get("targets")
++    if not isinstance(targets, list) or not targets or any(target not in VISION_TARGETS for target in targets):
++        raise ValidationError(f"{where}: model.targets moet een lijst van doelen zijn ({', '.join(VISION_TARGETS)}).")
++    if not isinstance(model.get("question"), str) or not model["question"].strip():
++        raise ValidationError(f"{where}: model.question ontbreekt.")
++    _severity(model.get("severity_on_fail"), f"{rule_id}: model.severity_on_fail")
++    return model
++
++
++def _category(standard: Standard, rule_id: str, rule: Mapping[str, Any]) -> str:
++    category = rule.get("category")
++    if not isinstance(category, str) or category not in ISSUE_CATEGORIES:
++        raise ValidationError(f"Standaard {standard.key}@{standard.version}: {rule_id} heeft geen geldige categorie.")
++    return category
++
++
++def _severity(value: Any, what: str) -> str:
++    if not isinstance(value, str) or value not in QA_SEVERITIES:
++        raise ValidationError(f"{what}: de ernst moet critical, reject of signal zijn.")
++    return value
++
++
++# ----------------------------------------------------------------------------
++# Kleine hulpjes
++# ----------------------------------------------------------------------------
++
++
++def _check_record(image: Any) -> None:
++    if not isinstance(image, ImageRecord):
++        raise ValidationError("Verwacht een vastgelegd beeld (ImageRecord).")
++    _required_id(image.id, "Het beeld")
++    if isinstance(image.width, bool) or not isinstance(image.width, int) or image.width <= 0 \
++            or isinstance(image.height, bool) or not isinstance(image.height, int) or image.height <= 0:
++        raise ValidationError(f"Afbeelding #{image.id} heeft geen geldige afmetingen.")
++
++
++def _check_spec(spec: Any) -> None:
++    if not isinstance(spec, PrintSpec):
++        raise ValidationError("Verwacht de maten van de drukker (PrintSpec).")
++
++
++def _target(target: Any) -> str:
++    if not isinstance(target, str) or target not in TARGETS:
++        raise ValidationError("Het doel moet 'scene', 'cover' of 'reference' zijn.")
++    return target
++
++
++def _level(level: Any) -> str:
++    if not isinstance(level, str) or level not in QA_LEVELS:
++        raise ValidationError("Het niveau moet individual, comparative of integral zijn.")
++    return level
++
++
++def _target_type(target_type: Any) -> str:
++    if not isinstance(target_type, str) or target_type not in QA_TARGET_TYPES:
++        raise ValidationError("Onbekend soort doel; kies uit: " + ", ".join(QA_TARGET_TYPES) + ".")
++    return target_type
++
++
++def _required_id(value: Any, what: str) -> int:
++    """Een id zoals de database het kent: een heel getal (geen ``True``/``False``) dat SQLite kan bewaren, vanaf 1."""
++    if not is_sqlite_integer(value) or value < 1:
++        raise ValidationError(f"{what} moet een positief nummer (id) zijn.")
++    return value
++
++
++def _optional_id(value: Any, what: str) -> int | None:
++    return None if value is None else _required_id(value, what)
++
++
++def _image_ids(image_ids: Any) -> tuple[int, ...]:
++    if isinstance(image_ids, (str, bytes)) or not isinstance(image_ids, Sequence):
++        raise ValidationError("De beeld-ids moeten een lijst zijn.")
++    clean = tuple(_required_id(image_id, "Het beeld") for image_id in image_ids)
++    if len(set(clean)) != len(clean):
++        raise ValidationError("Elk beeld mag maar één keer in de lijst staan.")
++    return clean
++
++
++def _checks(checks: Any) -> tuple[VisionCheck, ...]:
++    if isinstance(checks, (str, bytes)) or not isinstance(checks, Sequence):
++        raise ValidationError("De controles moeten een lijst van VisionCheck zijn.")
++    clean = tuple(checks)
++    if not clean or not all(isinstance(check, VisionCheck) for check in clean):
++        raise ValidationError("De controles moeten een niet-lege lijst van VisionCheck zijn.")
++    ids = [check.check_id for check in clean]
++    if len(set(ids)) != len(ids):
++        raise ValidationError("Elke controle mag maar één keer in de lijst staan.")
++    return clean
++
++
++def _clean_zone(zone: Any) -> Mapping[str, float]:
++    if not isinstance(zone, Mapping):
++        raise ValidationError("Het tekstvak moet left, right, top en bottom hebben (procenten), of leeg zijn.")
++    if not zone:
++        return MappingProxyType({})
++    if set(zone) != set(_ZONE_KEYS):
++        raise ValidationError("Het tekstvak heeft precies left, right, top en bottom nodig (procenten van de dubbele pagina).")
++    values: dict[str, float] = {}
++    for key in _ZONE_KEYS:
++        value = zone[key]
++        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
++            raise ValidationError(f"Het tekstvak: {key} moet een getal zijn.")
++        values[key] = float(value)
++    if not (0 <= values["left"] < values["right"] <= 100 and 0 <= values["top"] < values["bottom"] <= 100):
++        raise ValidationError("Het tekstvak moet binnen 0-100 % liggen, met left < right en top < bottom.")
++    if values["left"] < 50 < values["right"]:
++        raise ValidationError("Het tekstvak ligt over de vouw; een tekstvak ligt altijd helemaal aan één kant ervan.")
++    return MappingProxyType(values)
++
++
++def _aspect_ratio(value: str) -> float | None:
++    match = _ASPECT.fullmatch(value)
++    if match is None:
++        return None
++    return int(match[1]) / int(match[2])
++
++
++def _print_geometry(spec: PrintSpec, target: str) -> tuple[Box, Box, Box]:
++    """(vlak van het beeld, pagina, wat te zien is) in millimeters, zoals de opmaak het beeld plaatst."""
++    if target == "scene":
++        frame = layout.spread_frames(spec)[0]
++        trimmed = Box(spec.bleed_x_mm, spec.bleed_y_mm, 2 * spec.trim_width_mm, spec.trim_height_mm)
++        return frame, frame, trimmed
++    geometry = layout.cover_geometry(spec, spec.min_pages)  # de voorkant is bij elk aantal pagina's even groot
++    return geometry.front_image, geometry.page, geometry.visible
++
++
++def _clamped(region: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
++    left, top, right, bottom = (min(1.0, max(0.0, value)) for value in region)
++    return (left, top, right, bottom)
++
++
++def _check_fractions(region: Any) -> tuple[float, float, float, float]:
++    if not isinstance(region, (tuple, list)) or len(region) != 4:
++        raise ValidationError("Een deel van een beeld is (links, boven, rechts, onder) in fracties 0..1.")
++    values = []
++    for value in region:
++        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
++            raise ValidationError("Een deel van een beeld is (links, boven, rechts, onder) in fracties 0..1.")
++        values.append(float(value))
++    left, top, right, bottom = values
++    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
++        raise ValidationError("Een deel van een beeld moet binnen 0..1 liggen, met links < rechts en boven < onder.")
++    return left, top, right, bottom
++
++
++def _region_percent(region: tuple[float, float, float, float]) -> dict[str, float]:
++    """Een deel in fracties als rechthoek in procenten (``qa_results.region``), afgerond binnen 0-100."""
++    left, top, right, bottom = region
++    x, y = math.floor(left * 10000) / 100, math.floor(top * 10000) / 100
++    w = min(100.0 - x, math.ceil((right - left) * 10000) / 100)
++    h = min(100.0 - y, math.ceil((bottom - top) * 10000) / 100)
++    return {"x": x, "y": y, "w": round(w, 2), "h": round(h, 2)}
++
++
++def _png_text(data: bytes) -> dict[str, str]:
++    """De tekstvelden van een PNG (bij een ander soort bestand of een onleesbaar bestand: leeg)."""
++    try:
++        with Image.open(io.BytesIO(data)) as opened:
++            text = getattr(opened, "text", None) or {}
++            return {str(key): str(value) for key, value in text.items()}
++    except imaging.READ_ERRORS:
++        return {}
++
++
++def _decode_for_tiles(data: Any) -> tuple[Image.Image, dict[str, str]]:
++    if isinstance(data, (bytearray, memoryview)):
++        data = bytes(data)
++    if not isinstance(data, bytes) or not data:
++        raise ValidationError("De bytes van het beeld ontbreken.")
++    try:
++        image = imaging.load_rgb(io.BytesIO(data))
++    except (imaging.UnsupportedImage, *imaging.READ_ERRORS):
++        raise ValidationError("Het beeld is niet te lezen; er zijn geen uitsneden te maken.") from None
++    text = {key: value for key, value in _png_text(data).items() if key.startswith(_KEPT_TEXT_PREFIX)}
++    return image, text
++
++
++def _encode_png(image: Image.Image, text: Mapping[str, str]) -> bytes:
++    info = PngInfo()
++    info.add(b"sRGB", b"\x00")
++    for key, value in text.items():
++        info.add_text(key, value)
++    buffer = io.BytesIO()
++    image.save(buffer, format="PNG", pnginfo=info, compress_level=6)
++    return buffer.getvalue()
++
++
++def _encode_tile(image: Image.Image, text: Mapping[str, str]) -> tuple[bytes, str] | None:
++    """Een vak als PNG; past dat niet binnen 10 MB na base64, dan als JPEG van kwaliteit 95 (zonder verkleinen
++    van de kleuren: ``subsampling=0``); past ook dat niet, dan ``None``."""
++    encoded = _encode_png(image, text)
++    if _base64_size(len(encoded)) <= VISION_MAX_BASE64_BYTES:
++        return encoded, "image/png"
++    buffer = io.BytesIO()
++    image.save(buffer, format="JPEG", quality=95, subsampling=0)
++    encoded = buffer.getvalue()
++    if _base64_size(len(encoded)) <= VISION_MAX_BASE64_BYTES:
++        return encoded, "image/jpeg"
++    return None
++
++
++def _base64_size(length: int) -> int:
++    return 4 * math.ceil(length / 3)
++
++
++def _tokens(width: int, height: int) -> int:
++    return math.ceil(width / VISION_TOKEN_PX) * math.ceil(height / VISION_TOKEN_PX)
++
++
++def _span(length: int, count: int) -> int:
++    """De lengte van één vak als ``count`` vakken ``length`` beslaan en elkaar ``TILE_OVERLAP_PX`` overlappen."""
++    if count == 1:
++        return length
++    return min(length, math.ceil((length + (count - 1) * TILE_OVERLAP_PX) / count))
++
++
++def _grids(width: int, height: int, max_side: int) -> Iterator[tuple[int, int, int, int]]:
++    """(kolommen, rijen, breedte, hoogte) van verdelingen waarin elk vak binnen de grenzen valt: eerst zo min
++    mogelijk vakken, en per aantal de verdeling met de meest vierkante vakken."""
++    for count in range(1, 10_001):
++        options = []
++        for columns in range(1, count + 1):
++            if count % columns:
++                continue
++            rows = count // columns
++            tile_w, tile_h = _span(width, columns), _span(height, rows)
++            if tile_w <= max_side and tile_h <= max_side and _tokens(tile_w, tile_h) <= VISION_MAX_TOKENS:
++                options.append((abs(tile_w - tile_h), columns, rows, tile_w, tile_h))
++        if options:
++            _, columns, rows, tile_w, tile_h = min(options)
++            yield columns, rows, tile_w, tile_h
++
++
++def _tile_start(index: int, count: int, length: int, span: int) -> int:
++    """Waar vak ``index`` begint: gelijk verdeeld, het eerste aan het begin en het laatste tegen het eind."""
++    if count == 1:
++        return 0
++    return round(index * (length - span) / (count - 1))
++
++
++def _storable(text: str) -> bool:
++    """Kan deze tekst als UTF-8 in de database: geen NUL en geen half teken (los surrogaat)."""
++    if "\x00" in text:
++        return False
++    try:
++        text.encode("utf-8")
++    except UnicodeEncodeError:
++        return False
++    return True
++
++
++def _plain_json_object(value: Any, what: str) -> dict[str, Any]:
++    """Een eigen kopie van een JSON-object met alleen gewone JSON (tekst als sleutels, geen NaN, geen half teken);
++    anders een ``ValidationError`` die de waarde zelf niet herhaalt."""
++    if not isinstance(value, Mapping):
++        raise ValidationError(f"{what} moet een JSON-object zijn; leeg mag.")
++    try:  # weigert eerst wat json niet kan schrijven: NaN, oneindig, een waarde die zichzelf bevat, bytes, ...
++        text = canonical_json(dict(value))
++    except (TypeError, ValueError, RecursionError):
++        raise ValidationError(f"{what} is geen geldige JSON (bijvoorbeeld NaN, oneindig of bytes).") from None
++    waiting: list[Any] = [value]  # geen lus mogelijk: canonical_json weigert een waarde die zichzelf bevat
++    while waiting:
++        item = waiting.pop()
++        if isinstance(item, Mapping):
++            for key, inner in item.items():
++                if not isinstance(key, str):  # json zou zo'n sleutel stil omzetten in tekst
++                    raise ValidationError(f"{what} heeft alleen tekst als sleutels, ook dieper in de waarde.")
++                waiting.extend((key, inner))
++        elif isinstance(item, (list, tuple)):
++            waiting.extend(item)
++        elif isinstance(item, str) and not _storable(item):
++            raise ValidationError(f"{what} bevat een teken dat niet kan worden opgeslagen (een half teken of NUL).")
++    return json.loads(text)
++
++
++def _clean_model_text(value: Any) -> tuple[str, bool]:
++    """Tekst van een model zo dat ze altijd kan worden opgeslagen: geen NUL, geen half teken (los surrogaat),
++    hooguit ``_MAX_MODEL_TEXT`` tekens. Geeft ook terug of er iets is ingekort of vervangen."""
++    if not isinstance(value, str):
++        return "", False
++    changed = False
++    text = value.replace("\x00", "")
++    if text != value:
++        changed = True
++    try:
++        text.encode("utf-8")
++    except UnicodeEncodeError:
++        text = text.encode("utf-8", "replace").decode("utf-8")
++        changed = True
++    text = text.strip()
++    if len(text) > _MAX_MODEL_TEXT:
++        text = text[: _MAX_MODEL_TEXT - 1].rstrip() + "…"
++        changed = True
++    return text, changed
++
++
++def _num(value: float, decimals: int) -> str:
++    text = f"{value:.{decimals}f}"
++    if decimals:
++        text = text.rstrip("0").rstrip(".")
++    return text.replace(".", ",")
++
++
++def _percent(fraction: float) -> str:
++    return f"{_num(fraction * 100, 1)} %"
+diff --git a/tests/test_visualqa.py b/tests/test_visualqa.py
+new file mode 100644
+index 0000000..ba88789
+--- /dev/null
++++ b/tests/test_visualqa.py
+@@ -0,0 +1,1147 @@
++"""Tests van de visuele controles (pakket E-VQA; ontwerp §4.9, §5.4 O-24, §5.6, §8.2-8.3; spec 03 deel 7 en 8).
++
++Bewijs (ontwerp §0.3): de metingen met code zijn hier *aantoonbaar werkend* op geschilderde proefbeelden; het oordeel
++van een model is alleen ``mock_judge`` (*gesimuleerd*, MOCK); of de drempels (HYPOTHESE) bij echte illustraties goed
++liggen en hoe vaak een modeloordeel klopt, is *onbewezen*. Alle gegevens zijn fictief.
++
++Een stap die beelden controleert (E-ART, E-REF, E-BOOK) bestaat nog niet; de tests met opslag spelen die stap na:
++uitkomsten maken met deze module en vastleggen met de echte ``QAService`` (C2) in een echte lopende uitvoering
++(``step_helpers.make_context``).
++"""
++
++from __future__ import annotations
++
++import base64
++import copy
++import dataclasses
++import hashlib
++import importlib
++import io
++import os
++import re
++from functools import lru_cache
++from pathlib import Path
++
++import pytest
++import schema_rows
++from engine_helpers import MASTER_150, MASTER_300, NOT_SQUARE, STORY, add_scene, confirm_spec, make_master_book, master_artwork
++from PIL import Image, ImageDraw
++from step_helpers import make_context
++
++from kinderboek import engine
++from kinderboek.core import Backend, ImageRecord, Project
++from kinderboek.core.errors import ValidationError
++from kinderboek.core.qa import APPROVAL_WITHHELD, BLOCKING_QA_SEVERITIES, QAFinding
++from kinderboek.core.taxonomy import (
++    BLOCKING_ISSUE_SEVERITIES,
++    ISSUE_CATEGORIES,
++    MASTER_TEXT_ZONE,
++    MASTER_TYPOGRAPHY,
++    QA_LEVELS,
++    QA_SEVERITY_TO_ISSUE,
++)
++from kinderboek.engine import checks, imaging, layout, visualqa
++from kinderboek.engine.printspec import DEFAULT_SPEC, pixels_for
++from kinderboek.engine.standards import Standard, load
++from kinderboek.engine.visualqa import (
++    ImageCheckInput,
++    blocking_not_executed,
++    deterministic_checks,
++    detail_check_ids,
++    detail_tiles,
++    findings_from_judgement,
++    mock_judge,
++    near_duplicate_findings,
++    near_duplicates,
++    needed_references,
++    not_executable_findings,
++    perceptual_hash,
++    printed_part,
++    printed_region,
++    vision_checks,
++)
++from kinderboek.services.faults import Fault, FaultScript
++from kinderboek.services.painter import IMAGE_SIZES, IVORY, PaintSpec, paint
++from kinderboek.services.testing import ScriptedGateway
++from kinderboek.services.types import (
++    CallContext,
++    GatewayResult,
++    ImageInput,
++    ProviderResponse,
++    VisionCheck,
++    VisionRequest,
++)
++
++ROOT = Path(__file__).resolve().parents[1]
++SPEC03 = ROOT / "docs" / "specs" / "03-beeld-qa-en-opmaak.md"
++DESIGN = ROOT / "docs" / "ONTWERP-PRODUCTIE-ENGINE.md"
++
++#: De herkomst van een beeld van de nepschilder (``taxonomy.MOCK_GENERATOR_PREFIX``).
++MOCK_GENERATOR = "mock:mock-painter-1"
++#: Het tekstvak van de Master (procenten van de dubbele pagina).
++ZONE = dict(MASTER_TEXT_ZONE)
++#: Wat ``deterministic_checks`` per doel uitvoert (de regels met ``code.runs_in`` = ``deterministic_checks``).
++CODE_RULES = {"scene": {"VS05", "VS06", "VS08"}, "cover": {"CV-10"}, "reference": {"VS08"}}
++NOT_SQUARE_SPEC = dataclasses.replace(DEFAULT_SPEC, **NOT_SQUARE)
++
++
++# ----------------------------------------------------------------------------
++# Hulpjes
++# ----------------------------------------------------------------------------
++
++
++@lru_cache(maxsize=None)
++def standards_pair() -> tuple[Standard, Standard]:
++    return load("visual_checks", "1.1"), load("cover_checks", "0.1")
++
++
++@lru_cache(maxsize=None)
++def painted(aspect: str = "16:9", size: str = "4K", *, seed: str = "vqa-a", defect: str = "",
++            ivory: tuple[float, float, float, float] = (0.0, 0.0, 0.38, 1.0)) -> bytes:
++    """Een proefbeeld van de nepschilder (MOCK) in een maat van het beeldmodel."""
++    width, height = IMAGE_SIZES[(aspect, size)]
++    return paint(PaintSpec(width, height, seed, "vqa test", ivory_zone=ivory, defect=defect))
++
++
++def png(image: Image.Image) -> bytes:
++    buffer = io.BytesIO()
++    image.save(buffer, "PNG", compress_level=1)
++    return buffer.getvalue()
++
++
++def record_of(data: bytes, *, image_id: int = 1, project_id: int = 1, scene_id: int | None = 7,
++              generator: str = MOCK_GENERATOR, size: tuple[int, int] | None = None) -> ImageRecord:
++    """Een vastgelegd beeld zonder database (voor de zuivere functies); ``size`` kan afwijken van de bytes."""
++    if size is None:
++        with Image.open(io.BytesIO(data)) as opened:
++            size = opened.size
++    return ImageRecord(
++        id=image_id, project_id=project_id, kind="generated", sha256=hashlib.sha256(data).hexdigest(),
++        file_ext=".png", mime_type="image/png", byte_size=len(data), width=size[0], height=size[1],
++        original_filename="proef.png", title="", notes="", scene_id=scene_id, scene_version_id=None,
++        prompt_version_id=None, generator=generator, generation_settings={}, status="candidate",
++        is_archived=False, created_by="engine:test-runner", created_at="2026-12-20T00:00:00+00:00",
++    )
++
++
++def check_input(data: bytes, *, target: str = "scene", zone: dict | None = None, aspect: str = "16:9",
++                spec=DEFAULT_SPEC, brief: dict | None = None, record: ImageRecord | None = None,
++                **record_changes) -> ImageCheckInput:
++    if zone is None:
++        zone = ZONE if target == "scene" else {}
++    return ImageCheckInput(
++        image=record or record_of(data, **record_changes), data=data, target=target, brief=brief or {}, spec=spec,
++        zone=zone, requested_aspect=aspect,
++    )
++
++
++def run_code(inp: ImageCheckInput, *, is_mock: bool = True, visual: Standard | None = None,
++             cover: Standard | None = None) -> dict[str, QAFinding]:
++    """``deterministic_checks`` als {regel: uitkomst}; elke regel komt er precies één keer in."""
++    standard, cover_standard = standards_pair()
++    found = deterministic_checks(inp, standard=visual or standard, cover_standard=cover or cover_standard,
++                                 is_mock=is_mock)
++    by_rule = {finding.rule_id: finding for finding in found}
++    assert len(by_rule) == len(found)
++    return by_rule
++
++
++def changed(standard: Standard, rule_id: str, *path_and_value) -> Standard:
++    """Een kopie van een standaard met één gewijzigde waarde onder ``rules[rule_id]`` (alleen in een test)."""
++    *path, value = path_and_value
++    data = copy.deepcopy(dict(standard.data))
++    target = data["rules"][rule_id]
++    for key in path[:-1]:
++        target = target[key]
++    target[path[-1]] = value
++    return dataclasses.replace(standard, data=data)
++
++
++def mock_result(data: dict, *, is_mock: bool = True, call_id: int = 41) -> GatewayResult:
++    """Een antwoord van een (nep)model zoals de gateway het teruggeeft, zonder grootboek."""
++    response = ProviderResponse(outcome="ok", served_model="mock-test-1" if is_mock else "test-model-1", data=data)
++    return GatewayResult(response=response, call_id=call_id, reused=False, is_mock=is_mock,
++                         requested_model=response.served_model, served_model=response.served_model,
++                         fallback_used=False, attempt_no=1)
++
++
++def the_check(check_id: str, target: str = "scene") -> VisionCheck:
++    standard, cover = standards_pair()
++    return next(check for check in vision_checks(target, standard=standard, cover_standard=cover)
++                if check.check_id == check_id)
++
++
++def mock_context() -> CallContext:
++    return CallContext("test/sleutel", "image_qa", 1, "vision", "0" * 64)
++
++
++# --- met opslag: een echte lopende uitvoering, de echte QAService --------------------------------------------------
++
++
++def candidate(backend: Backend, project: Project, data: bytes, *, title: str = "Scène",
++              generator: str = MOCK_GENERATOR):
++    """Een scène met een gegenereerd beeld als kandidaat, zoals E-ART dat later importeert."""
++    scene = backend.scenes.create(project.id, title, STORY)
++    image = backend.images.import_generated(project.id, data, "proef.png", scene_id=scene.id, generator=generator,
++                                            generation_settings={"is_mock": "1"}, status="candidate")
++    return scene, image
++
++
++def scene_run(backend: Backend, scene, *, faults: FaultScript | None = None):
++    """Een lopende uitvoering van ``scene_art`` voor deze scène, met een nep-gateway die echte grootboekrijen maakt."""
++    gateway = ScriptedGateway({"image_qa": mock_judge, "comparative_qa": mock_judge}, faults=faults)
++    ctx = make_context(backend, step_key="scene_art", scope=f"scene:{scene.id}", gateway=gateway)
++
++    def call_id_for(kind, request, context, response) -> int:
++        # INTEGRATIE: vervang deze nep door kinderboek.engine.gateway (EF): die legt elke aanroep zelf vast in
++        # provider_calls (ontwerp §4.5); hier maakt de test een echte rij met de bouwers van tests/schema_rows.py.
++        with backend.db.write() as conn:
++            return schema_rows.call(
++                conn, ctx.run_id, role=context.role, kind=kind, status="succeeded",
++                idempotency_key=context.idempotency_key, requested_model="mock-test-1",
++                request={"task": request.task, "checks": [check.check_id for check in request.checks]},
++            )
++
++    gateway.call_id_for = call_id_for
++    return ctx
++
++
++def ask_model(ctx, image: ImageRecord, data: bytes, *, target: str = "scene") -> list[QAFinding]:
++    """De vragen van ``vision_checks`` via de (nep)gateway, en wat het oordeel betekent."""
++    standard, cover = standards_pair()
++    asked = vision_checks(target, standard=standard, cover_standard=cover)
++    request = VisionRequest(
++        task="image_qa", images=(ImageInput.from_bytes(data, mime_type="image/png", label="SPREAD"),),
++        checks=asked, context="Fictieve brief van de scène.", metadata={"target": "spread:1", "attempt": "1"},
++    )
++    result = ctx.gateway.vision(request, role="vision", purpose="image_qa")
++    return findings_from_judgement(result, asked, image_ids=[image.id], scene_id=image.scene_id,
++                                   level="individual", target_type="image")
++
++
++def engine_reviews(backend: Backend, image_id: int):
++    return [review for review in backend.reviews.list_reviews(image_id) if review.reviewer.startswith("engine:")]
++
++
++def recorded_events(backend: Backend, project_id: int) -> list:
++    return [event for event in reversed(backend.projects.events(project_id, limit=500))
++            if event.action == "qa.results_recorded"]
++
++
++# ----------------------------------------------------------------------------
++# Acceptatie (ontwerp, kaart E-VQA)
++# ----------------------------------------------------------------------------
++
++
++def spec_rules() -> dict[str, str]:
++    """De regels van spec 03 met hun letterlijke tekst (de eerste tabel waarin ze met aanhalingstekens staan)."""
++    found: dict[str, str] = {}
++    for line in SPEC03.read_text(encoding="utf-8").splitlines():
++        match = re.match(r'\| (VS\d\d|QA-NEW\d\d|CV-\d\d) \| "(.+?)" \|', line)
++        if match and match[1] not in found:
++            found[match[1]] = match[2]
++    return found
++
++
++def test_every_rule_in_standard() -> None:
++    """Elke regel van spec 03 (VS01-VS10, QA-NEW01-06, CV-01-12) en LETTERS-01 staat in een standaard, met niveau,
++    uitvoering (code, model, of waar het elders gebeurt), ernst, categorie, ``detail`` en correctievak; en wat de
++    standaard aan code of model toewijst, voert deze module ook echt uit, met de juiste ``basis``."""
++    standard, cover = standards_pair()
++    visual_rules, cover_rules = dict(standard.data["rules"]), dict(cover.data["rules"])
++    spec = spec_rules()
++    assert set(spec) == {*(f"VS{n:02}" for n in range(1, 11)), *(f"QA-NEW{n:02}" for n in range(1, 7)),
++                         *(f"CV-{n:02}" for n in range(1, 13))}
++    assert set(visual_rules) == {rule for rule in spec if not rule.startswith("CV-")} | {"LETTERS-01"}
++    assert set(cover_rules) == {rule for rule in spec if rule.startswith("CV-")}
++    # LETTERS-01 is de eigen controle buiten de 28 poorten (spec 03 deel 11 punt 14; ontwerp §8.2).
++    assert "### Punt 14 — Losse letters in het beeld hebben geen eigen poort" in SPEC03.read_text(encoding="utf-8")
++    assert "LETTERS-01" in DESIGN.read_text(encoding="utf-8")
++
++    all_rules = {**visual_rules, **cover_rules}
++    for rule_id, rule in all_rules.items():
++        where = f"{rule_id}: "
++        basis = rule["check_basis"]
++        if basis.startswith("letterlijk") and "behalve" not in basis:
++            assert rule["check"] == spec[rule_id], where + "tekst wijkt af van spec 03"
++        elif "behalve het laatste woord" in basis:
++            assert rule["check"].rsplit(" ", 1)[0] == spec[rule_id].rsplit(" ", 1)[0], where
++        elif rule_id != "LETTERS-01":
++            assert basis.startswith(("parafrase", "ingekort")), where + basis
++        assert rule["levels"] and set(rule["levels"]) <= set(QA_LEVELS), where
++        assert rule["methods"] and set(rule["methods"]) <= {"code", "model", "human"}, where
++        assert rule["category"] in ISSUE_CATEGORIES, where
++        assert isinstance(rule["detail"], bool), where
++        slot = rule["correction_slot"]
++        assert slot is None and rule["correction_note"].strip() or re.fullmatch(r"P(0[1-9]|1[0-2])", slot), where
++        assert rule["blocking"].strip() and rule["source"].strip() and rule["name"].strip(), where
++        model, code = rule["model"], rule["code"]
++        assert (model is not None) == ("model" in rule["methods"]), where
++        if code is not None:
++            assert "code" in rule["methods"], where
++        if model is None and code is None:
++            assert rule["elsewhere"].strip(), where + "geen code en geen model: dan staat er waar het gebeurt"
++        if "code" in rule["methods"] and code is None:
++            assert rule["elsewhere"].strip(), where + "de code van deze regel draait elders"
++
++    # Model: elke regel met een vraag komt voor elk doel in vision_checks, en niets anders.
++    for target in visualqa.VISION_TARGETS:
++        asked = vision_checks(target, standard=standard, cover_standard=cover)
++        expected = [rule_id for rule_id, rule in all_rules.items() if rule["model"] and target in rule["model"]["targets"]]
++        assert [check.check_id for check in asked] == expected, target
++        for check in asked:
++            rule = all_rules[check.check_id]
++            owner = standard if check.check_id in visual_rules else cover
++            assert check.version == f"{owner.key}@{owner.version}"
++            assert check.question == rule["model"]["question"]
++            assert check.severity_on_fail == rule["model"]["severity_on_fail"]
++
++    # Code: elke regel met code noemt een functie van deze module, en die maakt precies die uitkomst.
++    for rule_id, rule in all_rules.items():
++        if rule["code"] is None:
++            continue
++        module, _, name = rule["code"]["runs_in"].rpartition(".")
++        assert callable(getattr(importlib.import_module(module), name)), rule_id
++    ran: dict[str, set[str]] = {}
++    for target, data, aspect in (("scene", painted(), "16:9"), ("cover", painted("1:1", "4K"), "1:1"),
++                                 ("reference", painted("1:1", "1K"), "")):
++        found = run_code(check_input(data, target=target, aspect=aspect))
++        ran[target] = set(found)
++        assert {finding.basis for finding in found.values()} == {"deterministic"}
++    assert ran == CODE_RULES
++    assert CODE_RULES == {
++        target: {rule_id for rule_id, rule in all_rules.items() if rule["code"]
++                 and rule["code"]["runs_in"].endswith(".deterministic_checks") and target in rule["code"]["targets"]}
++        for target in CODE_RULES
++    }
++    duplicates = near_duplicate_findings({1: 0, 2: 1}, standard=standard, is_mock=True)
++    assert {finding.rule_id for finding in duplicates} == {"QA-NEW04"}
++    assert all_rules["QA-NEW04"]["code"]["runs_in"].endswith(".near_duplicate_findings")
++    assert {finding.basis for finding in duplicates} == {"deterministic"}
++
++    # Een oordeel van een model is nooit 'deterministic': gesimuleerd bij MOCK, anders model_judgement.
++    asked = (the_check("VS04"),)
++    answer = {"results": [{"check_id": "VS04", "verdict": "pass", "certainty": "medium"}]}
++    (mocked,) = findings_from_judgement(mock_result(answer), asked, image_ids=[3], scene_id=None,
++                                        level="individual", target_type="image")
++    (real,) = findings_from_judgement(mock_result(answer, is_mock=False), asked, image_ids=[3], scene_id=None,
++                                      level="individual", target_type="image")
++    assert (mocked.basis, mocked.is_mock, real.basis, real.is_mock) == ("simulated", True, "model_judgement", False)
++
++
++def test_aspect_and_resolution_measured() -> None:
++    """VS08 meet op de bytes: de werkelijke verhouding tegen de gevraagde (grens 2 %), de uitsnede per kant (grens
++    5 %) en de DPI in druk (minimum blokkeert, onder het werkdoel een signaal); de zwaarste ernst telt."""
++    frame = layout.spread_frames(DEFAULT_SPEC)[0]
++    assert (frame.w, frame.h) == (426.0, 216.0)
++
++    good = run_code(check_input(painted()))["VS08"]
++    assert (good.outcome, good.severity, good.category) == ("pass", "", "")
++    measures = good.evidence["measures"]
++    assert measures["aspect"] == {"requested": "16:9", "measured_ratio": 1.7778, "deviation": 0.0}
++    crop = (3060 - frame.h * 5440 / frame.w) / 2 / 3060  # 16:9 vult de breedte; boven en onder valt evenveel weg
++    assert measures["crop"] == {"left": 0.0, "top": round(crop, 4), "right": 0.0, "bottom": round(crop, 4)}
++    assert measures["crop"]["top"] == pytest.approx(0.0493, abs=1e-4)  # ontwerp O-24: 302 px samen
++    assert measures["resolution"]["dpi"] == round(5440 / frame.w * 25.4, 1) == 324.4
++    # Hoeveel pixels nodig zijn, rekent printspec.pixels_for (bij een spread als 2:1, zoals engine/checks.py).
++    height_150 = pixels_for(frame.h, 150)
++    assert measures["resolution"]["needed_min_px"] == [max(2 * height_150, pixels_for(frame.w, 150)), height_150]
++    assert measures["resolution"]["needed_min_px"] == list(MASTER_150)
++    assert measures["resolution"]["needed_target_px"] == list(MASTER_300)
++    assert measures["file"] == {"sha256_matches": True, "recorded_px": [5440, 3060], "readable": True,
++                                "measured_px": [5440, 3060]}
++
++    # 2K: boven het minimum, onder het werkdoel: alleen een signaal, met de gemeten waarde.
++    low = run_code(check_input(painted(size="2K")))["VS08"]
++    assert (low.outcome, low.severity) == ("finding", "signal")
++    assert low.evidence["measures"]["resolution"]["dpi"] == round(2720 / frame.w * 25.4, 1) == 162.2
++    assert "162 DPI" in low.observed and low.evidence["failed"] == 1
++
++    # 4:3 terwijl 16:9 gevraagd is: verhouding 25 % ernaast én 16 % per kant weg; de zwaarste ernst telt.
++    wrong = run_code(check_input(painted("4:3", "4K")))["VS08"]
++    assert (wrong.outcome, wrong.severity, wrong.category) == ("finding", "critical", "artifact")
++    assert wrong.evidence["measures"]["aspect"]["deviation"] == 0.25
++    assert wrong.evidence["measures"]["crop"]["top"] == pytest.approx((3504 - 216 * 4672 / 426) / 2 / 3504, abs=1e-4)
++    assert wrong.evidence["failed"] == 3  # verhouding, uitsnede en resolutie (279 DPI: onder het werkdoel)
++    assert "gevraagd is 16:9" in wrong.observed and "25 %" in wrong.observed
++
++    # 1K: onder het minimum van de drukker blokkeert het.
++    tiny = run_code(check_input(painted(size="1K")))["VS08"]
++    assert (tiny.outcome, tiny.severity) == ("finding", "critical")
++    assert tiny.evidence["measures"]["resolution"]["dpi"] == round(1344 / frame.w * 25.4, 1)
++    assert "het minimum van de drukker is 150" in tiny.observed
++
++    # Gemeten op de bytes, niet op wat is vastgelegd: een record dat 4K beweert voor een 2K-bestand is kritiek.
++    lying = run_code(check_input(painted(size="2K"), size=(5440, 3060)))["VS08"]
++    assert (lying.outcome, lying.severity) == ("finding", "critical")
++    assert "2720 × 1530 pixels, maar vastgelegd is 5440 × 3060" in lying.observed
++    assert lying.evidence["measures"]["file"]["measured_px"] == [2720, 1530]
++
++    # Een Master-proef van 2:1 met 2:1 gevraagd: verhouding gelijk, weinig uitsnede, 300 DPI.
++    master = run_code(check_input(master_artwork(MASTER_300), aspect="2:1", generator=""), is_mock=False)["VS08"]
++    assert master.outcome == "pass" and master.evidence["measures"]["aspect"]["deviation"] == 0.0
++
++    # Niet-vierkant (220 mm breed): het vlak is breder, dus valt er van 16:9 meer weg dan de 5 % van vak P12.
++    wide = layout.spread_frames(NOT_SQUARE_SPEC)[0]
++    assert (wide.w, wide.h) == (430.0, 216.0)
++    other = run_code(check_input(painted(), spec=NOT_SQUARE_SPEC))["VS08"]
++    expected_crop = (3060 - wide.h * 5440 / wide.w) / 2 / 3060
++    assert other.evidence["measures"]["crop"]["top"] == round(expected_crop, 4) > 0.05
++    assert other.evidence["measures"]["resolution"]["dpi"] == round(5440 / wide.w * 25.4, 1)
++    assert other.evidence["measures"]["resolution"]["frame_mm"] == [430.0, 216.0]
++    assert (other.outcome, other.severity) == ("finding", "critical") and "boven" in other.observed
++
++
++def test_busy_text_zone_detected() -> None:
++    """Een druk tekstvak (defect ``busy_text_zone`` van de schilder) vindt de code met VS05 (afkeur, met de plek);
++    een donker vlak ook VS06 (contrast). Het nepmodel ziet het bewust niet: dat doet de code (ontwerp §8.3)."""
++    clean = run_code(check_input(painted()))
++    busy = run_code(check_input(painted(defect="busy_text_zone")))
++    dark = run_code(check_input(painted(defect="low_contrast")))
++    standard, _cover = standards_pair()
++    limit = standard.data["rules"]["VS05"]["code"]["thresholds"]["max_variation"]["value"]
++    minimum = standard.data["rules"]["VS05"]["code"]["thresholds"]["min_lightness"]["value"]
++
++    assert [clean[rule].outcome for rule in ("VS05", "VS06", "VS08")] == ["pass", "pass", "pass"]
++    assert clean["VS05"].evidence["measures"]["variation"] < 1.0 < limit
++
++    vs05 = busy["VS05"]
++    assert (vs05.outcome, vs05.severity, vs05.category, vs05.basis) == ("finding", "reject", "other", "deterministic")
++    assert vs05.evidence["measures"]["variation"] > limit
++    assert "te druk" in vs05.observed and vs05.severity in BLOCKING_QA_SEVERITIES
++    assert vs05.scene_id == 7 and vs05.image_id == 1 and vs05.target_type == "image" and vs05.level == "individual"
++    # De plek: het tekstvak in procenten van het beeld, ná de uitsnede (16:9: boven en onder valt 4,9 % weg).
++    region = vs05.evidence["measures"]["region"]
++    assert vs05.region == {"x": pytest.approx(region[0] * 100, abs=0.01), "y": pytest.approx(region[1] * 100, abs=0.01),
++                           "w": pytest.approx((region[2] - region[0]) * 100, abs=0.02),
++                           "h": pytest.approx((region[3] - region[1]) * 100, abs=0.02)}
++    assert region[1] > ZONE["top"] / 100  # zonder de uitsnede zou het vak hoger liggen
++    assert busy["VS08"].outcome == "pass"
++
++    assert (dark["VS05"].outcome, dark["VS06"].outcome) == ("finding", "finding")
++    assert dark["VS05"].evidence["measures"]["lightness"] < minimum and "te donker" in dark["VS05"].observed
++    contrast = dark["VS06"].evidence["measures"]
++    assert contrast["text_color"] == MASTER_TYPOGRAPHY["text_color"] and contrast["large_text"] is True
++    assert contrast["contrast"] < contrast["contrast_needed"] == 3.0  # 20 pt is grote tekst (WCAG, HYPOTHESE)
++
++    # Het nepmodel leest alleen 'letters'; een druk tekstvak geeft daar 'pass' (de code vond het al).
++    standard, cover = standards_pair()
++    asked = vision_checks("scene", standard=standard, cover_standard=cover)
++    request = VisionRequest(task="image_qa", checks=asked,
++                            images=(ImageInput.from_bytes(painted(defect="busy_text_zone"), mime_type="image/png", label="SPREAD"),))
++    assert {item["verdict"] for item in mock_judge(request, mock_context())["results"]} == {"pass"}
++
++    # Een spread zonder tekst heeft geen tekstvak: dan gelden VS05 en VS06 niet (geen uitkomst, geen 'geslaagd').
++    full_art = run_code(check_input(painted(defect="busy_text_zone"), zone={}, brief={"layout_type": "FULL_ART"}))
++    assert set(full_art) == {"VS08"}
++    with pytest.raises(ValidationError, match="TEXT_PLUS_ART"):
++        check_input(painted(), zone={}, brief={"layout_type": "TEXT_PLUS_ART"})
++
++
++def banded_16_9() -> bytes:
++    """16:9, ivoor met twee donkere banden net boven en onder het tekstvak: een meting zónder de uitsnede neemt ze
++    mee (tussen 12 en 16 % en tussen 84 en 88 % van de hoogte), de meting ná de uitsnede niet."""
++    width, height = IMAGE_SIZES[("16:9", "2K")]
++    image = Image.new("RGB", (width, height), IVORY)
++    draw = ImageDraw.Draw(image)
++    for top, bottom in ((0.12, 0.16), (0.84, 0.88)):
++        draw.rectangle((0, round(top * height), round(0.40 * width), round(bottom * height) - 1), fill=(40, 52, 78))
++    draw.rectangle((round(0.45 * width), 0, width - 1, height - 1), fill=(86, 140, 152))  # het "schilderij"
++    return png(image)
++
++
++def test_text_zone_measured_after_crop(backend: Backend, project: Project) -> None:
++    """VS05 en VS06 meten het tekstvak van de Master ná de uitsnede die de opmaak echt toepast: hetzelfde stuk van
++    het bronbeeld als de PDF (``layout.artwork_region`` van het tekstvak in het echte boekplan) en dezelfde getallen
++    als ``imaging.measure_text_zones``, op een niet-vierkante pagina (ontwerp §5.4, O-24)."""
++    data = banded_16_9()
++    make_master_book(backend, project, [STORY], artwork=data, confirm=False)
++    confirm_spec(backend, **NOT_SQUARE)
++    plan = engine.build_plan(backend, project.id)
++    spec = plan.book.spec
++    assert spec.page_width_mm == 220.0 and layout.spread_frames(spec) == layout.spread_frames(NOT_SQUARE_SPEC)
++    page = next(page for page in plan.interior.pages if page.images and any(t.role == "story" for t in page.texts))
++    (placed,) = page.images
++    (text,) = [item for item in page.texts if item.role == "story"]
++    (zone,) = engine.measure_text_zones(plan.interior.pages, backend.images.path)
++
++    inp = ImageCheckInput(image=placed.image, data=data, target="scene", brief={"layout_type": "TEXT_PLUS_ART"},
++                          spec=spec, zone=ZONE, requested_aspect="16:9")
++    found = run_code(inp, is_mock=False)
++    measures = found["VS05"].evidence["measures"]
++    assert measures["region"] == pytest.approx(layout.artwork_region(placed, text.frame), abs=1e-5)
++    assert measures["frame_mm"] == pytest.approx([text.frame.x, text.frame.y, text.frame.w, text.frame.h], abs=0.01)
++    assert (measures["lightness"], measures["variation"]) == (zone.frame.lightness, zone.frame.variation)
++    color = layout.hex_to_rgb(MASTER_TYPOGRAPHY["text_color"])
++    assert found["VS06"].evidence["measures"]["contrast"] == imaging.contrast_ratio(
++        imaging.relative_luminance(color), zone.frame.luminance)
++    assert (found["VS05"].outcome, found["VS06"].outcome) == ("pass", "pass")
++
++    # Zonder de uitsnede (het vak in procenten op het hele beeld) liggen de donkere banden erin: dan zou VS05
++    # onterecht afkeuren. De echte meting begint lager, ná het stuk dat boven wegvalt.
++    standard, _cover = standards_pair()
++    limit = standard.data["rules"]["VS05"]["code"]["thresholds"]["max_variation"]["value"]
++    naive = (ZONE["left"] / 100, ZONE["top"] / 100, ZONE["right"] / 100, ZONE["bottom"] / 100)
++    naive_tone = imaging.region_tone(imaging.load_rgb(io.BytesIO(data)), naive)
++    assert naive_tone.variation > limit
++    assert measures["region"][1] > 0.16 and measures["region"][3] < 0.84
++    # Het vierkante boek legt het vak op een andere plek in het beeld: de maten van de drukker tellen echt mee.
++    square = run_code(check_input(data, record=placed.image), is_mock=False)["VS05"]
++    assert square.evidence["measures"]["region"] != pytest.approx(measures["region"], abs=1e-4)
++
++
++def test_detail_checks_get_tiles() -> None:
++    """Controles met ``detail: true`` krijgen het afgedrukte deel in vakken op volle resolutie (``DETAIL:r,k``), elk
++    binnen de grenzen van het model (2.576 px, 4.784 tokens, 10 MB na base64; spec 04 §3.5)."""
++    standard, cover = standards_pair()
++    scene_checks = vision_checks("scene", standard=standard, cover_standard=cover)
++    assert detail_check_ids(scene_checks, standard=standard, cover_standard=cover) == ("VS01", "VS02", "LETTERS-01")
++    cover_checks = vision_checks("cover", standard=standard, cover_standard=cover)
++    assert detail_check_ids(cover_checks, standard=standard, cover_standard=cover) == ("LETTERS-01", "CV-05")
++
++    data = painted(defect="letters")
++    record = record_of(data)
++    region = printed_region(record, DEFAULT_SPEC, target="scene")
++    assert region == pytest.approx((3 / 426, (3 + (3060 * 426 / 5440 - 216) / 2) / (3060 * 426 / 5440),
++                                    423 / 426, (213 + (3060 * 426 / 5440 - 216) / 2) / (3060 * 426 / 5440)), abs=1e-9)
++    part = printed_part(data, region)
++    with Image.open(io.BytesIO(part)) as opened:
++        printed = opened.convert("RGB")
++        assert opened.text["mock-defect"] == "letters" and opened.text["mock"] == "1"  # blijft herkenbaar MOCK
++    assert printed.size == (5364, 2682)
++
++    tiles = detail_tiles(part)
++    assert [tile.label for tile in tiles] == [f"DETAIL:{row},{column}" for row in (1, 2) for column in (1, 2, 3)]
++    width, height = printed.size
++    decoded = []
++    for tile in tiles:
++        assert tile.mime_type == "image/png" and len(base64.b64encode(tile.data)) <= visualqa.VISION_MAX_BASE64_BYTES
++        with Image.open(io.BytesIO(tile.data)) as opened:
++            assert opened.text["mock-defect"] == "letters"
++            decoded.append(opened.convert("RGB"))
++    tile_w, tile_h = decoded[0].size
++    assert max(tile_w, tile_h) <= 2576 and -(-tile_w // 28) * -(-tile_h // 28) <= 4784
++    # Volle resolutie en alles bedekt: vakken gelijk verdeeld, het eerste in de hoek linksboven, het laatste tegen
++    # de hoek rechtsonder, met minstens TILE_OVERLAP_PX overlap; de pixels zijn precies die van het origineel.
++    for index, tile in enumerate(decoded):
++        row, column = divmod(index, 3)
++        left, top = round(column * (width - tile_w) / 2), round(row * (height - tile_h) / 1)
++        assert tile.tobytes() == printed.crop((left, top, left + tile_w, top + tile_h)).tobytes()
++    assert 3 * tile_w - width >= 2 * visualqa.TILE_OVERLAP_PX and 2 * tile_h - height >= visualqa.TILE_OVERLAP_PX
++
++    # Het nepmodel leest het defect ook in de vakken: LETTERS-01 faalt; samen één uitkomst voor dit ene beeld.
++    asked = tuple(check for check in scene_checks if check.check_id in ("LETTERS-01", "VS04"))
++    request = VisionRequest(task="image_qa", checks=asked,
++                            images=(ImageInput.from_bytes(part, mime_type="image/png", label="PRINTED"), *tiles))
++    answer = mock_judge(request, mock_context())
++    assert sorted(item["image_index"] for item in answer["results"] if item["verdict"] == "fail") == list(range(7))
++    vs04, letters = findings_from_judgement(mock_result(answer), asked, image_ids=[record.id], scene_id=7,
++                                            level="individual", target_type="image")
++    assert (letters.rule_id, letters.outcome, letters.severity, letters.image_id) == ("LETTERS-01", "finding", "reject", 1)
++    assert len(letters.evidence["judgements"]) == 7 and vs04.outcome == "pass"
++
++    # Een klein beeld: één vak, het hele beeld.
++    small = painted(size="1K")
++    (single,) = detail_tiles(small)
++    with Image.open(io.BytesIO(single.data)) as one, Image.open(io.BytesIO(small)) as original:
++        assert single.label == "DETAIL:1,1" and one.convert("RGB").tobytes() == original.convert("RGB").tobytes()
++    # Een kleinere grens geeft meer, kleinere vakken.
++    smaller = detail_tiles(part, max_side=1024)
++    assert len(smaller) > len(tiles)
++    for tile in smaller:
++        with Image.open(io.BytesIO(tile.data)) as opened:
++            assert max(opened.size) <= 1024
++    for wrong in (256, 2577, True, 1024.0):
++        with pytest.raises(ValidationError, match="max_side"):
++            detail_tiles(small, max_side=wrong)
++
++
++def test_thresholds_marked_hypothesis() -> None:
++    """Elke numerieke drempel in beide standaarden is ``{value, status: "HYPOTHESE", source}``; de feiten over het
++    model zijn VERIFIED; elke uitkomst noemt de status van haar drempels. De standaarden zelf zijn voorlopig, en de
++    trefzekerheid van een modeloordeel is onbewezen (MOCK)."""
++    standard, cover = standards_pair()
++    found: list[tuple[str, str]] = []
++    for current in (standard, cover):
++        assert current.status == "provisional"
++        for rule_id, rule in current.data["rules"].items():
++            numbers: list[str] = []
++
++            def walk(value, path: str) -> None:
++                if isinstance(value, dict):
++                    for key, inner in value.items():
++                        walk(inner, f"{path}.{key}")
++                elif isinstance(value, list):
++                    for position, inner in enumerate(value):
++                        walk(inner, f"{path}[{position}]")
++                elif isinstance(value, (int, float)) and not isinstance(value, bool):
++                    numbers.append(path)
++
++            walk(rule, rule_id)
++            thresholds = (rule["code"] or {}).get("thresholds", {})
++            for name, item in thresholds.items():
++                assert set(item) == {"value", "status", "source"}, (rule_id, name)
++                assert item["status"] == "HYPOTHESE" and item["source"].strip(), (rule_id, name)
++                found.append((rule_id, name))
++            # Elk getal in een regel is de waarde van een drempel: er staat nergens een verborgen grens.
++            assert numbers == [f"{rule_id}.code.thresholds.{name}.value" for name in thresholds], rule_id
++    assert sorted(found) == sorted([
++        ("CV-10", "max_aspect_deviation"), ("CV-10", "max_crop_per_side"), ("QA-NEW04", "max_distance"),
++        ("VS05", "max_variation"), ("VS05", "min_lightness"), ("VS06", "contrast_min"),
++        ("VS06", "contrast_min_large"), ("VS06", "large_bold_text_pt"), ("VS06", "large_text_pt"),
++        ("VS08", "max_aspect_deviation"), ("VS08", "max_crop_per_side"),
++    ])
++    facts = standard.data["facts"]
++    assert {name: item["status"] for name, item in facts.items()} == dict.fromkeys(facts, "VERIFIED")
++    assert (facts["vision_max_side_px"]["value"], facts["vision_max_tokens"]["value"], facts["vision_token_px"]["value"],
++            facts["vision_max_base64_bytes"]["value"]) == (visualqa.VISION_MAX_SIDE_PX, visualqa.VISION_MAX_TOKENS,
++                                                           visualqa.VISION_TOKEN_PX, visualqa.VISION_MAX_BASE64_BYTES)
++    assert "onbewezen" in standard.data["evidence"]["model"] and "MOCK" in standard.data["evidence"]["model"]
++    assert "HYPOTHESE" in standard.data["evidence"]["code"]
++    assert cover.data["rules"]["CV-10"]["code"]["thresholds"]["max_crop_per_side"]["value"] == 0.05
++
++    # Elke uitkomst met code draagt de drempels met hun status, en de tekst zegt HYPOTHESE.
++    for finding in run_code(check_input(painted(size="2K", defect="busy_text_zone"))).values():
++        notes = finding.evidence["thresholds"]
++        assert notes and {note["status"] for note in notes.values()} == {"HYPOTHESE"}
++        assert "HYPOTHESE" in finding.expected
++        assert finding.evidence["standard"] == {"key": "visual_checks", "version": "1.1", "sha256": standard.sha256}
++    for finding in near_duplicate_findings({1: 0, 2: 3}, standard=standard, is_mock=True):
++        assert finding.evidence["thresholds"]["max_distance"]["status"] == "HYPOTHESE"
++
++    # De drempels komen uit de standaard, niet uit de code: een andere waarde geeft een andere uitkomst.
++    stricter = changed(standard, "VS05", "code", "thresholds", "min_lightness", "value", 99.0)
++    assert run_code(check_input(painted()), visual=stricter)["VS05"].outcome == "finding"
++    tighter = changed(standard, "VS08", "code", "thresholds", "max_crop_per_side", "value", 0.04)
++    assert run_code(check_input(painted()), visual=tighter)["VS08"].severity == "critical"
++    blocking_resolution = changed(standard, "VS08", "code", "resolution", "below_target", "reject")
++    assert run_code(check_input(painted(size="2K")), visual=blocking_resolution)["VS08"].severity == "reject"
++    unmarked = changed(standard, "VS05", "code", "thresholds", "min_lightness", {"value": 85.0})
++    with pytest.raises(ValidationError, match="min_lightness"):
++        run_code(check_input(painted()), visual=unmarked)
++
++
++def test_contrast_thresholds_equal_print_check() -> None:
++    """De overdracht van L2: VS06 heeft dezelfde contrastgrenzen als engine/checks.py (beide HYPOTHESE). Wijkt één
++    van de twee af, dan zeggen de beeldcontrole en de controle vóór het drukken iets anders over dezelfde tekst."""
++    standard, _cover = standards_pair()
++    thresholds = standard.data["rules"]["VS06"]["code"]["thresholds"]
++    assert {name: item["value"] for name, item in thresholds.items()} == {
++        "contrast_min": checks.CONTRAST_MIN,
++        "contrast_min_large": checks.CONTRAST_MIN_LARGE,
++        "large_text_pt": checks.LARGE_TEXT_PT,
++        "large_bold_text_pt": checks.LARGE_BOLD_TEXT_PT,
++    }
++
++
++def test_near_duplicate_is_signal_only(backend: Backend, project: Project) -> None:
++    """Bijna-dubbele beelden (QA-NEW04) zijn alleen een signaal: het verschil als getal, een fout van lage ernst en
++    nooit een afkeur, ook niet samen; met de echte QAService keurt de engine het beeld gewoon goed."""
++    first, again, lettered, other = (painted(size="2K"), painted(size="1K"), painted(size="2K", defect="letters"),
++                                     painted(size="2K", seed="vqa-b"))
++    hashes = {image_id: perceptual_hash(data) for image_id, data in ((1, first), (2, again), (3, lettered), (4, other))}
++    assert hashes[1] ^ hashes[2] == 0 or bin(hashes[1] ^ hashes[2]).count("1") <= 2  # zelfde beeld, andere maat
++    pairs = near_duplicates(hashes, max_distance=4)
++    assert (1, 2) in pairs and (1, 3) in pairs and all(4 not in pair for pair in pairs)
++    assert near_duplicates(hashes, max_distance=0) == [pair for pair in pairs if hashes[pair[0]] == hashes[pair[1]]]
++
++    standard, _cover = standards_pair()
++    rule = standard.data["rules"]["QA-NEW04"]
++    assert rule["code"]["severity"] == rule["model"]["severity_on_fail"] == "signal"
++    findings = near_duplicate_findings(hashes, standard=standard, is_mock=True)
++    signals = [finding for finding in findings if finding.outcome == "finding"]
++    assert {finding.severity for finding in signals} == {"signal"} and not BLOCKING_QA_SEVERITIES & {"signal"}
++    # Het signaal staat bij het nieuwste beeld (hoogste id), met het oudere als vergelijkingsbeeld.
++    assert [(finding.compared_image_id, finding.image_id) for finding in signals] == pairs and len(signals) >= 2
++    for finding in signals:
++        assert finding.evidence["distance"] == bin(hashes[finding.image_id] ^ hashes[finding.compared_image_id]).count("1")
++        assert f"{finding.evidence['distance']} van de 64 bits" in finding.observed
++    (lonely,) = [finding for finding in findings if finding.image_id == 4]
++    assert lonely.outcome == "pass" and lonely.evidence["nearest_distance"] > 4
++
++    # Een standaard die er meer van maakt dan een signaal, weigert de engine (ontwerp §4.9).
++    with pytest.raises(ValidationError, match="alleen een signaal"):
++        near_duplicate_findings(hashes, standard=changed(standard, "QA-NEW04", "code", "severity", "reject"),
++                                is_mock=True)
++
++    # Met opslag: twee bijna gelijke kandidaten in één project; de nieuwste krijgt een signaal en wordt goedgekeurd.
++    scene_a, image_a = candidate(backend, project, first, title="Scène 1")
++    scene_b, image_b = candidate(backend, project, lettered, title="Scène 2")
++    ctx = scene_run(backend, scene_b)
++    stored_hashes = {image_a.id: perceptual_hash(first), image_b.id: perceptual_hash(lettered)}
++    found = near_duplicate_findings(stored_hashes, standard=standard, is_mock=True,
++                                    scene_ids={image_a.id: scene_a.id, image_b.id: scene_b.id})
++    recorded = backend.qa.record_results(ctx.project_id, ctx.run_id, found, reviewer=ctx.actor)
++    signal = next(result for result in recorded.results if result.outcome == "finding")
++    assert (signal.image_id, signal.severity, signal.level) == (image_b.id, "signal", "comparative")
++    (issue,) = backend.reviews.list_issues(project.id, image_id=image_b.id)
++    assert (issue.severity, issue.compared_image_id, issue.check_id) == (QA_SEVERITY_TO_ISSUE["signal"], image_a.id, "QA-NEW04")
++    assert issue.severity not in BLOCKING_ISSUE_SEVERITIES  # houdt het drukken niet tegen
++    assert [review.verdict for review in engine_reviews(backend, image_b.id)] == ["approved"]
++    assert [review.verdict for review in engine_reviews(backend, image_a.id)] == ["approved"]
++    for wrong in ({1: -1}, {1: 2**64}, {0: 1}, {True: 1}, {2**63: 1}, [1]):
++        with pytest.raises(ValidationError):
++            near_duplicates(wrong, max_distance=4)
++    for wrong in (-1, 65, 4.0, True):
++        with pytest.raises(ValidationError, match="max_distance"):
++            near_duplicates({1: 0}, max_distance=wrong)
++
++
++def test_not_executable_kept_with_reason(backend: Backend, project: Project) -> None:
++    """Een controle die niet kon (master ontbreekt, onleesbaar bestand, geen oordeel van het model) komt als
++    ``not_executable`` met haar reden in ``qa_results``: nooit 'geslaagd'. Vastgelegd in één aanroep samen met de
++    rest houdt ze de goedkeuring tegen (het besluit van E-VQA over niet-uitvoerbare controles)."""
++    scene, image = candidate(backend, project, painted())
++    ctx = scene_run(backend, scene)
++    standard, cover = standards_pair()
++    code = run_code(check_input(painted(), record=image))
++    asked = vision_checks("scene", standard=standard, cover_standard=cover)
++    needs = needed_references(asked, standard=standard, cover_standard=cover)
++    assert {check_id: roles for check_id, roles in needs.items() if roles} == {"VS01": ("STYLE_MASTER",),
++                                                                               "VS02": ("CHARACTER",)}
++    # Er is geen stijlmaster en geen personagereferentie: die twee vragen worden niet gesteld (spec 03 deel 11 punt 1).
++    missing = [check for check in asked if needs[check.check_id]]
++    reason = "Niet uitvoerbaar: de stijlmaster en de personagereferentie ontbreken."
++    skipped = not_executable_findings(missing, reason=reason, image_ids=[image.id], scene_id=scene.id,
++                                      level="individual", target_type="image", is_mock=True)
++    standard_ids = {check.check_id for check in missing}
++    request_checks = tuple(check for check in asked if check.check_id not in standard_ids)
++    request = VisionRequest(task="image_qa", checks=request_checks, metadata={"target": "spread:1", "attempt": "1"},
++                            images=(ImageInput.from_bytes(painted(), mime_type="image/png", label="SPREAD"),))
++    result = ctx.gateway.vision(request, role="vision", purpose="image_qa")
++    judged = findings_from_judgement(result, request_checks, image_ids=[image.id], scene_id=scene.id,
++                                     level="individual", target_type="image")
++    everything = [*code.values(), *judged, *skipped]
++    assert blocking_not_executed(everything, standard=standard, cover_standard=cover) == ("VS01", "VS02")
++
++    recorded = backend.qa.record_results(ctx.project_id, ctx.run_id, everything, reviewer=ctx.actor)
++    stored = {result.rule_id: result for result in recorded.results}
++    for rule_id in ("VS01", "VS02"):
++        assert (stored[rule_id].outcome, stored[rule_id].reason, stored[rule_id].severity) == ("not_executable", reason, "")
++        assert stored[rule_id].evidence == {"asked": False} and stored[rule_id].provider_call_id is None
++        assert (stored[rule_id].basis, stored[rule_id].is_mock) == ("simulated", True)
++    assert {result.outcome for rule_id, result in stored.items() if rule_id not in standard_ids} == {"pass"}
++    assert len(recorded.results) == len(code) + len(asked)  # elke uitgevoerde of niet uit te voeren controle: één rij
++    assert all(stored[check.check_id].provider_call_id == result.call_id for check in request_checks)
++    # Geen goedkeuring, geen fout: alleen de uitkomsten, met de reden in het logboek.
++    assert recorded.review_ids == () and engine_reviews(backend, image.id) == []
++    assert backend.reviews.list_issues(project.id, image_id=image.id) == []
++    (event,) = recorded_events(backend, project.id)
++    assert event.details["approval_withheld"] == [{"image_id": image.id, "reason": "not_executable"}]
++    assert "not_executable" in APPROVAL_WITHHELD
++
++    # Een onleesbaar bestand: VS08 kritiek, VS05 en VS06 niet uit te voeren, met de reden.
++    broken = b"\x89PNG\r\n\x1a\n" + b"kapot" * 20
++    unreadable = run_code(check_input(broken, record=record_of(broken, size=(5440, 3060))))
++    assert (unreadable["VS08"].outcome, unreadable["VS08"].severity) == ("finding", "critical")
++    for rule_id in ("VS05", "VS06"):
++        assert unreadable[rule_id].outcome == "not_executable"
++        assert unreadable[rule_id].reason.startswith("Het tekstvak kon niet worden gemeten: Het bestand is niet te lezen")
++
++    # Geen oordeel van het model over een gevraagde controle: niet uit te voeren, nooit 'geslaagd'.
++    two = (the_check("VS04"), the_check("VS07"))
++    answer = {"results": [{"check_id": "VS04", "verdict": "pass", "certainty": "high"},
++                          {"check_id": "VS07", "verdict": "not_executable", "reason": "Het tijdstip staat niet in de brief."}]}
++    vs04, vs07 = findings_from_judgement(mock_result(answer), two, image_ids=[5], scene_id=None, level="individual",
++                                         target_type="image")
++    assert (vs04.outcome, vs07.outcome, vs07.reason) == ("pass", "not_executable", "Het tijdstip staat niet in de brief.")
++    (silent,) = findings_from_judgement(mock_result({"results": []}), (the_check("VS07"),), image_ids=[5],
++                                        scene_id=None, level="individual", target_type="image")
++    assert (silent.outcome, silent.reason) == ("not_executable", "Het model gaf voor deze controle geen oordeel.")
++    assert silent.evidence["asked"] is True and silent.evidence["answered"] is False
++    assert blocking_not_executed([silent], standard=standard, cover_standard=cover) == ("VS07",)
++    # Een regel die geen van beide standaarden kent, telt als blokkerend; een signaalregel niet.
++    unknown = dataclasses.replace(silent, rule_id="ONBEKEND-01")
++    signal_only = dataclasses.replace(silent, rule_id="QA-NEW04")
++    assert blocking_not_executed([unknown, signal_only], standard=standard, cover_standard=cover) == ("ONBEKEND-01",)
++
++    for wrong, message in (("", "reden"), ("   ", "reden"), ("half \ud800 teken", "half teken"), ("nul\x00", "NUL")):
++        with pytest.raises(ValidationError, match=message) as caught:
++            not_executable_findings(missing, reason=wrong, image_ids=[image.id], scene_id=scene.id,
++                                    level="individual", target_type="image", is_mock=True)
++        assert "\ud800" not in str(caught.value)
++
++
++def test_not_executable_needs_one_record_call(backend: Backend, project: Project) -> None:
++    """Waarom de stap alle uitkomsten van een beeld in één aanroep vastlegt (moduletekst van visualqa): legt hij een
++    niet uit te voeren controle pas ná een goedkeuring vast, dan blijft die eerdere goedkeuring staan (C2). Verandert
++    QAService dat ooit, dan zegt deze test dat de moduletekst bijgewerkt moet worden."""
++    scene, image = candidate(backend, project, painted())
++    ctx = scene_run(backend, scene)
++    standard, cover = standards_pair()
++    code = list(run_code(check_input(painted(), record=image)).values())
++    later = not_executable_findings((the_check("VS01"),), reason="Niet uitvoerbaar: de stijlmaster ontbreekt.",
++                                    image_ids=[image.id], scene_id=scene.id, level="individual",
++                                    target_type="image", is_mock=True)
++    first = backend.qa.record_results(ctx.project_id, ctx.run_id, code, reviewer=ctx.actor)
++    second = backend.qa.record_results(ctx.project_id, ctx.run_id, later, reviewer=ctx.actor)
++    assert [review.verdict for review in engine_reviews(backend, image.id)] == ["approved"]
++    assert first.review_ids and second.review_ids == ()
++    # Daarom beslist de keuze van een poging (E-ART) óók op blocking_not_executed, niet alleen op de beoordeling.
++    assert blocking_not_executed([*first.results, *second.results], standard=standard, cover_standard=cover) == ("VS01",)
++
++
++def test_blocking_never_compensated(backend: Backend, project: Project) -> None:
++    """Eén blokkerende bevinding (VS05, afkeur) tussen twintig geslaagde controles, ook met hoge zekerheid: met de
++    echte QAService wordt het beeld afgekeurd, en latere geslaagde controles in dezelfde uitvoering maken dat niet
++    goed. Er bestaat nergens een totaalscore."""
++    data = painted(defect="busy_text_zone")
++    scene, image = candidate(backend, project, data)
++    ctx = scene_run(backend, scene)
++    code = run_code(check_input(data, record=image))
++    judged = ask_model(ctx, image, data)
++    everything = [*code.values(), *judged]
++    blocking = [finding for finding in everything if finding.outcome == "finding" and finding.severity in BLOCKING_QA_SEVERITIES]
++    assert [finding.rule_id for finding in blocking] == ["VS05"]
++    passes = [finding for finding in everything if finding.outcome == "pass"]
++    assert len(passes) == len(everything) - 1 >= 10
++
++    recorded = backend.qa.record_results(ctx.project_id, ctx.run_id, everything, reviewer=ctx.actor)
++    (review,) = engine_reviews(backend, image.id)
++    assert review.verdict == "rejected" and recorded.review_ids == (review.id,) and review.scores == {}
++    (issue,) = backend.reviews.list_issues(project.id, image_id=image.id)
++    assert (issue.check_id, issue.severity, issue.detected_by, issue.review_id) == ("VS05", "medium", "automatic", review.id)
++
++    # Dezelfde uitvoering, nog eens alles geslaagd met hoge zekerheid: het beeld blijft afgekeurd.
++    sure = [dataclasses.replace(finding, certainty="high") for finding in judged]
++    again = backend.qa.record_results(ctx.project_id, ctx.run_id, [*sure, code["VS08"], code["VS06"]], reviewer=ctx.actor)
++    assert again.review_ids == ()
++    assert [review.verdict for review in engine_reviews(backend, image.id)] == ["rejected"]
++    second_event = recorded_events(backend, project.id)[-1]
++    assert second_event.details["review_kept"] == [{"image_id": image.id, "review_id": review.id}]
++
++    # Geen totaalscore: niet in de standaard, niet in een uitkomst, niet in deze module.
++    standard, cover = standards_pair()
++    for current in (standard, cover):
++        assert current.data["scoring"]["total_score"] is False
++        assert current.data["scoring"]["blocking_severities"] == sorted(BLOCKING_QA_SEVERITIES)
++    assert not [name for name in dir(visualqa) if "score" in name.lower()]
++    assert not [field.name for field in dataclasses.fields(QAFinding) if "score" in field.name]
++    assert all("score" not in key for result in recorded.results for key in result.evidence)
++    # Ook binnen één controle: een 'fail' met lage zekerheid gaat voor drie keer 'pass' met hoge zekerheid.
++    mixed = {"results": [{"check_id": "VS04", "verdict": "pass", "certainty": "high"}] * 3
++             + [{"check_id": "VS04", "verdict": "fail", "certainty": "low", "observed": "Een extra gezinslid."}]}
++    (merged,) = findings_from_judgement(mock_result(mixed), (the_check("VS04"),), image_ids=[image.id],
++                                        scene_id=scene.id, level="individual", target_type="image")
++    assert (merged.outcome, merged.severity, merged.certainty) == ("finding", "critical", "low")
++
++
++def test_mock_judge_reads_defect() -> None:
++    """MOCK: ``mock_judge`` keurt elke gevraagde controle goed met zekerheid medium, behalve wat het PNG-tekstveld
++    ``mock-defect`` aanwijst (``letters`` -> LETTERS-01) en een gescripte fout ``vision_fail``; elke tekst begint met
++    MOCK, en wat erop berust is ``simulated``."""
++    standard, cover = standards_pair()
++    asked = vision_checks("scene", standard=standard, cover_standard=cover)
++    clean = ImageInput.from_bytes(painted(), mime_type="image/png", label="SPREAD")
++    lettered = ImageInput.from_bytes(painted(defect="letters"), mime_type="image/png", label="SPREAD")
++
++    plain = mock_judge(VisionRequest(task="image_qa", images=(clean,), checks=asked), mock_context())
++    assert [item["check_id"] for item in plain["results"]] == [check.check_id for check in asked]
++    assert {(item["verdict"], item["certainty"]) for item in plain["results"]} == {("pass", "medium")}
++    assert all(item["observed"].startswith("MOCK") for item in plain["results"])
++
++    letters = mock_judge(VisionRequest(task="image_qa", images=(lettered,), checks=asked), mock_context())
++    failed = [item for item in letters["results"] if item["verdict"] == "fail"]
++    assert [(item["check_id"], item["certainty"], item["image_index"]) for item in failed] == [("LETTERS-01", "high", 0)]
++    assert failed[0]["observed"].startswith("MOCK") and "letters" in failed[0]["observed"]
++
++    # Meer beelden (vergelijkend): het defect zit in beeld 2, dus de bevinding gaat over het tweede beeld-id.
++    comparative = vision_checks("comparative", standard=standard, cover_standard=cover)
++    letters_check = the_check("LETTERS-01")
++    both = VisionRequest(task="comparative_qa", images=(clean, lettered), checks=(*comparative, letters_check))
++    answer = mock_judge(both, mock_context())
++    found = findings_from_judgement(mock_result(answer), both.checks, image_ids=[11, 12], scene_id=None,
++                                    level="comparative", target_type="image")
++    (letters_finding,) = [finding for finding in found if finding.outcome == "finding"]
++    assert (letters_finding.rule_id, letters_finding.image_id, letters_finding.category) == ("LETTERS-01", 12, "artifact")
++    assert all(finding.image_id is None and finding.evidence["compared_image_ids"] == [11, 12]
++               for finding in found if finding.outcome == "pass")
++
++    # Een gescripte fout vision_fail via de nep-gateway: precies die controle faalt; het resultaat is MOCK.
++    gateway = ScriptedGateway({"image_qa": mock_judge},
++                              faults=FaultScript([Fault("vision_fail", "image_qa", detail="VS04")]))
++    result = gateway.vision(VisionRequest(task="image_qa", images=(clean,), checks=asked, metadata={"target": "spread:1"}),
++                            role="vision", purpose="image_qa")
++    judged = findings_from_judgement(result, asked, image_ids=[9], scene_id=None, level="individual", target_type="image")
++    assert [(finding.rule_id, finding.severity) for finding in judged if finding.outcome == "finding"] == [("VS04", "critical")]
++    assert {(finding.basis, finding.is_mock) for finding in judged} == {("simulated", True)}
++    assert all(finding.observed.startswith("MOCK") for finding in judged)
++    assert result.is_mock and mock_judge(VisionRequest(task="image_qa", images=(clean,), checks=asked),
++                                         mock_context()) == plain  # deterministisch
++    with pytest.raises(TypeError):
++        mock_judge("geen vraag", mock_context())  # type: ignore[arg-type]
++
++
++# ----------------------------------------------------------------------------
++# Elke functie en haar weigeringen
++# ----------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    ("changes", "message"),
++    [
++        ({"data": b""}, "bytes"),
++        ({"target": "spread"}, "doel"),
++        ({"brief": ["geen", "object"]}, "JSON-object"),
++        ({"brief": {"tekst": "half \ud800 teken"}}, "half teken"),
++        ({"brief": {1: "sleutel"}}, "tekst als sleutels"),
++        ({"brief": {"getal": float("nan")}}, "geen geldige JSON"),
++        ({"spec": "210x210"}, "PrintSpec"),
++        ({"zone": {"left": 6, "right": 32, "top": 12}}, "precies left"),
++        ({"zone": {"left": 40, "right": 60, "top": 12, "bottom": 88}}, "vouw"),
++        ({"zone": {"left": 6, "right": 32, "top": 12, "bottom": 120}}, "0-100"),
++        ({"zone": {"left": 6, "right": 32, "top": 12, "bottom": float("inf")}}, "getal"),
++        ({"zone": {"left": True, "right": 32, "top": 12, "bottom": 88}}, "getal"),
++        ({"brief": {"layout_type": "FULL_ART"}}, "FULL_ART"),
++        ({"requested_aspect": "16/9"}, "breedte:hoogte"),
++        ({"requested_aspect": "\ud800:9"}, "breedte:hoogte"),
++        ({"requested_aspect": ""}, "verhouding"),
++        ({"requested_aspect": 1.78}, "tekst"),
++    ],
++)
++def test_image_check_input_refuses(changes: dict, message: str) -> None:
++    data = painted(size="1K")
++    values = {"image": record_of(data), "data": data, "target": "scene", "brief": {}, "spec": DEFAULT_SPEC,
++              "zone": ZONE, "requested_aspect": "16:9", **changes}
++    with pytest.raises(ValidationError, match=message) as caught:
++        ImageCheckInput(**values)
++    assert "\ud800" not in str(caught.value)
++
++
++def test_image_check_input_cleans_and_copies() -> None:
++    data = painted(size="1K")
++    brief = {"layout_type": "TEXT_PLUS_ART", "wie": ["Mila", "Pip"]}
++    zone = dict(ZONE)
++    inp = ImageCheckInput(image=record_of(data), data=bytearray(data), target="scene", brief=brief, spec=DEFAULT_SPEC,
++                          zone=zone, requested_aspect="16:9")
++    brief["wie"].append("later toegevoegd")
++    zone["left"] = 40
++    assert inp.data == data and inp.brief["wie"] == ["Mila", "Pip"] and inp.zone["left"] == 6.0
++    with pytest.raises(TypeError):
++        inp.zone["left"] = 1  # type: ignore[index]
++    # Een kaft en een referentie hebben geen tekstvak; bij een referentie mag de verhouding ontbreken.
++    with pytest.raises(ValidationError, match="alleen bij een spread"):
++        check_input(data, target="cover", zone=ZONE, aspect="1:1")
++    assert check_input(data, target="reference", aspect="").requested_aspect == ""
++    for wrong_record in (dataclasses.replace(record_of(data), id=0), dataclasses.replace(record_of(data), id=2**63),
++                         dataclasses.replace(record_of(data), width=0), "beeld"):
++        with pytest.raises(ValidationError):
++            ImageCheckInput(image=wrong_record, data=data, target="scene", brief={}, spec=DEFAULT_SPEC, zone=ZONE,
++                            requested_aspect="16:9")
++
++
++def test_printed_region_per_target() -> None:
++    """Welk deel van het bronbeeld in het boek komt: spread (zonder afloop), voorkant van de kaft, of alles."""
++    data = painted("1:1", "1K")
++    record = record_of(data)
++    assert printed_region(record, DEFAULT_SPEC, target="reference") == (0.0, 0.0, 1.0, 1.0)
++    # Kaft (indeling 'front'): het vierkante beeld vult het vlak van de voorkant (hoger dan breed), dus valt links
++    # en rechts evenveel weg; te zien is wat niet om het bord wordt gevouwen (de omslag rechts, boven en onder).
++    geometry = layout.cover_geometry(DEFAULT_SPEC, DEFAULT_SPEC.min_pages)
++    front, visible = geometry.front_image, geometry.visible
++    assert front.h > front.w
++    size = front.h  # het beeld is zo breed als hoog
++    image_left = front.x - (size - front.w) / 2
++    expected = ((max(front.x, visible.x) - image_left) / size, (max(front.y, visible.y) - front.y) / size,
++                (min(front.right, visible.right) - image_left) / size, (min(front.bottom, visible.bottom) - front.y) / size)
++    assert printed_region(record, DEFAULT_SPEC, target="cover") == pytest.approx(expected, abs=1e-6)
++    assert expected[0] == pytest.approx((front.h - front.w) / 2 / front.h) and expected[2] < 1 - expected[0]
++    # Op een niet-vierkante pagina snijdt de spread anders bij: de maten tellen echt mee.
++    wide = printed_region(record_of(painted()), NOT_SQUARE_SPEC, target="scene")
++    square = printed_region(record_of(painted()), DEFAULT_SPEC, target="scene")
++    assert wide != pytest.approx(square, abs=1e-4)
++    assert wide[0] == pytest.approx(5 / 430, abs=1e-6) and square[0] == pytest.approx(3 / 426, abs=1e-6)
++    with pytest.raises(ValidationError):
++        printed_region(record, DEFAULT_SPEC, target="omslag")
++    with pytest.raises(ValidationError):
++        printed_region(record, "spec", target="scene")  # type: ignore[arg-type]
++    for wrong in ((0.5, 0.5, 0.5, 0.6), (0, 0, 1.5, 1), (0, 0, 1), (0, 0, float("nan"), 1), "alles"):
++        with pytest.raises(ValidationError):
++            printed_part(data, wrong)  # type: ignore[arg-type]
++    # Een pixel die maar gedeeltelijk zichtbaar is, zit erin (hele pixels, naar buiten afgerond) ...
++    with Image.open(io.BytesIO(printed_part(data, (0.5, 0.5, 0.5001, 0.5001)))) as sliver:
++        assert sliver.size == (1, 1)
++    # ... maar een vlak dat geen enkele pixel raakt (afrondingsruis van minder dan een miljoenste pixel) niet.
++    with pytest.raises(ValidationError, match="kleiner dan één pixel"):
++        printed_part(data, (0.5, 0.5, 0.5 + 1e-10, 0.5 + 1e-10))
++    with pytest.raises(ValidationError, match="niet te lezen"):
++        printed_part(b"geen beeld", (0, 0, 1, 1))
++
++
++def test_deterministic_checks_refusals_and_mock_marking() -> None:
++    data = painted(size="1K")
++    standard, cover = standards_pair()
++    with pytest.raises(ValidationError, match="visual_checks"):
++        deterministic_checks(check_input(data), standard=cover, cover_standard=cover, is_mock=True)
++    with pytest.raises(ValidationError, match="cover_checks"):
++        deterministic_checks(check_input(data), standard=standard, cover_standard=standard, is_mock=True)
++    with pytest.raises(ValidationError, match="ImageCheckInput"):
++        deterministic_checks("beeld", standard=standard, cover_standard=cover, is_mock=True)  # type: ignore[arg-type]
++    with pytest.raises(ValidationError, match="is_mock"):
++        deterministic_checks(check_input(data), standard=standard, cover_standard=cover, is_mock=1)  # type: ignore[arg-type]
++    # Een beeld van de nepschilder is altijd MOCK: via de herkomst, en ook via het PNG-tekstveld 'mock'.
++    with pytest.raises(ValidationError, match="nepdienst"):
++        run_code(check_input(data), is_mock=False)
++    with pytest.raises(ValidationError, match="proefbeeld"):
++        run_code(check_input(data, generator="google:beeldmodel"), is_mock=False)
++    marked = run_code(check_input(data))
++    assert {finding.is_mock for finding in marked.values()} == {True}
++    # Hetzelfde beeld twee keer, en in twee projecten naast elkaar: dezelfde metingen.
++    once = run_code(check_input(data, image_id=3, project_id=1))
++    twice = run_code(check_input(data, image_id=4, project_id=2))
++    assert {rule: f.evidence for rule, f in once.items()} == {rule: f.evidence for rule, f in twice.items()}
++    assert (once["VS08"].image_id, twice["VS08"].image_id) == (3, 4)
++    # Een beschadigd bestand: de hash klopt niet, en dat staat er.
++    damaged = run_code(check_input(data, record=record_of(painted(size="1K", seed="vqa-z"))))
++    assert damaged["VS08"].severity == "critical" and "de hash wijkt af" in damaged["VS08"].observed
++    assert damaged["VS08"].evidence["measures"]["file"]["sha256_matches"] is False
++
++
++def test_findings_from_judgement_attribution_and_cleaning() -> None:
++    """Per controle en per beeld één uitkomst; een plek alleen van het beeld zelf; modeltekst altijd op te slaan."""
++    two = (the_check("VS04"), the_check("LETTERS-01"))
++    long_text = "x" * 5000
++    answer = {"results": [
++        {"check_id": "VS04", "verdict": "fail", "certainty": "medium", "observed": "nul\x00teken " + long_text,
++         "region": {"x": 10, "y": 20, "w": 30, "h": 40}, "reason": "Een extra gezinslid."},
++        {"check_id": "LETTERS-01", "verdict": "fail", "certainty": "high", "image_index": 3,
++         "region": {"x": 1, "y": 1, "w": 5, "h": 5}, "observed": "Letters in vak 3."},
++        {"check_id": "LETTERS-01", "verdict": "pass", "certainty": "high", "image_index": 0},
++    ]}
++    vs04, letters = findings_from_judgement(mock_result(answer, is_mock=False, call_id=77), two, image_ids=[5],
++                                            scene_id=8, level="individual", target_type="image")
++    assert (vs04.outcome, vs04.severity, vs04.category, vs04.provider_call_id) == ("finding", "critical", "story_fidelity", 77)
++    assert vs04.region == {"x": 10.0, "y": 20.0, "w": 30.0, "h": 40.0} and vs04.reason == "Een extra gezinslid."
++    assert "\x00" not in vs04.observed and len(vs04.observed) <= 2000 and vs04.evidence["text_shortened"] is True
++    # De plek van LETTERS-01 staat in de maten van vak 3, niet van het beeld: die valt weg (en dat staat er).
++    assert (letters.outcome, letters.region, letters.evidence["region_dropped"]) == ("finding", {}, True)
++    assert vs04.basis == "model_judgement" and vs04.evidence["served_model"] == "test-model-1"
++    # Meer beelden: de plek hoort bij het beeld op die plaats.
++    multi = {"results": [{"check_id": "VS04", "verdict": "fail", "image_index": 1, "region": {"x": 0, "y": 0, "w": 10, "h": 10}}]}
++    (second,) = findings_from_judgement(mock_result(multi), (the_check("VS04"),), image_ids=[5, 6], scene_id=None,
++                                        level="comparative", target_type="image")
++    assert (second.image_id, second.region) == (6, {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0})
++    bad_region = {"results": [{"check_id": "VS04", "verdict": "fail", "region": {"x": 90, "y": 0, "w": 20, "h": 10}}]}
++    (outside,) = findings_from_judgement(mock_result(bad_region), (the_check("VS04"),), image_ids=[5], scene_id=None,
++                                         level="individual", target_type="image")
++    assert outside.region == {} and outside.evidence["region_dropped"] is True
++    # Een half teken van het model wordt vervangen, niet doorgegeven (de opslag zou het weigeren).
++    surrogate = {"results": [{"check_id": "VS04", "verdict": "pass", "observed": "half \ud800 teken"}]}
++    (cleaned,) = findings_from_judgement(mock_result(surrogate), (the_check("VS04"),), image_ids=[5], scene_id=None,
++                                         level="individual", target_type="image")
++    cleaned.observed.encode("utf-8")
++    assert cleaned.evidence["text_shortened"] is True
++
++    for wrong, message in (
++        ({"results": [{"check_id": "VS99", "verdict": "pass"}]}, "niet gevraagd"),
++        ({"results": [{"check_id": "VS04", "verdict": "misschien"}]}, "geldig oordeel"),
++        ({"results": ["pass"]}, "geen object"),
++        ({"uitkomsten": []}, "vorm"),
++    ):
++        with pytest.raises(ValidationError, match=message):
++            findings_from_judgement(mock_result(wrong), (the_check("VS04"),), image_ids=[5], scene_id=None,
++                                    level="individual", target_type="image")
++    refused = GatewayResult(response=ProviderResponse(outcome="refusal", served_model="mock-test-1"), call_id=1,
++                            reused=False, is_mock=True, requested_model="mock-test-1", served_model="mock-test-1",
++                            fallback_used=False, attempt_no=1)
++    with pytest.raises(ValidationError, match="vorm"):
++        findings_from_judgement(refused, (the_check("VS04"),), image_ids=[5], scene_id=None, level="individual",
++                                target_type="image")
++    ok = mock_result({"results": [{"check_id": "VS04", "verdict": "pass"}]})
++    for kwargs, message in (
++        ({"image_ids": [5, 5]}, "één keer"), ({"image_ids": [0]}, "positief"), ({"image_ids": "5"}, "lijst"),
++        ({"image_ids": [2**63]}, "positief"), ({"scene_id": -1}, "positief"), ({"level": "alles"}, "niveau"),
++        ({"target_type": "spread"}, "soort doel"),
++    ):
++        arguments = {"image_ids": [5], "scene_id": None, "level": "individual", "target_type": "image", **kwargs}
++        with pytest.raises(ValidationError, match=message):
++            findings_from_judgement(ok, (the_check("VS04"),), **arguments)
++    foreign = VisionCheck(check_id="VS04", version="editorial@1.0", question="?", severity_on_fail="reject")
++    with pytest.raises(ValidationError, match="visual_checks of cover_checks"):
++        findings_from_judgement(ok, (foreign,), image_ids=[5], scene_id=None, level="individual", target_type="image")
++    for wrong_checks in ((), "VS04", (the_check("VS04"), the_check("VS04"))):
++        with pytest.raises(ValidationError, match="controles|controle"):
++            findings_from_judgement(ok, wrong_checks, image_ids=[5], scene_id=None, level="individual",
++                                    target_type="image")
++
++
++def test_vision_checks_per_target_and_refusals() -> None:
++    standard, cover = standards_pair()
++    ids = {target: [check.check_id for check in vision_checks(target, standard=standard, cover_standard=cover)]
++           for target in visualqa.VISION_TARGETS}
++    assert ids["scene"] == ["VS01", "VS02", "VS03", "VS04", "VS05", "VS06", "VS07", "QA-NEW03", "LETTERS-01"]
++    assert ids["cover"] == ["LETTERS-01", "CV-01", "CV-02", "CV-03", "CV-05", "CV-06", "CV-07", "CV-11"]
++    assert ids["reference"] == ["VS01", "VS02", "LETTERS-01"]
++    assert ids["comparative"] == ["VS01", "VS02", "VS03", "VS07", "QA-NEW04"]
++    assert (ids["integral"], ids["scene_revision"], ids["cover_revision"], ids["cover_typeset"]) == (
++        ["VS09"], ["VS10"], ["CV-12"], ["CV-08"])
++    with pytest.raises(ValidationError, match="Onbekend doel"):
++        vision_checks("spread", standard=standard, cover_standard=cover)
++    with pytest.raises(ValidationError, match="visual_checks"):
++        vision_checks("scene", standard=cover, cover_standard=cover)
++    broken = changed(standard, "VS04", "model", "targets", ["scene", "onbekend"])
++    with pytest.raises(ValidationError, match="model.targets"):
++        vision_checks("scene", standard=broken, cover_standard=cover)
++    silent = changed(standard, "VS04", "model", "severity_on_fail", "fataal")
++    with pytest.raises(ValidationError, match="ernst"):
++        vision_checks("scene", standard=silent, cover_standard=cover)
++    stranger = VisionCheck(check_id="ZZ-01", version="visual_checks@1.1", question="?", severity_on_fail="reject")
++    for function in (detail_check_ids, needed_references):
++        with pytest.raises(ValidationError, match="ZZ-01"):
++            function((stranger,), standard=standard, cover_standard=cover)
++    with pytest.raises(ValidationError, match="lijst"):
++        blocking_not_executed("VS01", standard=standard, cover_standard=cover)  # type: ignore[arg-type]
++
++
++def test_perceptual_hash_is_stable_and_refuses_garbage() -> None:
++    first = perceptual_hash(painted(size="2K"))
++    assert first == perceptual_hash(bytearray(painted(size="2K"))) and 0 <= first < 2**64
++    assert bin(first ^ perceptual_hash(painted(size="2K", seed="vqa-b"))).count("1") > 4
++    for wrong in (b"", b"geen beeld", "tekst"):
++        with pytest.raises(ValidationError):
++            perceptual_hash(wrong)  # type: ignore[arg-type]
++
++
++def test_jpeg_only_when_png_too_large_and_never_over_the_limit() -> None:
++    """Een vak dat als PNG boven 10 MB (na base64) komt, wordt een JPEG van kwaliteit 95; past ook dat niet, dan
++    worden de vakken kleiner. Nooit boven de grens, nooit verkleind (ruis: het slechtste geval)."""
++    noise = Image.frombytes("RGB", (1900, 1450), os.urandom(1900 * 1450 * 3))
++    (jpeg,) = detail_tiles(png(noise))
++    assert jpeg.mime_type == "image/jpeg" and len(base64.b64encode(jpeg.data)) <= visualqa.VISION_MAX_BASE64_BYTES
++    with Image.open(io.BytesIO(jpeg.data)) as opened:
++        assert opened.size == (1900, 1450)
++    heavy = Image.frombytes("RGB", (1932, 1932), os.urandom(1932 * 1932 * 3))
++    tiles = detail_tiles(png(heavy))
++    assert len(tiles) == 2
++    for tile in tiles:
++        assert len(base64.b64encode(tile.data)) <= visualqa.VISION_MAX_BASE64_BYTES
++        with Image.open(io.BytesIO(tile.data)) as opened:
++            assert sorted(opened.size) == [1030, 1932]  # twee vakken met 128 pixels overlap, op volle resolutie
++
++
++def test_resolution_agrees_with_print_check(backend: Backend, project: Project) -> None:
++    """VS08 zegt over de resolutie hetzelfde als de controle vóór het drukken (engine/checks.py) over hetzelfde beeld
++    in een Master-boek: kritiek = ERROR, signaal = WARNING, geslaagd = geen melding."""
++    codes = {"pass": set(), "signal": {"image_below_target_resolution"}, "critical": {"image_low_resolution"}}
++    for size, generator in ((MASTER_300, ""), ((2720, 1360), ""), ((1200, 600), "")):
++        other = backend.projects.create(f"Resolutie {size[0]}", "Fictief testproject")
++        data = master_artwork(size)
++        make_master_book(backend, other, [STORY], artwork=data)
++        plan = engine.build_plan(backend, other.id)
++        (placed,) = next(page for page in plan.interior.pages if page.images).images
++        found = {finding.code for finding in plan.findings if finding.scene_id == placed.image.scene_id} & {
++            "image_low_resolution", "image_below_target_resolution"}  # alleen de spread, niet de kaft
++        vs08 = run_code(check_input(data, record=placed.image, aspect="2:1"), is_mock=False)["VS08"]
++        assert found == codes[vs08.severity or "pass"], size
++        assert vs08.evidence["measures"]["resolution"]["dpi"] == round(placed.dpi, 1)
++
++
++def test_scene_with_add_scene_helper_is_checked_like_the_engine(backend: Backend, project: Project) -> None:
++    """Een beeld dat via de backend is vastgelegd, wordt op zijn eigen bestand gecontroleerd (hash en maat)."""
++    data = master_artwork(MASTER_150)
++    _scene, image = add_scene(backend, project, "Scène", STORY, data=data)
++    stored = backend.files.read(image.sha256, image.file_ext)
++    found = run_code(check_input(stored, record=image, aspect="2:1"), is_mock=False)
++    assert found["VS08"].evidence["measures"]["file"]["sha256_matches"] is True
++    assert found["VS08"].severity == "signal"  # 150 DPI: het minimum, onder het werkdoel
++    assert (found["VS05"].outcome, found["VS06"].outcome) == ("pass", "pass")

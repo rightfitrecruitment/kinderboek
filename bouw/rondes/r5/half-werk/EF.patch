@@ -1,0 +1,2120 @@
+diff --git a/src/kinderboek/core/ledger.py b/src/kinderboek/core/ledger.py
+new file mode 100644
+index 0000000..784656d
+--- /dev/null
++++ b/src/kinderboek/core/ledger.py
+@@ -0,0 +1,1147 @@
++"""Het grootboek van aanroepen van externe diensten (ontwerp §4.2, §6.3-§6.5; pakket EF).
++
++Elke aanroep van een taalmodel, beeldmodel of beoordelaar staat hier als één rij in ``provider_calls``, vastgelegd
++**vóór** het versturen (``start_call``, status ``started``, met een schatting van de kosten) en **één keer**
++afgerond (``finish_call``). Zo staat elke poging die mogelijk geld kostte in het grootboek en telt ze mee voor het
++budget, ook als het proces halverwege wegvalt (het herstel van de productie zet zo'n rij op ``unknown_outcome``).
++
++Wat ``start_call`` controleert, in deze volgorde (een weigering schrijft niets, ook geen logregel):
++
++1. de uitvoering loopt (``LedgerRefused('not_running')``);
++2. mock of echt past bij de productie (``'mode_mismatch'``);
++3. de instellingenversie is de nieuwste van de productie (anders ``ConflictError``: de gateway leest dan opnieuw);
++4. een echte aanroep: die versie heeft een goedkeurder (``'paid_calls_disabled'``);
++5. geen open kostenincident: kostte een eerdere aanroep van deze productie meer dan zijn schatting, dan gaat er
++   niets meer uit tot een mens daarna een nieuwe versie van de instellingen vastlegt (``'budget_exceeded'``,
++   ``detail['limit'] = 'cost_over_estimate'``; bevinding DOCS-R3);
++6. deze vraag (``request_hash``) is in dit project nooit eerder geweigerd (``'rejected_before'``);
++7. de vier grenzen van §6.4, elk ``meetellend + schatting <= grens``: het budget van de productie
++   (``'budget_exceeded'``), bij een echte aanroep het budget van het project (``'project_budget_missing'``,
++   ``'project_budget_exceeded'``), het plafond van de stap over alle scopes en uitvoeringen
++   (``'step_cap_exceeded'``) en het plafond per vraag over alle pogingen en het reservemodel
++   (``'attempt_cap_exceeded'``).
++
++De database bewaakt het daarnaast zelf (de triggers ``provider_calls_*`` van migratie 0006). Wat alleen de
++database controleert, zoals of een reservemodel na een technische storing van dezelfde vraag komt, wordt een
++``ValidationError`` met de Nederlandse melding van de trigger, nooit een kale ``sqlite3``-fout.
++
++Wat meetelt per aanroep, rekent de view ``provider_call_costs``: zolang de afloop open is (``started``,
++``unknown_outcome``) de hoogste van schatting en kosten; daarna de werkelijke kosten; zonder kosten maar mogelijk
++betaald de schatting; anders 0. ``finish_call`` zet ``possibly_paid`` zelf als er een antwoord kwam maar de kosten
++onbekend zijn (bijvoorbeeld ``malformed`` zonder ``usage``), zodat de schatting dan meetelt.
++
++Logregels: ``ledger.call_started``, ``ledger.call_finished`` en ``ledger.model_switched`` (bij het afronden van
++een aanroep op het reservemodel, en als een ander model antwoordde dan gevraagd; met reden, gevraagd model en het
++model dat werkelijk antwoordde). Geen SQL buiten ``core/``; deze module importeert de engine niet.
++"""
++
++from __future__ import annotations
++
++import json
++import re
++import sqlite3
++import unicodedata
++from collections.abc import Iterable, Mapping
++from dataclasses import dataclass, field
++from typing import Any
++
++from ._shared import record_event, record_file_repair
++from .canonical import canonical_json, sha256_bytes
++from .db import Database, is_sqlite_integer, utc_now
++from .errors import ConflictError, NotFoundError, ValidationError
++from .filestore import ALLOWED_FORMATS, FileStore, StoredFile, prepare_image
++from .production import ModelSwitch, model_switches_in
++from .taxonomy import CALL_FAILURE_KINDS, CALL_KINDS, FALLBACK_REASON_KINDS, STEP_KEYS
++
++__all__ = [
++    "CallFinish",
++    "CallRecord",
++    "CallStart",
++    "CostSummary",
++    "LEDGER_REFUSAL_REASONS",
++    "LedgerRefused",
++    "LedgerService",
++    "ModelSwitch",
++    "served_model_differs",
++]
++
++#: Waarom ``start_call`` een aanroep weigert (``LedgerRefused.reason``, ontwerp §4.2).
++LEDGER_REFUSAL_REASONS: tuple[str, ...] = (
++    "budget_exceeded",
++    "project_budget_missing",
++    "project_budget_exceeded",
++    "step_cap_exceeded",
++    "attempt_cap_exceeded",
++    "paid_calls_disabled",
++    "rejected_before",
++    "mode_mismatch",
++    "not_running",
++)
++
++#: Welke uitkomst bij welke afgeronde status hoort (dezelfde regel als de CHECK's op ``provider_calls``).
++FINISH_OUTCOMES: Mapping[str, tuple[str, ...]] = {
++    "succeeded": ("ok", "image"),
++    "failed": ("no_image", "truncated", "malformed", "unexpected", "error"),
++    "rejected": ("refusal", "blocked"),
++    "unknown_outcome": ("error", "interrupted"),
++}
++
++#: Zo diep (lijsten en objecten in elkaar) bewaart SQLite JSON nog (``json_valid``); dieper niet.
++MAX_JSON_DEPTH = 1000
++_MAX_TEXT_LENGTH = 20_000
++_MAX_NAME_LENGTH = 200
++_SHA256_RE = re.compile(r"[0-9a-f]{64}")
++_REFUSAL_RE = re.compile(r"([a-z_]+): (.+)", re.DOTALL)
++_IMAGE_EXTENSIONS = frozenset(ext for ext, _mime in ALLOWED_FORMATS.values())
++
++
++# ----------------------------------------------------------------------------
++# Wat de services teruggeven
++# ----------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class CallStart:
++    """Een aanroep die op het punt staat te worden verstuurd (``start_call``)."""
++
++    project_id: int
++    job_id: int
++    step_run_id: int
++    job_config_id: int
++    role: str  # writer | editor | storyboard | illustrator | vision
++    kind: str  # text | image | vision
++    provider: str
++    endpoint: str
++    is_mock: bool
++    requested_model: str
++    idempotency_key: str
++    request_hash: str
++    request: dict
++    settings: dict
++    estimated_cost_micros: int
++    price_ref: str = ""
++    attempt_no: int = 1
++    is_fallback: bool = False
++    fallback_of_call_id: int | None = None
++    fallback_reason: dict = field(default_factory=dict)
++
++
++@dataclass(frozen=True)
++class CallFinish:
++    """Hoe een aanroep afliep (``finish_call``). ``image`` gaat naar de bestandsopslag (sha256)."""
++
++    status: str  # succeeded | failed | rejected | unknown_outcome
++    outcome: str  # taxonomy.CALL_OUTCOMES
++    served_model: str = ""
++    failure_kind: str = ""
++    possibly_paid: bool = False
++    response: dict = field(default_factory=dict)
++    image: bytes | None = None
++    image_ext: str = ""
++    stop_reason: str = ""
++    stop_detail: str = ""
++    provider_request_id: str = ""
++    provider_response_id: str = ""
++    error: dict = field(default_factory=dict)
++    sdk_retries: int = 0
++    model_stage: str = ""
++    retirement_time: str = ""
++    sdk: str = ""
++    usage: dict = field(default_factory=dict)
++    cost_micros: int | None = None
++
++
++@dataclass(frozen=True)
++class CallRecord:
++    """Eén rij van ``provider_calls``, alle kolommen, JSON geparseerd."""
++
++    id: int
++    project_id: int
++    job_id: int
++    step_run_id: int
++    job_config_id: int
++    role: str
++    kind: str
++    provider: str
++    endpoint: str
++    is_mock: bool
++    requested_model: str
++    served_model: str
++    is_fallback: bool
++    fallback_of_call_id: int | None
++    fallback_reason: dict
++    idempotency_key: str
++    attempt_no: int
++    request_hash: str
++    request: dict
++    settings: dict
++    status: str
++    outcome: str
++    failure_kind: str
++    possibly_paid: bool
++    response: dict
++    response_sha256: str | None
++    response_ext: str | None
++    response_bytes: int | None
++    stop_reason: str
++    stop_detail: str
++    provider_request_id: str
++    provider_response_id: str
++    error: dict
++    sdk_retries: int
++    model_stage: str
++    retirement_time: str
++    sdk: str
++    usage: dict
++    estimated_cost_micros: int
++    cost_micros: int | None
++    currency: str
++    price_ref: str
++    started_at: str
++    finished_at: str | None
++
++
++@dataclass(frozen=True)
++class CostSummary:
++    """Wat aanroepen samen meetellen (view ``provider_call_costs``), in micro-dollars."""
++
++    counted_micros: int  # wat meetelt voor het budget (view provider_call_costs)
++    open_estimate_micros: int  # deel daarvan uit 'started'/'unknown_outcome'
++    calls: int
++    mock_calls: int
++    live_calls: int
++    unknown_outcome_calls: int
++
++
++class LedgerRefused(ValidationError):
++    """``start_call`` weigert de aanroep; er is niets vastgelegd. ``reason`` is een van ``LEDGER_REFUSAL_REASONS``;
++    ``detail`` zegt bij een grens welke (``limit``: ``job``, ``project``, ``step``, ``attempt`` of
++    ``cost_over_estimate``) met de bedragen."""
++
++    reason: str
++
++    def __init__(self, reason: str, message: str, *, detail: Mapping[str, Any] | None = None) -> None:
++        if reason not in LEDGER_REFUSAL_REASONS:
++            raise ValueError(f"Onbekende reden van een weigering door het grootboek: {reason!r}.")
++        super().__init__(message)
++        self.reason = reason
++        self.message = message
++        self.detail = dict(detail or {})
++
++
++def served_model_differs(requested_model: str, served_model: str) -> bool:
++    """Antwoordde een ander model dan gevraagd (ontwerp §4.2)? Een gedateerde versie van hetzelfde model
++    (``<gevraagd>-<datum>``) is geen wissel; een leeg gediend model ook niet."""
++    return bool(served_model) and served_model != requested_model and not served_model.startswith(requested_model + "-")
++
++
++# ----------------------------------------------------------------------------
++# De service
++# ----------------------------------------------------------------------------
++
++
++class LedgerService:
++    """Het grootboek: één transactie per methode, met een logregel bij elke wijziging (ontwerp §4.2)."""
++
++    def __init__(self, db: Database, files: FileStore) -> None:
++        self._db = db
++        self._files = files
++
++    # --- vastleggen ------------------------------------------------------------------------------------------
++
++    def start_call(
++        self,
++        call: CallStart,
++        *,
++        step_cap_micros: int | None = None,
++        attempt_cap_micros: int | None = None,
++        actor: str,
++    ) -> CallRecord:
++        """Leg een aanroep vast vóór het versturen (status ``started``); zie de uitleg bovenaan voor de controles.
++
++        ``LedgerRefused`` (met ``reason``) of ``ConflictError`` (de instellingen zijn intussen gewijzigd, of de
++        afscherming van de runner ging verloren): er is niets vastgelegd en er mag niets worden verstuurd.
++        """
++        values = _start_values(call)
++        step_cap = _optional_cap(step_cap_micros, "Het plafond van de stap (step_cap_micros)")
++        attempt_cap = _optional_cap(attempt_cap_micros, "Het plafond per vraag (attempt_cap_micros)")
++        actor = _actor(actor)
++        with self._db.write() as conn:
++            run = _fetch(conn, "step_runs", call.step_run_id, "Uitvoering")
++            job = _fetch(conn, "production_jobs", call.job_id, "Productie")
++            config = _fetch(conn, "production_job_configs", call.job_config_id, "Instellingenversie")
++            _check_owners(call, run, job, config)
++            step = conn.execute("SELECT step_key, scope FROM production_steps WHERE id = ?", (run["step_id"],)).fetchone()
++            _check_allowed(conn, call, run, job, config)
++            _check_limits(conn, call, job, config, step["step_key"], step_cap, attempt_cap)
++            cursor = _execute(
++                conn,
++                "INSERT INTO provider_calls (project_id, job_id, step_run_id, job_config_id, role, kind, provider,"
++                " endpoint, is_mock, requested_model, is_fallback, fallback_of_call_id, fallback_reason,"
++                " idempotency_key, attempt_no, request_hash, request, settings, estimated_cost_micros, price_ref,"
++                " started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++                (
++                    call.project_id,
++                    call.job_id,
++                    call.step_run_id,
++                    call.job_config_id,
++                    call.role,
++                    call.kind,
++                    call.provider,
++                    call.endpoint,
++                    int(call.is_mock),
++                    call.requested_model,
++                    int(call.is_fallback),
++                    call.fallback_of_call_id,
++                    values["fallback_reason"],
++                    call.idempotency_key,
++                    call.attempt_no,
++                    call.request_hash,
++                    values["request"],
++                    values["settings"],
++                    call.estimated_cost_micros,
++                    call.price_ref,
++                    utc_now(),
++                ),
++            )
++            call_id = int(cursor.lastrowid)
++            record_event(
++                conn,
++                project_id=call.project_id,
++                action="ledger.call_started",
++                subject_type="provider_call",
++                subject_id=call_id,
++                details={
++                    "job_id": call.job_id,
++                    "step_run_id": call.step_run_id,
++                    "step_key": step["step_key"],
++                    "scope": step["scope"],
++                    "job_config_id": call.job_config_id,
++                    "role": call.role,
++                    "kind": call.kind,
++                    "provider": call.provider,
++                    "is_mock": call.is_mock,
++                    "requested_model": call.requested_model,
++                    "idempotency_key": call.idempotency_key,
++                    "attempt_no": call.attempt_no,
++                    "request_hash": call.request_hash,
++                    "is_fallback": call.is_fallback,
++                    "fallback_of_call_id": call.fallback_of_call_id,
++                    "fallback_reason": json.loads(values["fallback_reason"]),
++                    "estimated_cost_micros": call.estimated_cost_micros,
++                    "price_ref": call.price_ref,
++                },
++                actor=actor,
++            )
++            return _record(_call_row(conn, call_id))
++
++    def finish_call(self, call_id: int, result: CallFinish, *, actor: str) -> CallRecord:
++        """Rond een aanroep af; eenmalig (een tweede keer: ``ConflictError``, de rij blijft zoals hij was).
++
++        Een beeld (``result.image``, alleen bij uitkomst ``image``) gaat naar de bestandsopslag. Kwam er een antwoord
++        maar zijn de kosten onbekend (``cost_micros is None``), dan wordt ``possibly_paid`` gezet: de schatting telt
++        dan mee. Logregels ``ledger.call_finished`` en, bij een reservemodel of een ander gediend model,
++        ``ledger.model_switched``.
++        """
++        call_id = _require_id(call_id, "Aanroep")
++        values = _finish_values(result)
++        actor = _actor(actor)
++        checked = None
++        if result.image is not None:
++            checked = prepare_image(result.image)  # ValidationError als het beeld niet te openen is
++            if result.image_ext and result.image_ext != checked.ext:
++                raise ValidationError(
++                    f"Het beeld is een {checked.ext}-bestand, niet {result.image_ext!r}. Er is niets vastgelegd."
++                )
++        with self._db.write() as conn:
++            row = _call_row(conn, call_id)
++            if row["status"] != "started":
++                raise ConflictError(
++                    f"Aanroep {call_id} is al afgerond ({row['status']}); een afgeronde aanroep verandert niet."
++                    " Er is niets vastgelegd."
++                )
++            stored: StoredFile | None = None
++            if checked is not None:
++                users_before = _file_users(conn, checked.sha256, checked.ext)
++                stored = self._files.put_image(checked)
++            cursor = _execute(
++                conn,
++                "UPDATE provider_calls SET status = ?, outcome = ?, served_model = ?, failure_kind = ?,"
++                " possibly_paid = ?, response = ?, response_sha256 = ?, response_ext = ?, response_bytes = ?,"
++                " stop_reason = ?, stop_detail = ?, provider_request_id = ?, provider_response_id = ?, error = ?,"
++                " sdk_retries = ?, model_stage = ?, retirement_time = ?, sdk = ?, usage = ?, cost_micros = ?,"
++                " finished_at = ? WHERE id = ? AND status = 'started'",
++                (
++                    result.status,
++                    result.outcome,
++                    result.served_model,
++                    result.failure_kind,
++                    int(values["possibly_paid"]),
++                    values["response"],
++                    stored.sha256 if stored else None,
++                    stored.ext if stored else None,
++                    stored.byte_size if stored else None,
++                    result.stop_reason,
++                    result.stop_detail,
++                    result.provider_request_id,
++                    result.provider_response_id,
++                    values["error"],
++                    result.sdk_retries,
++                    result.model_stage,
++                    result.retirement_time,
++                    result.sdk,
++                    values["usage"],
++                    result.cost_micros,
++                    utc_now(),
++                    call_id,
++                ),
++            )
++            if cursor.rowcount != 1:
++                raise ConflictError(f"Aanroep {call_id} veranderde intussen van stand. Er is niets vastgelegd.")
++            if stored is not None and stored.repaired_from:
++                _record_repairs(conn, stored, users_before, actor=actor)
++            finished = _call_row(conn, call_id)
++            _record_finish(conn, finished, actor=actor)
++            return _record(finished)
++
++    # --- lezen -------------------------------------------------------------------------------------------------
++
++    def get_call(self, call_id: int) -> CallRecord:
++        with self._db.read() as conn:
++            return _record(_call_row(conn, _require_id(call_id, "Aanroep")))
++
++    def calls(
++        self, *, job_id: int | None = None, step_run_id: int | None = None, project_id: int | None = None
++    ) -> list[CallRecord]:
++        """De aanroepen (oudste eerst) die bij alle gegeven filters passen; zonder filter alle aanroepen."""
++        clauses: list[str] = []
++        params: list[int] = []
++        for column, value, what in (
++            ("job_id", job_id, "Productie"),
++            ("step_run_id", step_run_id, "Uitvoering"),
++            ("project_id", project_id, "Project"),
++        ):
++            if value is not None:
++                clauses.append(f"{column} = ?")
++                params.append(_require_id(value, what))
++        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
++        with self._db.read() as conn:
++            rows = conn.execute(f"SELECT * FROM provider_calls{where} ORDER BY id", params).fetchall()  # noqa: S608
++        return [_record(row) for row in rows]
++
++    def find_reusable(
++        self, project_id: int, idempotency_key: str, request_hash: str, *, is_mock: bool, models: Iterable[str]
++    ) -> CallRecord | None:
++        """De nieuwste geslaagde aanroep van dit project met deze sleutel, vraag en soort (mock of echt), gevraagd
++        aan een van ``models``; anders ``None``. Zo krijgt een hervatte stap het antwoord uit het grootboek."""
++        project_id = _require_id(project_id, "Project")
++        key = _text(idempotency_key, "De sleutel van de vraag (idempotency_key)", required=True)
++        digest = _hash(request_hash)
++        mock = _bool(is_mock, "is_mock")
++        wanted = _models(models)
++        if not wanted:
++            return None
++        marks = ", ".join("?" * len(wanted))
++        with self._db.read() as conn:
++            row = conn.execute(
++                "SELECT * FROM provider_calls WHERE project_id = ? AND idempotency_key = ? AND request_hash = ?"
++                f" AND is_mock = ? AND status = 'succeeded' AND requested_model IN ({marks}) ORDER BY id DESC"
++                " LIMIT 1",
++                (project_id, key, digest, int(mock), *wanted),
++            ).fetchone()
++        return None if row is None else _record(row)
++
++    def was_rejected(self, project_id: int, request_hash: str) -> CallRecord | None:
++        """De nieuwste geweigerde of geblokkeerde aanroep van deze vraag in dit project (welke productie ook)."""
++        project_id = _require_id(project_id, "Project")
++        digest = _hash(request_hash)
++        with self._db.read() as conn:
++            row = _rejected_row(conn, project_id, digest)
++        return None if row is None else _record(row)
++
++    def next_attempt_no(self, idempotency_key: str, request_hash: str) -> int:
++        """Het volgende pogingnummer voor deze sleutel en vraag (over alle producties; de database houdt het uniek)."""
++        key = _text(idempotency_key, "De sleutel van de vraag (idempotency_key)", required=True)
++        digest = _hash(request_hash)
++        with self._db.read() as conn:
++            (number,) = conn.execute(
++                "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM provider_calls WHERE idempotency_key = ?"
++                " AND request_hash = ?",
++                (key, digest),
++            ).fetchone()
++        return int(number)
++
++    def job_costs(self, job_id: int) -> CostSummary:
++        """Wat de aanroepen van deze productie meetellen (mock: gesimuleerde kosten, MOCK)."""
++        with self._db.read() as conn:
++            job = _fetch(conn, "production_jobs", job_id, "Productie")
++            return _summary(conn, "k.job_id = ?", (job["id"],))
++
++    def step_costs(self, job_id: int, step_key: str, scope: str = "") -> CostSummary:
++        """Wat de aanroepen van precies deze stap (stap en scope) van deze productie meetellen, alle uitvoeringen."""
++        if not isinstance(step_key, str) or step_key not in STEP_KEYS:
++            raise ValidationError(f"Onbekende stap: {_shown(step_key)}.")
++        scope = _text(scope, "De scope van de stap")
++        with self._db.read() as conn:
++            job = _fetch(conn, "production_jobs", job_id, "Productie")
++            return _summary(
++                conn,
++                "k.job_id = ? AND k.step_run_id IN (SELECT r.id FROM step_runs AS r JOIN production_steps AS s"
++                " ON s.id = r.step_id WHERE s.job_id = ? AND s.step_key = ? AND s.scope = ?)",
++                (job["id"], job["id"], step_key, scope),
++            )
++
++    def project_costs(self, project_id: int) -> CostSummary:
++        """Wat alle aanroepen van dit project meetellen (alle producties, mock en echt; het projectbudget telt
++        alleen de echte, zie ``live_calls``)."""
++        with self._db.read() as conn:
++            project = _fetch(conn, "projects", project_id, "Project")
++            return _summary(conn, "k.project_id = ?", (project["id"],))
++
++    def model_switches(self, job_id: int) -> list[ModelSwitch]:
++        """De modelwissels van een productie in volgorde van tijd: reservemodellen, andere gediende modellen en
++        nieuwe instellingen met een ander model (``core.production.model_switches_in``)."""
++        with self._db.read() as conn:
++            job = _fetch(conn, "production_jobs", job_id, "Productie")
++            return model_switches_in(conn, job["id"])
++
++    def response_image(self, call: CallRecord) -> bytes:
++        """Het beeld van een aanroep uit de bestandsopslag; de hash wordt nagerekend.
++
++        ``ValidationError`` als de aanroep geen beeld heeft, het bestand ontbreekt of niet meer klopt.
++        """
++        if not isinstance(call, CallRecord):
++            raise ValidationError("response_image verwacht een CallRecord.")
++        with self._db.read() as conn:
++            row = _call_row(conn, _require_id(call.id, "Aanroep"))
++        sha256, ext = row["response_sha256"], row["response_ext"]
++        if sha256 is None or ext is None:
++            raise ValidationError(f"Aanroep {row['id']} heeft geen beeld in het grootboek.")
++        try:
++            data = self._files.read(sha256, ext)
++        except FileNotFoundError:
++            raise ValidationError(
++                f"Het beeld van aanroep {row['id']} ontbreekt in de bestandsopslag ({sha256}.{ext})."
++            ) from None
++        except OSError as exc:
++            raise ValidationError(f"Het beeld van aanroep {row['id']} is niet te lezen ({exc.strerror}).") from None
++        if sha256_bytes(data) != sha256:
++            raise ValidationError(
++                f"Het beeld van aanroep {row['id']} klopt niet meer met zijn hash ({sha256}); het bestand is"
++                " beschadigd. Zet het terug uit een back-up."
++            )
++        return data
++
++
++# ----------------------------------------------------------------------------
++# Intern: controles van start_call
++# ----------------------------------------------------------------------------
++
++
++def _start_values(call: Any) -> dict[str, str]:
++    """De vorm van een ``CallStart``; geeft de JSON-kolommen in de vaste schrijfwijze terug."""
++    if not isinstance(call, CallStart):
++        raise ValidationError("start_call verwacht een CallStart.")
++    for name, what in (
++        ("project_id", "Het projectnummer"),
++        ("job_id", "Het nummer van de productie"),
++        ("step_run_id", "Het nummer van de uitvoering"),
++        ("job_config_id", "Het nummer van de instellingenversie"),
++    ):
++        _positive_id(getattr(call, name), what)
++    if not isinstance(call.kind, str) or call.kind not in CALL_KINDS:
++        raise ValidationError(f"Onbekende soort aanroep: {_shown(call.kind)}. Kies uit: {', '.join(CALL_KINDS)}.")
++    _text(call.role, "De rol van de aanroep", required=True, max_length=_MAX_NAME_LENGTH)
++    _text(call.provider, "De dienst van de aanroep (provider)", required=True, max_length=_MAX_NAME_LENGTH)
++    _text(call.endpoint, "Het endpoint van de aanroep", max_length=_MAX_NAME_LENGTH)
++    _text(call.requested_model, "Het gevraagde model", required=True, max_length=_MAX_NAME_LENGTH)
++    _text(call.idempotency_key, "De sleutel van de vraag (idempotency_key)", required=True, max_length=1000)
++    _text(call.price_ref, "De verwijzing naar de prijs (price_ref)", max_length=_MAX_NAME_LENGTH)
++    _hash(call.request_hash)
++    mock = _bool(call.is_mock, "is_mock")
++    if mock != (call.provider == "mock"):
++        raise ValidationError(
++            "Een nepdienst heet 'mock' en is altijd een proefaanroep (is_mock); een echte dienst nooit."
++            f" Nu: dienst {_shown(call.provider)} met is_mock={mock}."
++        )
++    if not is_sqlite_integer(call.estimated_cost_micros) or call.estimated_cost_micros < 0:
++        raise ValidationError(
++            f"De schatting van de kosten is een geheel aantal micro-dollars (0 of meer); niet"
++            f" {_shown(call.estimated_cost_micros)}."
++        )
++    if not is_sqlite_integer(call.attempt_no) or call.attempt_no < 1:
++        raise ValidationError(f"Het pogingnummer is een geheel getal van 1 of meer; niet {_shown(call.attempt_no)}.")
++    fallback = _bool(call.is_fallback, "is_fallback")
++    if fallback != (call.fallback_of_call_id is not None):
++        raise ValidationError(
++            "Een aanroep op het reservemodel noemt de uitgevallen aanroep (fallback_of_call_id), een gewone aanroep"
++            " niet."
++        )
++    if fallback:
++        # Of die aanroep bestaat en een technische storing van dezelfde vraag was, beslist de database (trigger
++        # provider_calls_fallback_only_technical); hier alleen de vorm.
++        _positive_id(call.fallback_of_call_id, "Het nummer van de uitgevallen aanroep")
++        reason = call.fallback_reason
++        if not isinstance(reason, dict) or reason.get("reason_kind") not in FALLBACK_REASON_KINDS:
++            raise ValidationError(
++                "Een reservemodel mag alleen na een technische storing: fallback_reason['reason_kind'] is"
++                " 'temporary', 'temporary_not_sent' of 'temporary_outcome_unknown'."
++            )
++    elif call.fallback_reason != {}:
++        raise ValidationError("Alleen een aanroep op het reservemodel heeft een reden (fallback_reason).")
++    return {
++        "request": _json_object(call.request, "De samenvatting van de vraag (request)"),
++        "settings": _json_object(call.settings, "De instellingen van de aanroep (settings)"),
++        "fallback_reason": _json_object(call.fallback_reason, "De reden van het reservemodel (fallback_reason)"),
++    }
++
++
++def _check_owners(call: CallStart, run: sqlite3.Row, job: sqlite3.Row, config: sqlite3.Row) -> None:
++    """Project, productie, uitvoering en instellingen horen bij elkaar (de database weigert het anders ook)."""
++    if job["project_id"] != call.project_id:
++        raise ValidationError(f"Productie {job['id']} hoort niet bij project {call.project_id}.")
++    if run["job_id"] != job["id"]:
++        raise ValidationError(f"Uitvoering {run['id']} hoort niet bij productie {job['id']}.")
++    if config["job_id"] != job["id"]:
++        raise ValidationError(f"Instellingenversie {config['id']} hoort niet bij productie {job['id']}.")
++
++
++def _check_allowed(conn: sqlite3.Connection, call: CallStart, run: sqlite3.Row, job: sqlite3.Row,
++                   config: sqlite3.Row) -> None:
++    """Mag deze aanroep er überhaupt komen (los van geld)?"""
++    if run["status"] != "running":
++        raise LedgerRefused(
++            "not_running",
++            f"Uitvoering {run['id']} loopt niet (meer) ({run['status']}); een aanroep kan alleen binnen een lopende"
++            " uitvoering. Er is niets vastgelegd.",
++        )
++    if (job["mode"] == "mock") != call.is_mock:
++        what = "nepdiensten" if job["mode"] == "mock" else "echte diensten"
++        raise LedgerRefused(
++            "mode_mismatch",
++            f"Productie {job['id']} is een {'proefproductie' if job['mode'] == 'mock' else 'echte productie'} en"
++            f" gebruikt alleen {what}. Nep en echt lopen nooit door elkaar.",
++        )
++    (newest,) = conn.execute(
++        "SELECT MAX(id) FROM production_job_configs WHERE job_id = ?", (job["id"],)
++    ).fetchone()
++    if config["id"] != newest:
++        raise ConflictError(
++            f"De instellingen van productie {job['id']} zijn gewijzigd (nieuwste versie {newest}, niet"
++            f" {config['id']}); lees ze opnieuw. Er is niets vastgelegd."
++        )
++    if not call.is_mock and not str(config["paid_calls_approved_by"]).strip():
++        raise LedgerRefused(
++            "paid_calls_disabled",
++            f"Betaalde aanroepen zijn voor productie {job['id']} niet goedgekeurd: de nieuwste instellingen hebben"
++            " geen goedkeurder. Er is niets vastgelegd.",
++        )
++    incident = _open_cost_incident(conn, job["id"])
++    if incident is not None:
++        raise LedgerRefused(
++            "budget_exceeded",
++            f"Aanroep {incident['id']} van productie {job['id']} kostte meer dan zijn schatting"
++            f" ({incident['cost_micros']} tegen {incident['estimated_cost_micros']} micro-dollar). Er gaat geen"
++            " aanroep meer uit tot een mens daarna de instellingen opnieuw vastlegt (bijvoorbeeld het budget).",
++            detail={
++                "limit": "cost_over_estimate",
++                "call_id": incident["id"],
++                "estimated_cost_micros": incident["estimated_cost_micros"],
++                "cost_micros": incident["cost_micros"],
++            },
++        )
++    rejected = _rejected_row(conn, call.project_id, call.request_hash)
++    if rejected is not None:
++        raise LedgerRefused(
++            "rejected_before",
++            f"Deze vraag is in dit project eerder geweigerd of geblokkeerd (aanroep {rejected['id']}) en gaat niet"
++            " opnieuw, ook niet naar een ander model. Een mens past eerst de invoer aan.",
++            detail={"call_id": rejected["id"]},
++        )
++
++
++def _check_limits(conn: sqlite3.Connection, call: CallStart, job: sqlite3.Row, config: sqlite3.Row, step_key: str,
++                  step_cap: int | None, attempt_cap: int | None) -> None:
++    """De vier grenzen van §6.4: ``meetellend + schatting <= grens``."""
++    estimate = call.estimated_cost_micros
++    counted = _counted(conn, "job_id = ?", (job["id"],))
++    if counted + estimate > config["budget_micros"]:
++        raise _over_limit("budget_exceeded", "job", f"het budget van productie {job['id']}", config["budget_micros"],
++                          counted, estimate)
++    if not call.is_mock:
++        budget = conn.execute(
++            "SELECT budget_micros FROM project_budgets WHERE project_id = ? ORDER BY version_no DESC LIMIT 1",
++            (call.project_id,),
++        ).fetchone()
++        if budget is None:
++            raise LedgerRefused(
++                "project_budget_missing",
++                f"Project {call.project_id} heeft geen budget: een betaalde aanroep kan alleen als een mens een budget"
++                " voor het project heeft vastgelegd. Er is niets vastgelegd.",
++                detail={"limit": "project"},
++            )
++        project_counted = _counted(conn, "project_id = ? AND is_mock = 0", (call.project_id,))
++        if project_counted + estimate > budget["budget_micros"]:
++            raise _over_limit("project_budget_exceeded", "project", f"het budget van project {call.project_id}",
++                              budget["budget_micros"], project_counted, estimate)
++    if step_cap is not None:
++        step_counted = _counted(
++            conn,
++            "job_id = ? AND step_run_id IN (SELECT r.id FROM step_runs AS r JOIN production_steps AS s"
++            " ON s.id = r.step_id WHERE s.job_id = ? AND s.step_key = ?)",
++            (job["id"], job["id"], step_key),
++        )
++        if step_counted + estimate > step_cap:
++            raise _over_limit("step_cap_exceeded", "step", f"het plafond van stap {step_key}", step_cap,
++                              step_counted, estimate)
++    if attempt_cap is not None:
++        attempt_counted = _counted(
++            conn,
++            "id IN (SELECT id FROM provider_calls WHERE idempotency_key = ? AND request_hash = ?)",
++            (call.idempotency_key, call.request_hash),
++        )
++        if attempt_counted + estimate > attempt_cap:
++            raise _over_limit("attempt_cap_exceeded", "attempt", "het plafond van deze vraag", attempt_cap,
++                              attempt_counted, estimate)
++
++
++def _over_limit(reason: str, limit: str, what: str, cap: int, counted: int, estimate: int) -> LedgerRefused:
++    return LedgerRefused(
++        reason,
++        f"Deze aanroep past niet binnen {what}: er telt al {counted} micro-dollar mee, de schatting is {estimate}"
++        f" en de grens is {cap}. Er is niets vastgelegd.",
++        detail={"limit": limit, "limit_micros": cap, "counted_micros": counted, "estimated_cost_micros": estimate},
++    )
++
++
++def _counted(conn: sqlite3.Connection, where: str, params: tuple) -> int:
++    (total,) = conn.execute(
++        f"SELECT COALESCE(SUM(counted_cost_micros), 0) FROM provider_call_costs WHERE {where}", params  # noqa: S608
++    ).fetchone()
++    return int(total)
++
++
++def _open_cost_incident(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:
++    """De nieuwste aanroep van deze productie die meer kostte dan zijn schatting, als een mens daarna nog geen nieuwe
++    versie van de instellingen heeft vastgelegd (logregel ``job.config_added`` ná ``ledger.call_finished``)."""
++    incident = conn.execute(
++        "SELECT id, estimated_cost_micros, cost_micros FROM provider_calls WHERE job_id = ?"
++        " AND cost_micros IS NOT NULL AND cost_micros > estimated_cost_micros ORDER BY id DESC LIMIT 1",
++        (job_id,),
++    ).fetchone()
++    if incident is None:
++        return None
++    (finished_event,) = conn.execute(
++        "SELECT COALESCE(MAX(id), 0) FROM events WHERE action = 'ledger.call_finished'"
++        " AND subject_type = 'provider_call' AND subject_id = ?",
++        (incident["id"],),
++    ).fetchone()
++    (config_event,) = conn.execute(
++        "SELECT COALESCE(MAX(id), 0) FROM events WHERE action = 'job.config_added' AND subject_type = 'job'"
++        " AND subject_id = ?",
++        (job_id,),
++    ).fetchone()
++    return None if config_event > finished_event else incident
++
++
++def _rejected_row(conn: sqlite3.Connection, project_id: int, request_hash: str) -> sqlite3.Row | None:
++    return conn.execute(
++        "SELECT * FROM provider_calls WHERE project_id = ? AND request_hash = ? AND status = 'rejected'"
++        " ORDER BY id DESC LIMIT 1",
++        (project_id, request_hash),
++    ).fetchone()
++
++
++# ----------------------------------------------------------------------------
++# Intern: afronden
++# ----------------------------------------------------------------------------
++
++
++def _finish_values(result: Any) -> dict[str, Any]:
++    """De vorm van een ``CallFinish`` (dezelfde regels als de CHECK's van ``provider_calls``)."""
++    if not isinstance(result, CallFinish):
++        raise ValidationError("finish_call verwacht een CallFinish.")
++    if not isinstance(result.status, str) or result.status not in FINISH_OUTCOMES:
++        raise ValidationError(
++            f"Een aanroep eindigt als {', '.join(FINISH_OUTCOMES)}; niet {_shown(result.status)}."
++        )
++    allowed = FINISH_OUTCOMES[result.status]
++    if not isinstance(result.outcome, str) or result.outcome not in allowed:
++        raise ValidationError(
++            f"Bij status {result.status!r} hoort de uitkomst {', '.join(allowed)}; niet {_shown(result.outcome)}."
++        )
++    if not isinstance(result.failure_kind, str) or (result.failure_kind and result.failure_kind not in CALL_FAILURE_KINDS):
++        raise ValidationError(f"Onbekende soort fout (failure_kind): {_shown(result.failure_kind)}.")
++    if result.failure_kind and result.outcome not in ("error", "interrupted"):
++        raise ValidationError("Een soort fout (failure_kind) hoort alleen bij de uitkomst 'error' of 'interrupted'.")
++    possibly_paid = _bool(result.possibly_paid, "possibly_paid")
++    if result.status == "unknown_outcome" and not possibly_paid:
++        raise ValidationError("Een aanroep met een onbekende afloop is mogelijk betaald (possibly_paid=True).")
++    served = _text(result.served_model, "Het model dat antwoordde (served_model)", max_length=_MAX_NAME_LENGTH)
++    if result.status == "succeeded" and not served.strip():
++        raise ValidationError("Een geslaagde aanroep noemt het model dat antwoordde (served_model).")
++    for name, what in (
++        ("stop_reason", "stop_reason"),
++        ("stop_detail", "stop_detail"),
++        ("provider_request_id", "provider_request_id"),
++        ("provider_response_id", "provider_response_id"),
++        ("model_stage", "model_stage"),
++        ("retirement_time", "retirement_time"),
++        ("sdk", "sdk"),
++    ):
++        _text(getattr(result, name), f"De waarde van {what}")
++    if not is_sqlite_integer(result.sdk_retries) or result.sdk_retries < 0:
++        raise ValidationError(f"sdk_retries is een geheel getal van 0 of meer; niet {_shown(result.sdk_retries)}.")
++    if result.cost_micros is not None and (not is_sqlite_integer(result.cost_micros) or result.cost_micros < 0):
++        raise ValidationError(
++            f"De kosten zijn een geheel aantal micro-dollars (0 of meer) of onbekend (None); niet"
++            f" {_shown(result.cost_micros)}."
++        )
++    if result.image is not None:
++        if not isinstance(result.image, bytes) or not result.image:
++            raise ValidationError("Een beeld in een antwoord bestaat uit bytes en is niet leeg.")
++        if result.outcome != "image":
++            raise ValidationError("Alleen een aanroep met uitkomst 'image' bewaart een beeld.")
++    elif result.outcome == "image":
++        raise ValidationError("Een aanroep met uitkomst 'image' heeft het beeld nodig (image).")
++    if not isinstance(result.image_ext, str) or (result.image_ext and result.image_ext not in _IMAGE_EXTENSIONS):
++        raise ValidationError(f"Onbekende extensie van een beeld: {_shown(result.image_ext)}.")
++    answered = result.status in ("succeeded", "rejected") or (result.status == "failed" and result.outcome != "error")
++    return {
++        # Een antwoord kwam binnen, maar de kosten zijn onbekend: dan telt de schatting (ontwerp §4.2).
++        "possibly_paid": possibly_paid or (answered and result.cost_micros is None),
++        "response": _json_object(result.response, "Het antwoord (response)"),
++        "error": _json_object(result.error, "De fout (error)"),
++        "usage": _json_object(result.usage, "Het verbruik (usage)"),
++    }
++
++
++def _record_finish(conn: sqlite3.Connection, row: sqlite3.Row, *, actor: str) -> None:
++    """De logregels bij het afronden: ``ledger.call_finished`` en eventueel ``ledger.model_switched``."""
++    over = row["cost_micros"] is not None and row["cost_micros"] > row["estimated_cost_micros"]
++    record_event(
++        conn,
++        project_id=row["project_id"],
++        action="ledger.call_finished",
++        subject_type="provider_call",
++        subject_id=row["id"],
++        details={
++            "job_id": row["job_id"],
++            "step_run_id": row["step_run_id"],
++            "status": row["status"],
++            "outcome": row["outcome"],
++            "failure_kind": row["failure_kind"],
++            "possibly_paid": bool(row["possibly_paid"]),
++            "requested_model": row["requested_model"],
++            "served_model": row["served_model"],
++            "is_fallback": bool(row["is_fallback"]),
++            "estimated_cost_micros": row["estimated_cost_micros"],
++            "cost_micros": row["cost_micros"],
++            "cost_over_estimate": over,
++            "response_sha256": row["response_sha256"],
++        },
++        actor=actor,
++    )
++    if row["is_fallback"]:
++        reason = _loaded(row["fallback_reason"])
++        previous = conn.execute(
++            "SELECT provider, requested_model FROM provider_calls WHERE id = ?", (row["fallback_of_call_id"],)
++        ).fetchone()
++        record_event(
++            conn,
++            project_id=row["project_id"],
++            action="ledger.model_switched",
++            subject_type="provider_call",
++            subject_id=row["id"],
++            details={
++                "job_id": row["job_id"],
++                "role": row["role"],
++                "from": previous["requested_model"] if previous else str(reason.get("from_model", "")),
++                "from_provider": previous["provider"] if previous else "",
++                "to": row["requested_model"],
++                "to_provider": row["provider"],
++                "served_model": row["served_model"],
++                "reason_kind": reason.get("reason_kind", ""),
++                "reason_error": reason.get("reason_error", ""),
++                "reason_status": reason.get("reason_status"),
++                "previous_call_id": row["fallback_of_call_id"],
++                "call_id": row["id"],
++            },
++            actor=actor,
++        )
++    if served_model_differs(row["requested_model"], row["served_model"]):
++        record_event(
++            conn,
++            project_id=row["project_id"],
++            action="ledger.model_switched",
++            subject_type="provider_call",
++            subject_id=row["id"],
++            details={
++                "job_id": row["job_id"],
++                "role": row["role"],
++                "from": row["requested_model"],
++                "to": row["served_model"],
++                "served_model": row["served_model"],
++                "reason_kind": "served_model_differs",
++                "reason_error": "",
++                "previous_call_id": None,
++                "call_id": row["id"],
++            },
++            actor=actor,
++        )
++
++
++def _file_users(conn: sqlite3.Connection, sha256: str, ext: str) -> dict[int, dict[str, list[int]]]:
++    """Per project de beelden en aanroepen die dit bestand al gebruikten (vóór deze aanroep)."""
++    users: dict[int, dict[str, list[int]]] = {}
++    for row in conn.execute("SELECT id, project_id FROM images WHERE sha256 = ? AND file_ext = ? ORDER BY id",
++                            (sha256, ext)):
++        users.setdefault(row["project_id"], {"images": [], "calls": []})["images"].append(row["id"])
++    for row in conn.execute(
++        "SELECT id, project_id FROM provider_calls WHERE response_sha256 = ? AND response_ext = ? ORDER BY id",
++        (sha256, ext),
++    ):
++        users.setdefault(row["project_id"], {"images": [], "calls": []})["calls"].append(row["id"])
++    return users
++
++
++def _record_repairs(conn: sqlite3.Connection, stored: StoredFile, users: dict[int, dict[str, list[int]]], *,
++                    actor: str) -> None:
++    """Het bestand was er al maar beschadigd, en is nu hersteld met precies dezelfde bytes: een regel
++    ``file.repaired`` in elk project dat het al gebruikte (zoals bij een import van een beeld). Wie het nog niet
++    gebruikte, krijgt geen regel."""
++    for project_id, used in sorted(users.items()):
++        subject_type, subject_id = ("provider_call", used["calls"][0]) if used["calls"] else ("image", used["images"][0])
++        record_file_repair(
++            conn,
++            project_id=project_id,
++            sha256=stored.sha256,
++            file_ext=stored.ext,
++            problem=stored.repaired_from,
++            subject_type=subject_type,
++            subject_id=subject_id,
++            details={"image_ids": used["images"], "call_ids": used["calls"]},
++            actor=actor,
++        )
++
++
++# ----------------------------------------------------------------------------
++# Intern: lezen
++# ----------------------------------------------------------------------------
++
++
++def _summary(conn: sqlite3.Connection, where: str, params: tuple) -> CostSummary:
++    row = conn.execute(
++        "SELECT COALESCE(SUM(k.counted_cost_micros), 0),"
++        " COALESCE(SUM(CASE WHEN k.status IN ('started', 'unknown_outcome') THEN k.counted_cost_micros ELSE 0 END), 0),"
++        " COUNT(*), COALESCE(SUM(k.is_mock = 1), 0), COALESCE(SUM(k.is_mock = 0), 0),"
++        f" COALESCE(SUM(k.status = 'unknown_outcome'), 0) FROM provider_call_costs AS k WHERE {where}",  # noqa: S608
++        params,
++    ).fetchone()
++    return CostSummary(*(int(value) for value in row))
++
++
++def _call_row(conn: sqlite3.Connection, call_id: int) -> sqlite3.Row:
++    return _fetch(conn, "provider_calls", call_id, "Aanroep")
++
++
++def _fetch(conn: sqlite3.Connection, table: str, row_id: Any, what: str) -> sqlite3.Row:
++    row_id = _require_id(row_id, what)
++    row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
++    if row is None:
++        raise NotFoundError(f"{what} {row_id} bestaat niet.")
++    return row
++
++
++def _record(row: sqlite3.Row) -> CallRecord:
++    return CallRecord(
++        id=row["id"],
++        project_id=row["project_id"],
++        job_id=row["job_id"],
++        step_run_id=row["step_run_id"],
++        job_config_id=row["job_config_id"],
++        role=row["role"],
++        kind=row["kind"],
++        provider=row["provider"],
++        endpoint=row["endpoint"],
++        is_mock=bool(row["is_mock"]),
++        requested_model=row["requested_model"],
++        served_model=row["served_model"],
++        is_fallback=bool(row["is_fallback"]),
++        fallback_of_call_id=row["fallback_of_call_id"],
++        fallback_reason=_loaded(row["fallback_reason"]),
++        idempotency_key=row["idempotency_key"],
++        attempt_no=row["attempt_no"],
++        request_hash=row["request_hash"],
++        request=_loaded(row["request"]),
++        settings=_loaded(row["settings"]),
++        status=row["status"],
++        outcome=row["outcome"],
++        failure_kind=row["failure_kind"],
++        possibly_paid=bool(row["possibly_paid"]),
++        response=_loaded(row["response"]),
++        response_sha256=row["response_sha256"],
++        response_ext=row["response_ext"],
++        response_bytes=row["response_bytes"],
++        stop_reason=row["stop_reason"],
++        stop_detail=row["stop_detail"],
++        provider_request_id=row["provider_request_id"],
++        provider_response_id=row["provider_response_id"],
++        error=_loaded(row["error"]),
++        sdk_retries=row["sdk_retries"],
++        model_stage=row["model_stage"],
++        retirement_time=row["retirement_time"],
++        sdk=row["sdk"],
++        usage=_loaded(row["usage"]),
++        estimated_cost_micros=row["estimated_cost_micros"],
++        cost_micros=row["cost_micros"],
++        currency=row["currency"],
++        price_ref=row["price_ref"],
++        started_at=row["started_at"],
++        finished_at=row["finished_at"],
++    )
++
++
++def _loaded(text: str | None) -> dict:
++    try:
++        value = json.loads(text) if text else {}
++    except ValueError:
++        return {}
++    return value if isinstance(value, dict) else {}
++
++
++# ----------------------------------------------------------------------------
++# Intern: invoer controleren
++# ----------------------------------------------------------------------------
++
++
++def _shown(value: Any) -> str:
++    """Een waarde in een melding: als ``repr`` (zo komt een half teken nooit rauw in een melding), ingekort."""
++    text = repr(value)
++    return text if len(text) <= 60 else text[:57] + "..."
++
++
++def _require_id(value: Any, what: str) -> int:
++    """Een nummer om mee te zoeken: wat geen geheel getal is dat SQLite kan bewaren, bestaat niet."""
++    if not is_sqlite_integer(value):
++        raise NotFoundError(f"{what} {_shown(value)} bestaat niet.")
++    return int(value)
++
++
++def _positive_id(value: Any, what: str) -> int:
++    if not is_sqlite_integer(value) or value < 1:
++        raise ValidationError(f"{what} is een geheel getal van 1 of meer; niet {_shown(value)}.")
++    return int(value)
++
++
++def _bool(value: Any, what: str) -> bool:
++    if not isinstance(value, bool):
++        raise ValidationError(f"{what} is True of False; niet {_shown(value)}.")
++    return value
++
++
++def _storable(text: str) -> bool:
++    try:
++        text.encode("utf-8")
++    except UnicodeEncodeError:
++        return False
++    return True
++
++
++def _text(value: Any, what: str, *, required: bool = False, max_length: int = _MAX_TEXT_LENGTH) -> str:
++    """Tekst die de database kan bewaren (geen half teken), niet te lang; ``required``: niet leeg of alleen
++    witruimte. De tekst blijft zoals hij is: er wordt niets stil weggehaald."""
++    if not isinstance(value, str):
++        raise ValidationError(f"{what} is tekst; niet {_shown(value)}.")
++    if not _storable(value):
++        raise ValidationError(f"{what} bevat een half teken (een los surrogaat) en kan niet worden bewaard.")
++    if required and not value.strip():
++        raise ValidationError(f"{what} mag niet leeg zijn.")
++    if len(value) > max_length:
++        raise ValidationError(f"{what} mag hooguit {max_length} tekens lang zijn.")
++    return value
++
++
++def _actor(value: Any) -> str:
++    """Wie de aanroep vastlegt (meestal de runner, ``engine:...``): zichtbare tekst zonder stuurtekens."""
++    name = _text(value, "Wie dit vastlegt (actor)", required=True, max_length=_MAX_NAME_LENGTH)
++    if any(unicodedata.category(char) == "Cc" for char in name):
++        raise ValidationError("Wie dit vastlegt (actor) mag geen stuurtekens bevatten (zoals een regeleinde).")
++    if not any(unicodedata.category(char)[0] in "LNPS" for char in name):
++        raise ValidationError("Wie dit vastlegt (actor) heeft een naam met minstens één zichtbaar teken.")
++    return name
++
++
++def _hash(value: Any) -> str:
++    if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
++        raise ValidationError(f"De vingerafdruk van de vraag (request_hash) is 64 kleine hexadecimale tekens; niet"
++                              f" {_shown(value)}.")
++    return value
++
++
++def _models(models: Any) -> list[str]:
++    if isinstance(models, str | bytes) or not isinstance(models, Iterable):
++        raise ValidationError("models is een lijst met namen van modellen.")
++    names: list[str] = []
++    for model in models:
++        name = _text(model, "De naam van een model", required=True, max_length=_MAX_NAME_LENGTH)
++        if name not in names:
++            names.append(name)
++    return names
++
++
++def _optional_cap(value: Any, what: str) -> int | None:
++    if value is None:
++        return None
++    if not is_sqlite_integer(value) or value < 0:
++        raise ValidationError(f"{what} is een geheel aantal micro-dollars (0 of meer) of None; niet {_shown(value)}.")
++    return int(value)
++
++
++def _json_object(value: Any, what: str) -> str:
++    """Een JSON-object dat de database precies zo kan bewaren, in de vaste schrijfwijze: tekst als sleutels, geen
++    NaN of oneindig, geen half teken en niet dieper genest dan SQLite aankan (``MAX_JSON_DEPTH``)."""
++    if not isinstance(value, dict):
++        raise ValidationError(f"{what} is een JSON-object (een dict).")
++    too_deep = f"{what} is te diep genest: hooguit {MAX_JSON_DEPTH} lijsten en objecten in elkaar."
++    try:
++        text = canonical_json(value)
++    except RecursionError:
++        raise ValidationError(too_deep) from None
++    except (TypeError, ValueError):
++        raise ValidationError(f"{what} is geen geldige JSON (bijvoorbeeld NaN, bytes of een verzameling).") from None
++    if not _storable(text):
++        raise ValidationError(f"{what} bevat een half teken (een los surrogaat) en kan niet worden bewaard.")
++    waiting: list[tuple[Any, int]] = [(value, 1)]
++    while waiting:  # geen lus mogelijk: canonical_json weigert een waarde die zichzelf bevat
++        item, depth = waiting.pop()
++        if isinstance(item, dict | list | tuple) and depth > MAX_JSON_DEPTH:
++            raise ValidationError(too_deep)
++        if isinstance(item, dict):
++            for key, inner in item.items():
++                if not isinstance(key, str):
++                    raise ValidationError(f"{what} heeft alleen tekst als sleutels (niet {_shown(key)}).")
++                waiting.append((inner, depth + 1))
++        elif isinstance(item, list | tuple):
++            waiting.extend((inner, depth + 1) for inner in item)
++    return text
++
++
++def _refusal(exc: sqlite3.IntegrityError) -> ValidationError:
++    """De database weigerde (een trigger of CHECK van migratie 0006). De melding van een trigger is al Nederlands
++    en begint met de tabel; die gaat naar achteren."""
++    text = str(exc)
++    match = _REFUSAL_RE.fullmatch(text)
++    if match and match.group(1) != "CHECK constraint failed":
++        message = match.group(2).rstrip(".")
++        return ValidationError(f"{message[:1].upper()}{message[1:]} (geweigerd door de database, {match.group(1)}).")
++    return ValidationError(f"De database weigert deze wijziging ({text}). Er is niets vastgelegd.")
++
++
++def _execute(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> sqlite3.Cursor:
++    """Een schrijfopdracht; een weigering van de database wordt een ``ValidationError``, nooit een kale
++    ``sqlite3.IntegrityError``."""
++    try:
++        return conn.execute(sql, params)
++    except sqlite3.IntegrityError as exc:
++        raise _refusal(exc) from exc
+diff --git a/src/kinderboek/core/production.py b/src/kinderboek/core/production.py
+index 3bf7357..6aa9634 100644
+--- a/src/kinderboek/core/production.py
++++ b/src/kinderboek/core/production.py
+@@ -35,12 +35,14 @@ from __future__ import annotations
+ import json
+ import re
+ import sqlite3
++import unicodedata
+ from collections.abc import Iterable
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta, timezone
+ from typing import Any
+ 
+ from ._shared import archive_choice, clean_text, record_event, require_bool, require_editable, require_project
++from ._shared import storable_json
+ from .canonical import canonical_json, sha256_text
+ from .db import FENCE_LOST_MESSAGE, Database, is_sqlite_integer, utc_now
+ from .errors import ConflictError, NotFoundError, ValidationError
+@@ -73,8 +75,9 @@ RUN_END_STATUSES: tuple[str, ...] = ("succeeded", "failed", "blocked", "waiting_
+ STALE_FROM_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "blocked", "waiting_input"})
+ 
+ #: De vorm van een tijdstip, precies zoals ``utc_now`` het schrijft. Tijdstippen worden als tekst vergeleken;
+-#: een andere vorm zou dus verkeerd vergelijken.
+-_MOMENT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
++#: een andere vorm zou dus verkeerd vergelijken. Alleen de cijfers 0-9: ``\d`` laat ook andere cijfers door
++#: (bijvoorbeeld Arabisch-Indische), die als tekst anders vergelijken (bevinding C1-m2).
++_MOMENT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
+ _MOMENT_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+ _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+ _SCENE_SCOPE_RE = re.compile(r"scene:([1-9][0-9]*)")
+@@ -598,6 +601,7 @@ class ProductionService:
+             previous_owner = job["lease_owner"]
+             if job["status"] == "running" and _lease_expired(job, now_text):
+                 _recover_job_in(conn, job, actor=owner)
++                job = _job_row(conn, job["id"])  # de stand na het herstel: 'queued' (bevinding C1-m5)
+             leasable = ", ".join("?" * len(LEASABLE_JOB_STATUSES))
+             cursor = _execute(
+                 conn,
+@@ -1947,14 +1951,33 @@ def _runner(value: Any, what: str) -> str:
+ 
+ 
+ def _is_engine(name: str) -> bool:
+-    # De database vergelijkt met LIKE 'engine:%', en LIKE negeert hoofdletters; hier dus ook.
+-    return name.lower().startswith(ENGINE_ACTOR_PREFIX)
++    # De database vergelijkt met LIKE 'engine:%', en LIKE negeert hoofdletters; hier dus ook. Wat een lezer niet
++    # ziet, telt niet mee: ook 'engine:' achter een opmaak- of stuurteken is de engine (bevinding C1-m1).
++    return _visible(name).lower().startswith(ENGINE_ACTOR_PREFIX)
++
++
++def _visible(name: str) -> str:
++    """De naam zoals een lezer hem ziet: zonder opmaak- en stuurtekens, spaties en losse accenten."""
++    return "".join(char for char in name if unicodedata.category(char)[0] not in "CZM")
++
++
++def _check_person(name: str, what: str) -> None:
++    """Een mens met naam (bevinding C1-m1; dezelfde regel als ``books._person``): te bewaren, zonder stuurtekens
++    en met minstens één zichtbaar teken (een letter, cijfer, leesteken of symbool)."""
++    if not storable_json(name):
++        raise ValidationError(f"{what} bevat een teken dat niet kan worden opgeslagen (een half teken).")
++    if any(unicodedata.category(char) == "Cc" for char in name):
++        raise ValidationError(f"{what} mag geen stuurtekens bevatten (zoals een regeleinde of tab).")
++    if not any(unicodedata.category(char)[0] in "LNPS" for char in name):
++        raise ValidationError(f"{what} moet een naam hebben met minstens één zichtbaar teken.")
+ 
+ 
+ def _human(value: Any, what: str) -> str:
+     name = _text(value, what, required=True, max_length=_MAX_NAME_LENGTH)
++    _check_person(name, what)
+     if _is_engine(name):
+-        raise ValidationError(f"{what} moet een mens zijn, met naam; de engine ('{name}') kan dit niet.")
++        shown = _shown(_visible(name))
++        raise ValidationError(f"{what} moet een mens zijn, met naam; de engine ('{shown}') kan dit niet.")
+     return name
+ 
+ 
+@@ -1963,9 +1986,11 @@ def _approver(value: Any, mode: str, budget: int) -> str:
+     name = _text(value, "Wie betaalde aanroepen goedkeurt", max_length=_MAX_NAME_LENGTH)
+     if not name:
+         return ""
++    _check_person(name, "Wie betaalde aanroepen goedkeurt")
+     if _is_engine(name):
+         raise ValidationError(
+-            f"Betaalde aanroepen goedkeuren kan alleen een mens, met naam; de engine ('{name}') niet."
++            f"Betaalde aanroepen goedkeuren kan alleen een mens, met naam; de engine ('{_shown(_visible(name))}')"
++            " niet."
+         )
+     if mode != "live":
+         raise ValidationError(
+diff --git a/src/kinderboek/engine/context.py b/src/kinderboek/engine/context.py
+index c663207..87b341f 100644
+--- a/src/kinderboek/engine/context.py
++++ b/src/kinderboek/engine/context.py
+@@ -22,6 +22,7 @@ from __future__ import annotations
+ import json
+ import math
+ import re
++import unicodedata
+ from collections.abc import Callable, Mapping, Sequence
+ from dataclasses import dataclass, field, fields
+ from typing import TYPE_CHECKING, Any, Protocol
+@@ -107,6 +108,8 @@ _JOB_TRANSITIONS = ("", "awaiting_human_review", "completed")
+ _STEP_NEEDS_HUMAN_CAUSES = ("stop_human", "theme_doubt")
+ #: Het grootste id dat de database kan bewaren.
+ _MAX_ID = 2**63 - 1
++#: Zo diep (lijsten en objecten in elkaar) bewaart SQLite JSON nog (``json_valid``); dieper niet (CTX-M5).
++_MAX_JSON_DEPTH = 1000
+ 
+ 
+ # ----------------------------------------------------------------------------
+@@ -682,8 +685,10 @@ def _storable_text(text: str) -> bool:
+ 
+ def _is_engine_name(name: str) -> bool:
+     """Is dit de engine? Dezelfde regel als de database (``NOT LIKE 'engine:%'``, migratie 0006): ``LIKE``
+-    maakt geen verschil tussen hoofdletters en kleine letters (controle-CTX, F4)."""
+-    return name.lower().startswith(taxonomy.ENGINE_ACTOR_PREFIX)
++    maakt geen verschil tussen hoofdletters en kleine letters (controle-CTX, F4). Wat een lezer niet ziet (opmaak-
++    en stuurtekens, spaties, losse accenten), telt niet mee: ook 'engine:' daarachter is de engine (CTX-M4)."""
++    visible = "".join(char for char in name if unicodedata.category(char)[0] not in "CZM")
++    return visible.lower().startswith(taxonomy.ENGINE_ACTOR_PREFIX)
+ 
+ 
+ def _require_name(value: Any, what: str) -> str:
+@@ -757,24 +762,32 @@ def _check_json(value: Any, what: str) -> None:
+     database faalt dan pas later met een technische fout (controle-CTX, F6). En een sleutel die geen tekst is,
+     zet ``json`` stil om in tekst (``{1: "x"}`` wordt ``{"1": "x"}``), ook dieper in de waarde.
+     """
++    too_deep = (
++        f"{what} is te diep genest: hooguit {_MAX_JSON_DEPTH} lijsten en objecten in elkaar; dieper bewaart de"
++        " database niet (CTX-M5)."
++    )
+     try:
+         text = canonical_json(value)
+-    except (TypeError, ValueError, RecursionError):
++    except RecursionError:
++        raise ValidationError(too_deep) from None
++    except (TypeError, ValueError):
+         raise ValidationError(f"{what} is geen geldige JSON (bijvoorbeeld NaN, bytes of een verzameling).") from None
+     if not _storable_text(text):
+         raise ValidationError(f"{what} bevat een teken dat niet kan worden opgeslagen (een half teken).")
+-    waiting = [value]
++    waiting: list[tuple[Any, int]] = [(value, 1)]  # (waarde, hoe diep die ligt)
+     while waiting:  # geen lus mogelijk: canonical_json weigert een waarde die zichzelf bevat
+-        item = waiting.pop()
++        item, depth = waiting.pop()
++        if isinstance(item, Mapping | list | tuple) and depth > _MAX_JSON_DEPTH:
++            raise ValidationError(too_deep)
+         if isinstance(item, Mapping):
+             for key, inner in item.items():
+                 if not isinstance(key, str):
+                     raise ValidationError(
+                         f"{what} heeft alleen tekst als sleutels, ook dieper in de waarde (niet {key!r})."
+                     )
+-                waiting.append(inner)
++                waiting.append((inner, depth + 1))
+         elif isinstance(item, list | tuple):
+-            waiting.extend(item)
++            waiting.extend((inner, depth + 1) for inner in item)
+ 
+ 
+ def _check_roles(roles: Any, mode: str) -> dict[str, RoleConfig]:
+@@ -895,6 +908,16 @@ def _check_accepted_by(name: Any) -> None:
+         raise ValidationError("provisional_standards_accepted_by is de naam van een mens (of leeg).")
+     if not _storable_text(name):
+         raise ValidationError("provisional_standards_accepted_by bevat een teken dat niet kan worden opgeslagen.")
++    if not name:
++        return
++    # Dezelfde regel als voor andere mensen met naam (CTX-M4, zoals ``books._person``): geen stuurtekens en
++    # minstens één zichtbaar teken (een letter, cijfer, leesteken of symbool).
++    if any(unicodedata.category(char) == "Cc" for char in name):
++        raise ValidationError("provisional_standards_accepted_by mag geen stuurtekens bevatten (zoals een tab).")
++    if not any(unicodedata.category(char)[0] in "LNPS" for char in name):
++        raise ValidationError(
++            "provisional_standards_accepted_by is de naam van een mens, met minstens één zichtbaar teken (of leeg)."
++        )
+     if _is_engine_name(name):
+         raise ValidationError("Alleen een mens aanvaardt voorlopige standaarden, niet de engine.")
+ 
+diff --git a/src/kinderboek/engine/providers.py b/src/kinderboek/engine/providers.py
+new file mode 100644
+index 0000000..34d77cf
+--- /dev/null
++++ b/src/kinderboek/engine/providers.py
+@@ -0,0 +1,248 @@
++"""De providers van een productie, per rol: nep (mock) of echt (live) (ontwerp §4.8; pakket EF).
++
++Een proefproductie (``mock``) krijgt de nepdiensten van ``services/mock.py``: hun antwoorden komen van de
++mock-responders van de stappen (``MOCK_RESPONDERS``, pas geladen als een taak ze echt vraagt), hun storingen uit
++``config.mock["faults"]`` en hun kosten zijn verzonnen (``simulated_cost_micros``, MOCK). Een echte productie
++(``live``) krijgt de adapters van pakket SV2 (``services/claude.py`` en ``services/google_image.py``). Die worden
++pas geïmporteerd als een echte aanroep er een nodig heeft: zonder die modules (en zonder hun SDK's) werkt alles wat
++geen echte aanroep doet. Zolang een adapter niet gebouwd is, stopt een echte aanroep met ``internal_error``
++("adapter nog niet gebouwd"); er gaat nooit iets naar buiten zonder de controles van de gateway.
++
++Writer, editor, storyboard en vision gebruiken Anthropic; de illustrator gebruikt Google. Deze module maakt alleen
++providers; herhalen, wachten, een reservemodel, budget en het grootboek doet de gateway (``engine/gateway.py``).
++"""
++
++from __future__ import annotations
++
++import importlib
++from collections.abc import Callable, Iterator, Mapping
++from dataclasses import dataclass
++from types import MappingProxyType
++from typing import Any
++
++from kinderboek.core.errors import ValidationError
++from kinderboek.services.base import ImageProvider, TextProvider, VisionProvider
++from kinderboek.services.faults import FaultScript
++from kinderboek.services.mock import MockImageProvider, MockTextProvider, MockVisionProvider, Responder
++from kinderboek.services.pricing import PriceTable
++
++from .context import ROLES, GatewayError, JobConfig
++from .standards import StandardSet
++
++__all__ = [
++    "LIVE_ADAPTERS",
++    "MOCK_RESPONDERS",
++    "ROLE_KINDS",
++    "ProviderSet",
++    "build_provider_set",
++    "mock_responders",
++    "price_table",
++    "resolve_responder",
++]
++
++#: Welke soort aanroep elke rol doet (``provider_calls.kind``).
++ROLE_KINDS: Mapping[str, str] = MappingProxyType({
++    "writer": "text",
++    "editor": "text",
++    "storyboard": "text",
++    "illustrator": "image",
++    "vision": "vision",
++})
++
++#: Per taak de mock-responder als ``"module:functie"``; pas geladen als een stap die taak vraagt (ontwerp §4.8).
++MOCK_RESPONDERS: Mapping[str, str] = MappingProxyType({
++    "intake_judgement": "kinderboek.engine.intake:mock_judgement",
++    "story_concept": "kinderboek.engine.story:mock_concept",
++    "manuscript_write": "kinderboek.engine.story:mock_write",
++    "manuscript_revise": "kinderboek.engine.story:mock_write",
++    "editorial_review": "kinderboek.engine.story:mock_review",
++    "storyboard": "kinderboek.engine.storyboard:mock_storyboard",
++    "feedback_classify": "kinderboek.engine.feedback:mock_classify",
++    "image_qa": "kinderboek.engine.visualqa:mock_judge",
++    "reference_qa": "kinderboek.engine.visualqa:mock_judge",
++    "comparative_qa": "kinderboek.engine.visualqa:mock_judge",
++    "integral_qa": "kinderboek.engine.visualqa:mock_judge",
++})
++
++#: De echte adapters (pakket SV2) per (soort aanroep, dienst), als ``"module:klasse"``; lui geïmporteerd.
++LIVE_ADAPTERS: Mapping[tuple[str, str], str] = MappingProxyType({
++    ("text", "anthropic"): "kinderboek.services.claude:ClaudeTextProvider",
++    ("vision", "anthropic"): "kinderboek.services.claude:ClaudeVisionProvider",
++    ("image", "google"): "kinderboek.services.google_image:GoogleImageProvider",
++})
++
++#: Alleen functies uit de engine kunnen een mock-responder zijn (een tekst uit de instellingen importeert zo nooit
++#: iets anders).
++_RESPONDER_PACKAGE = "kinderboek.engine."
++
++
++@dataclass(frozen=True)
++class ProviderSet:
++    """De provider van een rol en, als dat is ingesteld, het reservemodel (alleen na een technische storing)."""
++
++    primary: TextProvider | ImageProvider | VisionProvider
++    fallback: TextProvider | ImageProvider | VisionProvider | None
++
++
++def resolve_responder(dotted: str) -> Responder:
++    """De functie achter ``"module:functie"`` (een waarde van ``MOCK_RESPONDERS``).
++
++    ``LookupError`` (Nederlands) als de module of de functie nog niet bestaat: de stap die hem levert, is dan nog
++    niet gebouwd. ``ValueError`` als de tekst geen ``"kinderboek.engine.<module>:<functie>"`` is. Een andere fout bij
++    het importeren (een fout in de module zelf) gaat ongewijzigd door.
++    """
++    if not isinstance(dotted, str) or dotted.count(":") != 1:
++        raise ValueError(f"Een mock-responder heet 'module:functie'; niet {dotted!r}.")
++    module_name, function_name = dotted.split(":")
++    if not module_name.startswith(_RESPONDER_PACKAGE) or not function_name.isidentifier():
++        raise ValueError(
++            f"Een mock-responder is een functie uit {_RESPONDER_PACKAGE}<module>; {dotted!r} kan dat niet zijn."
++        )
++    try:
++        module = importlib.import_module(module_name)
++    except ModuleNotFoundError as exc:
++        missing = exc.name or ""
++        if missing and (module_name == missing or module_name.startswith(missing + ".")):
++            raise LookupError(
++                f"De mock-responder {dotted} bestaat nog niet: module {module_name} is nog niet gebouwd."
++            ) from None
++        raise  # de module bestaat, maar iets wat zij importeert niet: een echte fout
++    function = getattr(module, function_name, None)
++    if function is None:
++        raise LookupError(f"De mock-responder {dotted} bestaat nog niet: {module_name} heeft geen {function_name}.")
++    if not callable(function):
++        raise LookupError(f"De mock-responder {dotted} is geen functie.")
++    return function
++
++
++class _LazyResponders(Mapping[str, Responder]):
++    """Taak -> responder, geladen bij het eerste gebruik. Een onbekende taak geeft ``KeyError`` (zodat
++    ``responders.get(taak)`` ``None`` geeft); een responder die nog niet gebouwd is een ``LookupError``."""
++
++    def __init__(self, table: Mapping[str, str]) -> None:
++        self._table = dict(table)
++        self._loaded: dict[str, Responder] = {}
++
++    def __getitem__(self, task: str) -> Responder:
++        if task not in self._table:
++            raise KeyError(task)
++        if task not in self._loaded:
++            self._loaded[task] = resolve_responder(self._table[task])
++        return self._loaded[task]
++
++    def __iter__(self) -> Iterator[str]:
++        return iter(self._table)
++
++    def __len__(self) -> int:
++        return len(self._table)
++
++    def __repr__(self) -> str:
++        return f"_LazyResponders({len(self._table)} taken, {len(self._loaded)} geladen)"
++
++
++def mock_responders() -> Mapping[str, Responder]:
++    """De mock-responders van ``MOCK_RESPONDERS``, lui geladen."""
++    return _LazyResponders(MOCK_RESPONDERS)
++
++
++def price_table(standards: StandardSet) -> PriceTable | None:
++    """De prijstabel uit de standaard ``pricing`` van deze productie (het hele bestand, ST-M8), of ``None`` als de
++    productie geen prijzen heeft vastgelegd."""
++    if not isinstance(standards, StandardSet):
++        raise TypeError("price_table verwacht een StandardSet.")
++    if "pricing" not in standards.standards:
++        return None
++    standard = standards.get("pricing")
++    try:
++        return PriceTable.from_dict({
++            "key": standard.key,
++            "version": standard.version,
++            "status": standard.status,
++            "source": standard.source,
++            "data": standard.data,
++        })
++    except ValueError as exc:
++        raise GatewayError(f"De prijzen van standaard pricing@{standard.version} zijn niet te lezen: {exc}") from None
++
++
++def build_provider_set(config: JobConfig, role: str, *, standards: StandardSet, env: Mapping[str, str]) -> ProviderSet:
++    """De providers van één rol volgens de instellingen.
++
++    Mock: ``Mock*Provider`` met de responders van ``MOCK_RESPONDERS``, de storingen uit ``config.mock['faults']``
++    en de verzonnen kosten ``config.mock['simulated_cost_micros']``. Live: de adapter van SV2 (lui geïmporteerd,
++    met de prijzen uit de standaard ``pricing``); ontbreekt de module, dan ``GatewayError`` ("adapter nog niet
++    gebouwd", ``internal_error``). Een echte adapter weigert zelf te starten zonder schakelaar en sleutel: de gateway
++    vraagt de providers daarom pas op na zijn eigen controles.
++    """
++    if not isinstance(config, JobConfig):
++        raise TypeError("build_provider_set verwacht een JobConfig.")
++    if role not in ROLES:
++        raise GatewayError(f"Onbekende rol: {role!r}. Rollen: {', '.join(ROLES)}.")
++    if not isinstance(standards, StandardSet):
++        raise TypeError("build_provider_set verwacht de standaarden van de productie (StandardSet).")
++    if not isinstance(env, Mapping):
++        raise TypeError("build_provider_set verwacht de omgeving als woordenboek.")
++    role_config = config.roles[role]
++    kind = ROLE_KINDS[role]
++    targets = [(role_config.provider, role_config.model)]
++    if role_config.fallback_provider:
++        targets.append((role_config.fallback_provider, role_config.fallback_model))
++    if config.mode == "mock":
++        try:
++            faults = FaultScript.from_config(config.mock["faults"])
++        except ValueError as exc:
++            raise GatewayError(f"De gescripte storingen (mock['faults']) kloppen niet: {exc}") from None
++        cost = config.mock["simulated_cost_micros"]
++        responders = mock_responders()
++        made = [_mock_provider(kind, model, responders, faults, cost) for _provider, model in targets]
++    else:
++        prices = price_table(standards)
++        if prices is None:
++            raise GatewayError("Een echte productie heeft de standaard pricing nodig; deze productie heeft hem niet.")
++        made = [_live_adapter(kind, provider, model, role_config, prices, env) for provider, model in targets]
++    return ProviderSet(primary=made[0], fallback=made[1] if len(made) > 1 else None)
++
++
++def _mock_provider(kind: str, model: str, responders: Mapping[str, Responder], faults: FaultScript,
++                   cost: int) -> TextProvider | ImageProvider | VisionProvider:
++    if kind == "text":
++        return MockTextProvider(model=model, responders=responders, faults=faults, simulated_cost_micros=cost)
++    if kind == "vision":
++        return MockVisionProvider(model=model, responders=responders, faults=faults, simulated_cost_micros=cost)
++    return MockImageProvider(model=model, faults=faults, simulated_cost_micros=cost)
++
++
++def _live_adapter(kind: str, provider: str, model: str, role_config: Any, prices: PriceTable,
++                  env: Mapping[str, str]) -> TextProvider | ImageProvider | VisionProvider:
++    dotted = LIVE_ADAPTERS.get((kind, provider))
++    if dotted is None:
++        raise GatewayError(f"Er is geen echte adapter voor {kind}-aanroepen bij {provider!r}.")
++    adapter = _adapter_class(dotted)
++    if kind == "image":
++        return adapter(model=model, prices=prices, env=env)
++    return adapter(model=model, prices=prices, env=env, max_tokens=role_config.max_tokens, effort=role_config.effort)
++
++
++def _adapter_class(dotted: str) -> Callable[..., Any]:
++    module_name, class_name = dotted.split(":")
++    try:
++        module = importlib.import_module(module_name)
++    except ModuleNotFoundError as exc:
++        missing = exc.name or ""
++        if missing and (module_name == missing or module_name.startswith(missing + ".")):
++            raise GatewayError(
++                f"De echte adapter {dotted} is nog niet gebouwd (pakket SV2): adapter nog niet gebouwd."
++            ) from None
++        raise GatewayError(
++            f"De echte adapter {dotted} kan niet laden: {missing or 'een module'} ontbreekt."
++        ) from None
++    adapter = getattr(module, class_name, None)
++    if adapter is None:
++        raise GatewayError(f"De echte adapter {dotted} is nog niet gebouwd: adapter nog niet gebouwd.")
++    return adapter
++
++
++def _check_standards(standards: Any) -> StandardSet:
++    if not isinstance(standards, StandardSet):
++        raise ValidationError("De standaarden van een productie zijn een StandardSet.")
++    return standards
+diff --git a/src/kinderboek/services/pricing.py b/src/kinderboek/services/pricing.py
+index aad8159..05089d0 100644
+--- a/src/kinderboek/services/pricing.py
++++ b/src/kinderboek/services/pricing.py
+@@ -8,10 +8,19 @@ rekent; ze bevat zelf geen prijzen. ``PriceTable.from_dict`` krijgt het **hele b
+ ``{"version": s.version, **s.data}``: die vorm weigert de lader (bevinding ST-M8). Een vaste rekenregel staat
+ wel hier: wat een token uit de prompt-cache kost ten opzichte van de invoerprijs (spec 04 §3.1, VERIFIED).
+ 
+-Een schatting (``estimate_*_micros``) is een **bovengrens**: de gateway reserveert hem vóór de aanroep tegen het
+-budget. Ontbreekt een prijs die nodig is, dan weigert de schatting (``ValueError``) in plaats van te raden; de
++Een schatting (``estimate_*_micros``) is bedoeld als **bovengrens**: de gateway reserveert hem vóór de aanroep tegen
++het budget. Ontbreekt een prijs die nodig is, dan weigert de schatting (``ValueError``) in plaats van te raden; de
+ gateway gebruikt dan het plafond van een mens (``max_price_micros``) of stopt (ontwerp §6.3, ``PriceUnknown``).
+ 
++**Een aanname, geen bewezen grens** (bevinding SV1-F5). Het deel voor de invoer rekent met UTF-8-bytes / 3 tokens; dat
++de tokenizer van een model nooit meer tokens maakt, is niet nagemeten (spec 04 noemt geen bovengrens per teken). De
++uitvoer is wel begrensd, maar alleen als de adapter niet meer vraagt dan de schatting aanneemt. De gateway
++(``engine/gateway.py``) dwingt de grens daarom zelf af: hij verlaagt ``max_tokens`` tot het maximum van de rol, rekent
++een beoordeling met de ``max_tokens`` van de rol als dat meer is dan ``VISION_OUTPUT_TOKENS``, vraagt één beeld van
++het gevraagde formaat, en behandelt werkelijke kosten boven de schatting als een blokkerend incident: de aanroep
++wordt naar waarheid vastgelegd en er gaat geen betaalde aanroep van die productie meer uit tot een mens de
++instellingen opnieuw vastlegt.
++
+ Hoe de bovengrens is opgebouwd:
+ 
+ - invoer: (UTF-8-bytes van alle tekst) / 3, naar boven afgerond, plus een vaste ruimte voor de verpakking van de
+@@ -56,8 +65,11 @@ IMAGE_TOKENS_BOUND = 4784
+ VISION_OUTPUT_TOKENS = 4096
+ 
+ #: Prompt-cache ten opzichte van de invoerprijs, in tienden (spec 04 §3.1, VERIFIED): schrijven 1,25× (5 minuten) of
+-#: 2× (1 uur); lezen 0,05× bij Opus 5.5 en Sonnet 5.5. De prijstabel heeft per model geen cachetarief, dus deze
+-#: module rekent voorzichtig: schrijven 2× en lezen 0,1× (nooit lager dan wat de provider rekent).
++#: 2× (1 uur); lezen 0,05× bij Opus 5.5 en Sonnet 5.5. De prijstabel (``pricing@0.1``) heeft per model geen
++#: cachetarief, en ``PriceTable.from_dict`` kent zo'n sleutel ook niet; deze module rekent daarom voor elk model
++#: voorzichtig: schrijven 2× en lezen 0,1×. Voor Opus en Sonnet 5.5 is gelezen cache zo twee keer zo duur als wat
++#: Anthropic rekent (0,05×): de kosten komen hoger uit, nooit lager (bevinding SV1-F6). Komt er een cachetarief per
++#: model in de standaard, dan hoort het hier van daaruit te komen.
+ CACHE_WRITE_TENTHS = 20
+ CACHE_READ_TENTHS = 1
+ 
+@@ -284,7 +296,11 @@ def _input_bound_micros(price: Price, tokens: int) -> int:
+ 
+ 
+ def estimate_text_micros(price: Price, request: TextRequest) -> int:  # bovengrens: invoer (tekens / 3) + max_tokens
+-    """Bovengrens van de kosten van een tekstvraag."""
++    """Bovengrens van de kosten van een tekstvraag: invoer (UTF-8-bytes / 3, een aanname) plus ``request.max_tokens``.
++
++    De invoer van bytes / 3 tokens is een aanname, geen bewezen grens (bevinding SV1-F5); de gateway rekent de
++    werkelijke kosten na en stopt betaalde aanroepen als ze hoger uitkomen (zie de uitleg bovenaan).
++    """
+     if not isinstance(price, Price) or not isinstance(request, TextRequest):
+         raise TypeError("estimate_text_micros verwacht een Price en een TextRequest.")
+     schema = canonical_json(request.json_schema) if request.json_schema is not None else ""
+@@ -338,6 +354,11 @@ def actual_micros(price: Price, usage: Usage, *, image_size: str = "") -> int:
+     uitvoerprijs. Bij een beeld (``image_size`` gezet) telt de uitvoer als het hoogste van: aantal beelden × prijs
+     per beeld, en uitvoertokens × uitvoerprijs (de beeldtokens zitten in de prijs per beeld; meer uitvoertokens,
+     bijvoorbeeld denken, tellen dan ook). ``ValueError`` als er verbruik is waarvoor de tabel geen prijs heeft.
++
++    De cachefactoren zijn voorzichtig en gelden voor elk model, omdat de prijstabel geen cachetarief per model heeft
++    (bevinding SV1-F6): schrijven 2× (ook voor de cache van 5 minuten, die 1,25× kost) en lezen 0,1×, terwijl
++    Anthropic voor Opus 5.5 en Sonnet 5.5 0,05× rekent (spec 04 §3.1, VERIFIED). De uitkomst is daar dus hoger dan
++    de rekening, nooit lager.
+     """
+     if not isinstance(price, Price) or not isinstance(usage, Usage):
+         raise TypeError("actual_micros verwacht een Price en een Usage.")
+diff --git a/src/kinderboek/services/testing.py b/src/kinderboek/services/testing.py
+index 7e9ad3a..eb79199 100644
+--- a/src/kinderboek/services/testing.py
++++ b/src/kinderboek/services/testing.py
+@@ -1,15 +1,22 @@
+ """Hulpmiddelen voor tests: een slot op het netwerk en een nep-gateway voor stap-tests.
+ 
+-``no_network()`` laat elke poging tot een netwerkverbinding mislukken met ``NetworkBlocked`` (ook via ``urllib``,
+-``http.client`` of een SDK, en ook het opzoeken van een naam). Werd het slot geraakt, dan faalt het blok bij het
+-verlaten óók als de code de fout zelf heeft weggevangen (spec 04 §6.4, regel 1): een adapter kan een geblokkeerde
+-verbinding zo niet als "storing" wegwerken.
++``no_network()`` laat elke poging tot een netwerkverbinding via de module ``socket`` van Python mislukken met
++``NetworkBlocked`` (ook via ``urllib``, ``http.client`` of een SDK die ``socket`` gebruikt, en ook het opzoeken van een
++naam). Werd het slot geraakt, dan faalt het blok bij het verlaten óók als de code de fout zelf heeft weggevangen
++(spec 04 §6.4, regel 1): een adapter kan een geblokkeerde verbinding zo niet als "storing" wegwerken. De grens van
++het slot staat bij ``no_network`` (bevinding SV1-F4).
+ 
+ ``ScriptedGateway`` is een nep-gateway zonder grootboek (ontwerp §4.5, §9.4): tekst en beoordelingen komen van de
+ responder van ``request.task``, beelden van de mockschilder. Hij volgt de regels van de echte gateway waar dat zonder
+ database kan (ontwerp §6.3): herhalen bij een tijdelijke storing (hooguit 2 keer, zonder te wachten), opnieuw bij
+ een mislukte uitvoer (hooguit 3 mislukte uitvoeringen), nooit opnieuw na een weigering of blokkade, en hetzelfde
+-antwoord terug (``reused=True``) voor dezelfde vraag onder dezelfde sleutel. Waar de echte gateway een
++antwoord terug (``reused=True``) voor dezelfde vraag onder dezelfde sleutel. Een mislukte uitvoer is hier hetzelfde
++als bij de echte gateway (bevinding SV1-F2): JSON die niet volgens ``request.json_schema`` is
++(``types.json_schema_problems``), een beoordeling in een andere vorm (``types.vision_shape_problems``) en een beeld dat
++niet te openen is of dat het grootboek niet kan bewaren (alleen PNG, JPEG of WEBP). Een schema met een regel die
++niet wordt gecontroleerd, weigert hij vooraf (``internal_error``), net als de echte gateway. Wat hij níet doet: geen
++grootboek, geen budget of plafond, geen reservemodel, geen wachttijd, geen reservering (heartbeat) en geen controles
++van een echte aanroep (schakelaar, sleutels, prijzen, voorlopige standaarden). Waar de echte gateway een
+ ``GatewayError`` uit ``engine/context.py`` gooit, gooit deze ``ScriptedGatewayError`` met dezelfde ``block_reason``
+ (de providerlaag mag de engine niet importeren). Een fout die een responder zelf gooit, gaat ongewijzigd door: zo
+ kan een stap-test ook een ``GatewayError`` van de engine laten optreden.
+@@ -17,6 +24,7 @@ kan een stap-test ook een ``GatewayError`` van de engine laten optreden.
+ 
+ from __future__ import annotations
+ 
++import io
+ import socket
+ import threading
+ from collections.abc import Callable, Iterator, Mapping
+@@ -24,6 +32,8 @@ from contextlib import contextmanager
+ from dataclasses import replace
+ from typing import Any
+ 
++from PIL import Image, UnidentifiedImageError
++
+ from kinderboek.services.faults import FaultScript, SimulatedCrash
+ from kinderboek.services.mock import MockImageProvider, MockTextProvider, MockVisionProvider, Responder
+ from kinderboek.services.types import (
+@@ -34,6 +44,8 @@ from kinderboek.services.types import (
+     ProviderResponse,
+     TextRequest,
+     VisionRequest,
++    json_schema_problems,
++    json_schema_support_problems,
+     request_hash,
+     sha256_text,
+     vision_shape_problems,
+@@ -138,6 +150,12 @@ def no_network() -> Iterator[None]:  # socket-verbindingen geven NetworkBlocked
+     een naam (``getaddrinfo`` en verwanten) ``NetworkBlocked``. Is het slot in het blok geraakt, dan gooit het
+     verlaten van het blok ``NetworkBlocked``, ook als de fout onderweg is weggevangen of door een andere fout is
+     vervangen.
++
++    Grens (bevinding SV1-F4): het slot vervangt alleen de methoden van ``socket.socket`` en de naamopzoekers van de
++    module ``socket`` van Python. Code die de C-module ``_socket`` rechtstreeks gebruikt, of een C-extensie met een
++    eigen netwerkstapel (bijvoorbeeld een binding met libcurl of een eigen TLS-bibliotheek), gaat er buiten om: zo'n
++    verbinding houdt dit slot niet tegen en merkt het ook niet op. Een test die zulke code raakt, heeft een eigen
++    nep-transport nodig.
+     """
+     hits_before = _activate()
+     try:
+@@ -184,6 +202,36 @@ class ScriptedGatewayError(RuntimeError):
+         self.detail = dict(detail or {})
+ 
+ 
++#: De beeldformaten die het grootboek kan bewaren: dezelfde als ``core.filestore.ALLOWED_FORMATS`` (deze laag mag core
++#: niet importeren; ``tests/test_providers_registry.py`` vergelijkt de twee).
++STORABLE_IMAGE_FORMATS: tuple[str, ...] = ("PNG", "JPEG", "MPO", "WEBP")
++#: Zo groot mag een beeld hooguit zijn (gelijk aan ``core.filestore.MAX_IMAGE_BYTES``).
++MAX_IMAGE_BYTES = 100 * 1024 * 1024
++
++
++def image_problem(data: Any) -> str:
++    """Waarom dit beeld niet bruikbaar is; leeg = het opent en het grootboek kan het bewaren.
++
++    Dezelfde regel als ``core.filestore.inspect_image`` (de controle van de echte gateway en het grootboek): de
++    structuur klopt (``verify``), de pixels zijn te lezen (``load``) en het is PNG, JPEG of WEBP.
++    """
++    if not isinstance(data, bytes) or not data:
++        return "Het antwoord bevat geen beeld."
++    if len(data) > MAX_IMAGE_BYTES:
++        return "Het beeld is groter dan 100 MB."
++    try:
++        with Image.open(io.BytesIO(data)) as image:
++            image_format = image.format or ""
++            image.verify()
++        with Image.open(io.BytesIO(data)) as image:
++            image.load()
++    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError, ValueError):
++        return "Het beeld is niet te openen."
++    if image_format not in STORABLE_IMAGE_FORMATS:
++        return f"Beeldtype {image_format or 'onbekend'} kan het grootboek niet bewaren (alleen PNG, JPEG of WEBP)."
++    return ""
++
++
+ def _fake_call_id(kind: str, key: str, digest: str, attempt_no: int) -> int:
+     """Een vast positief nummer per aanroep (48 bits), zonder rij in ``provider_calls``."""
+     return int(sha256_text(f"{kind}|{key}|{digest}|{attempt_no}")[:12], 16) or 1
+@@ -243,12 +291,19 @@ class ScriptedGateway:  # nep-gateway voor stap-tests: geen grootboek
+ 
+     @staticmethod
+     def _shape_problem(kind: str, request: Any, response: ProviderResponse) -> str:
+-        if kind == "text" and request.json_schema is not None and response.data is None:
+-            return "Het antwoord is geen JSON."
++        """Dezelfde vormcontrole als de echte gateway (ontwerp §6.3, bevinding SV1-F2); leeg = de vorm klopt."""
++        if kind == "text" and request.json_schema is not None:
++            if response.data is None:
++                return "Het antwoord is geen JSON."
++            problems = json_schema_problems(response.data, request.json_schema)
++            if problems:
++                return "Het antwoord volgt het schema niet: " + " ".join(problems)
+         if kind == "vision":
+             problems = vision_shape_problems(response.data, request)
+             if problems:
+                 return " ".join(problems)
++        if kind == "image":
++            return image_problem(response.image)
+         return ""
+ 
+     def _error(self, reason: str, message: str, *, call_id: int | None = None,
+@@ -264,6 +319,11 @@ class ScriptedGateway:  # nep-gateway voor stap-tests: geen grootboek
+         if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+             raise ValueError("sequence moet een heel getal van 0 of meer zijn.")
+         self.calls.append((kind, purpose, sequence, request))
++        if kind == "text" and request.json_schema is not None:
++            unsupported = json_schema_support_problems(request.json_schema)
++            if unsupported:  # zoals de echte gateway: vooraf, zonder aanroep (een niet gecontroleerde regel)
++                raise self._error("internal_error", "Het schema van deze vraag kan niet worden gecontroleerd: "
++                                  + " ".join(unsupported[:3]))
+         key = f"scripted/{request.metadata.get('target') or '-'}/{purpose}/{sequence}"
+         digest = request_hash(request)
+         if digest in self._rejected:
+diff --git a/src/kinderboek/services/types.py b/src/kinderboek/services/types.py
+index 7becc55..0076f1f 100644
+--- a/src/kinderboek/services/types.py
++++ b/src/kinderboek/services/types.py
+@@ -49,12 +49,34 @@ def sha256_json(value: Any) -> str:
+     return sha256_text(canonical_json(value))
+ 
+ 
++def _is_utf8(text: str) -> bool:
++    """Kan deze tekst als UTF-8 worden geschreven? Nee bij een half teken: een los surrogaat (bijvoorbeeld van een
++    afgekapte emoji, of ``"\\ud800"`` uit JSON). Zo'n tekst laat ``request_hash``, ``request_summary`` en het grootboek
++    pas later vastlopen met een ``UnicodeEncodeError``; daarom weigert een vraag hem meteen (bevinding SV1-F3)."""
++    try:
++        text.encode("utf-8")
++    except UnicodeEncodeError:
++        return False
++    return True
++
++
++#: De melding bij een half teken. Bewust zonder de tekst zelf: die kan niet eens worden afgedrukt (SV1-F3).
++_HALF_CHARACTER = (
++    "{what} bevat een half teken (een los surrogaat, bijvoorbeeld van een afgekapte emoji); zo'n tekst kan niet als"
++    " UTF-8 worden bewaard of gehasht."
++)
++
++
+ def _json_copy(value: Any, what: str) -> Any:
+     """Een eigen kopie als gewoon JSON (dict/list/str/getal/bool/None); weigert wat geen JSON is."""
+     try:
+-        return json.loads(canonical_json(value))
++        text = canonical_json(value)
++        copy = json.loads(text)
+     except (TypeError, ValueError) as exc:
+         raise ValueError(f"{what} is geen geldige JSON-waarde (geen NaN, oneindig of ander objecttype).") from exc
++    if not _is_utf8(text):
++        raise ValueError(_HALF_CHARACTER.format(what=what))
++    return copy
+ 
+ 
+ _HEX64 = re.compile(r"[0-9a-f]{64}")
+@@ -96,6 +118,8 @@ VISION_CERTAINTIES: tuple[str, ...] = ("low", "medium", "high")
+ def _require_text(value: Any, what: str, *, allow_empty: bool = False) -> str:
+     if not isinstance(value, str):
+         raise TypeError(f"{what} moet tekst zijn.")
++    if not _is_utf8(value):
++        raise ValueError(_HALF_CHARACTER.format(what=what))
+     if not allow_empty and not value.strip():
+         raise ValueError(f"{what} mag niet leeg zijn.")
+     return value
+@@ -132,6 +156,8 @@ def _metadata(value: Any) -> dict[str, str]:
+     for key, item in value.items():
+         if not isinstance(key, str) or not isinstance(item, str):
+             raise TypeError("metadata mag alleen tekst als sleutel en als waarde bevatten.")
++        if not _is_utf8(key) or not _is_utf8(item):
++            raise ValueError(_HALF_CHARACTER.format(what="metadata"))
+         copy[key] = item
+     return copy
+ 
+@@ -161,6 +187,8 @@ class ImageInput:
+             raise ValueError("Een beeld in een vraag moet bytes bevatten en mag niet leeg zijn.")
+         if not isinstance(self.mime_type, str) or not self.mime_type.startswith("image/"):
+             raise ValueError("Het MIME-type van een beeld moet met 'image/' beginnen.")
++        if not _is_utf8(self.mime_type):
++            raise ValueError(_HALF_CHARACTER.format(what="Het MIME-type van een beeld"))
+         label = _require_text(self.label, "Het label van een beeld")
+         if "\n" in label or "\r" in label:
+             raise ValueError("Het label van een beeld mag geen regeleinde bevatten.")
+@@ -724,3 +752,260 @@ def vision_shape_problems(data: Any, request: VisionRequest) -> list[str]:
+     if missing:
+         problems.append("Geen oordeel voor: " + ", ".join(missing) + ".")
+     return problems
++
++
++# ---------------------------------------------------------------------------------------------------------------
++# JSON volgens een schema (een deelverzameling van JSON Schema)
++# ---------------------------------------------------------------------------------------------------------------
++
++#: De sleutelwoorden van JSON Schema die ``json_schema_problems`` controleert. Het zijn de regels die Claude bij
++#: gestructureerde uitvoer kent (spec 04 §3.2: ``type``, ``properties``, ``required``, ``additionalProperties``,
++#: ``items``, ``enum``, ``const``, ``anyOf``, ``allOf``, ``$ref`` naar ``$defs``), plus de grenzen die Claude zelf
++#: niet afdwingt en die de engine dus narekent (getalgrenzen, tekstlengtes, lijstgrenzen, ``pattern``).
++JSON_SCHEMA_KEYWORDS: tuple[str, ...] = (
++    "type", "properties", "required", "additionalProperties", "items", "minItems", "maxItems", "uniqueItems",
++    "enum", "const", "anyOf", "allOf", "$ref", "$defs", "definitions", "minimum", "maximum", "exclusiveMinimum",
++    "exclusiveMaximum", "minLength", "maxLength", "pattern", "minProperties", "maxProperties",
++)
++#: Sleutelwoorden die alleen iets uitleggen: ze veranderen niets aan wat geldig is (``format`` is in JSON Schema
++#: standaard ook een toelichting).
++JSON_SCHEMA_ANNOTATIONS: tuple[str, ...] = (
++    "title", "description", "default", "examples", "$schema", "$id", "$comment", "format", "deprecated",
++    "readOnly", "writeOnly",
++)
++_JSON_TYPES = ("object", "array", "string", "number", "integer", "boolean", "null")
++_SCHEMA_COUNTS = ("minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties")
++_SCHEMA_BOUNDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
++#: Zo diep gaat een controle hooguit (schema in schema, ``$ref`` meegeteld); dieper is een fout in het antwoord.
++_MAX_SCHEMA_DEPTH = 256
++#: Zoveel bevindingen noemt een controle hooguit.
++_MAX_SCHEMA_PROBLEMS = 20
++
++
++def _is_schema_number(value: Any) -> bool:
++    return isinstance(value, (int, float)) and not isinstance(value, bool)
++
++
++def _schema_pointer(root: Any, ref: Any) -> tuple[bool, Any]:
++    """Het deel van ``root`` waar ``ref`` naar wijst (alleen binnen hetzelfde schema: ``#`` of ``#/...``)."""
++    if not isinstance(ref, str) or not (ref == "#" or ref.startswith("#/")):
++        return False, None
++    node = root
++    for raw in ref[2:].split("/") if ref != "#" else ():
++        part = raw.replace("~1", "/").replace("~0", "~")
++        if isinstance(node, Mapping) and part in node:
++            node = node[part]
++        elif isinstance(node, list) and part.isascii() and part.isdigit() and int(part) < len(node):
++            node = node[int(part)]
++        else:
++            return False, None
++    return True, node
++
++
++def json_schema_support_problems(schema: Any) -> list[str]:
++    """Wat ``json_schema_problems`` aan dit schema niet kan controleren; leeg = alles.
++
++    Een onbekend sleutelwoord (bijvoorbeeld ``oneOf``, ``not`` of ``patternProperties``), een waarde van de
++    verkeerde soort of een ``$ref`` die nergens naar wijst, staat hier. Zo'n schema wordt geweigerd vóór er iets
++    wordt verstuurd: een regel die niemand controleert, zou een fout antwoord stilletjes doorlaten.
++    """
++    if not isinstance(schema, Mapping):
++        return ["Een schema is een JSON-object."]
++    problems: list[str] = []
++    waiting: list[tuple[Any, str]] = [(schema, "#")]
++    while waiting and len(problems) < _MAX_SCHEMA_PROBLEMS:
++        node, where = waiting.pop()
++        if isinstance(node, bool):
++            continue
++        if not isinstance(node, Mapping):
++            problems.append(f"{where}: een schema is een object of true/false.")
++            continue
++        for key, value in node.items():
++            place = f"{where}/{key}"
++            if key in JSON_SCHEMA_ANNOTATIONS:
++                continue
++            if key not in JSON_SCHEMA_KEYWORDS:
++                problems.append(f"{place}: het sleutelwoord {key!r} wordt niet gecontroleerd.")
++            elif key == "type":
++                kinds = [value] if isinstance(value, str) else value
++                if not isinstance(kinds, list) or not kinds or any(kind not in _JSON_TYPES for kind in kinds):
++                    problems.append(f"{place}: een type is een van {', '.join(_JSON_TYPES)} (of een lijst daarvan).")
++            elif key in ("properties", "$defs", "definitions"):
++                if not isinstance(value, Mapping):
++                    problems.append(f"{place}: hoort een object met schema's te zijn.")
++                else:
++                    waiting.extend((inner, f"{place}/{name}") for name, inner in value.items())
++            elif key == "required":
++                if not isinstance(value, list) or any(not isinstance(name, str) for name in value):
++                    problems.append(f"{place}: hoort een lijst met namen te zijn.")
++            elif key in ("additionalProperties", "items"):
++                if not isinstance(value, (bool, Mapping)):
++                    problems.append(f"{place}: hoort één schema (of true/false) te zijn.")
++                else:
++                    waiting.append((value, place))
++            elif key in _SCHEMA_COUNTS:
++                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
++                    problems.append(f"{place}: hoort een heel getal van 0 of meer te zijn.")
++            elif key in _SCHEMA_BOUNDS:
++                if not _is_schema_number(value):
++                    problems.append(f"{place}: hoort een getal te zijn.")
++            elif key == "uniqueItems":
++                if not isinstance(value, bool):
++                    problems.append(f"{place}: hoort true of false te zijn.")
++            elif key == "enum":
++                if not isinstance(value, list) or not value:
++                    problems.append(f"{place}: hoort een niet-lege lijst te zijn.")
++            elif key in ("anyOf", "allOf"):
++                if not isinstance(value, list) or not value:
++                    problems.append(f"{place}: hoort een niet-lege lijst met schema's te zijn.")
++                else:
++                    waiting.extend((inner, f"{place}/{number}") for number, inner in enumerate(value))
++            elif key == "pattern":
++                try:
++                    re.compile(value)
++                except (TypeError, re.error):
++                    problems.append(f"{place}: hoort een geldige reguliere expressie te zijn.")
++            elif key == "$ref":
++                found, _target = _schema_pointer(schema, value)
++                if not found:
++                    problems.append(f"{place}: wijst niet naar een deel van dit schema ('#' of '#/...').")
++    return problems
++
++
++def _json_type_name(value: Any) -> str:
++    if value is None:
++        return "null"
++    if isinstance(value, bool):
++        return "boolean"
++    if isinstance(value, int):
++        return "integer"
++    if isinstance(value, float):
++        return "number"
++    if isinstance(value, str):
++        return "string"
++    if isinstance(value, (list, tuple)):
++        return "array"
++    if isinstance(value, Mapping):
++        return "object"
++    return type(value).__name__
++
++
++def _has_json_type(value: Any, kind: str) -> bool:
++    if kind == "null":
++        return value is None
++    if kind == "boolean":
++        return isinstance(value, bool)
++    if kind == "integer":
++        return (isinstance(value, int) and not isinstance(value, bool)) or (
++            isinstance(value, float) and value.is_integer()
++        )
++    if kind == "number":
++        return _is_schema_number(value)
++    if kind == "string":
++        return isinstance(value, str)
++    if kind == "array":
++        return isinstance(value, (list, tuple))
++    return isinstance(value, Mapping)  # "object"
++
++
++def _json_key(value: Any) -> Any:
++    """Een vergelijkbare vorm van een JSON-waarde: 1 en 1.0 zijn gelijk, ``true`` en 1 niet (JSON Schema)."""
++    if isinstance(value, bool) or value is None or isinstance(value, str):
++        return (type(value).__name__, value)
++    if _is_schema_number(value):
++        return ("number", value if isinstance(value, int) else (int(value) if value.is_integer() else value))
++    if isinstance(value, (list, tuple)):
++        return ("array", tuple(_json_key(item) for item in value))
++    if isinstance(value, Mapping):
++        return ("object", tuple(sorted((str(key), _json_key(item)) for key, item in value.items())))
++    return ("other", repr(value))
++
++
++def _check_schema(data: Any, schema: Any, root: Mapping[str, Any], path: str, problems: list[str], depth: int) -> None:
++    if len(problems) >= _MAX_SCHEMA_PROBLEMS or schema is True:
++        return
++    if depth > _MAX_SCHEMA_DEPTH:
++        problems.append(f"{path}: het antwoord is te diep genest om te controleren.")
++        return
++    if schema is False:
++        problems.append(f"{path}: hier mag niets staan.")
++        return
++    if "$ref" in schema:
++        _found, target = _schema_pointer(root, schema["$ref"])
++        _check_schema(data, target, root, path, problems, depth + 1)
++    if "type" in schema:
++        kinds = [schema["type"]] if isinstance(schema["type"], str) else schema["type"]
++        if not any(_has_json_type(data, kind) for kind in kinds):
++            problems.append(f"{path}: verwacht {' of '.join(kinds)}, niet {_json_type_name(data)}.")
++            return  # de andere regels gaan over een waarde van de goede soort
++    if "enum" in schema and _json_key(data) not in {_json_key(option) for option in schema["enum"]}:
++        problems.append(f"{path}: deze waarde staat niet in de lijst van toegestane waarden (enum).")
++    if "const" in schema and _json_key(data) != _json_key(schema["const"]):
++        problems.append(f"{path}: hier hoort precies de vaste waarde van het schema (const).")
++    if isinstance(data, str):
++        if "minLength" in schema and len(data) < schema["minLength"]:
++            problems.append(f"{path}: de tekst is korter dan {schema['minLength']} tekens.")
++        if "maxLength" in schema and len(data) > schema["maxLength"]:
++            problems.append(f"{path}: de tekst is langer dan {schema['maxLength']} tekens.")
++        if "pattern" in schema and re.search(schema["pattern"], data) is None:
++            problems.append(f"{path}: de tekst past niet bij het patroon van het schema.")
++    if _is_schema_number(data):
++        if "minimum" in schema and data < schema["minimum"]:
++            problems.append(f"{path}: het getal is kleiner dan {schema['minimum']}.")
++        if "maximum" in schema and data > schema["maximum"]:
++            problems.append(f"{path}: het getal is groter dan {schema['maximum']}.")
++        if "exclusiveMinimum" in schema and data <= schema["exclusiveMinimum"]:
++            problems.append(f"{path}: het getal moet groter zijn dan {schema['exclusiveMinimum']}.")
++        if "exclusiveMaximum" in schema and data >= schema["exclusiveMaximum"]:
++            problems.append(f"{path}: het getal moet kleiner zijn dan {schema['exclusiveMaximum']}.")
++    if isinstance(data, (list, tuple)):
++        if "minItems" in schema and len(data) < schema["minItems"]:
++            problems.append(f"{path}: de lijst heeft minder dan {schema['minItems']} elementen.")
++        if "maxItems" in schema and len(data) > schema["maxItems"]:
++            problems.append(f"{path}: de lijst heeft meer dan {schema['maxItems']} elementen.")
++        if schema.get("uniqueItems") is True and len({_json_key(item) for item in data}) != len(data):
++            problems.append(f"{path}: de lijst bevat dezelfde waarde twee keer.")
++        if "items" in schema:
++            for number, item in enumerate(data):
++                _check_schema(item, schema["items"], root, f"{path}[{number}]", problems, depth + 1)
++    if isinstance(data, Mapping):
++        missing = [name for name in schema.get("required", ()) if name not in data]
++        if missing:
++            problems.append(f"{path}: verplicht veld ontbreekt: {', '.join(missing)}.")
++        properties = schema.get("properties", {})
++        for name, value in data.items():
++            if name in properties:
++                _check_schema(value, properties[name], root, f"{path}.{name}", problems, depth + 1)
++            elif "additionalProperties" in schema:
++                _check_schema(value, schema["additionalProperties"], root, f"{path}.{name}", problems, depth + 1)
++        if "minProperties" in schema and len(data) < schema["minProperties"]:
++            problems.append(f"{path}: het object heeft minder dan {schema['minProperties']} velden.")
++        if "maxProperties" in schema and len(data) > schema["maxProperties"]:
++            problems.append(f"{path}: het object heeft meer dan {schema['maxProperties']} velden.")
++    for inner in schema.get("allOf", ()):
++        _check_schema(data, inner, root, path, problems, depth + 1)
++    if "anyOf" in schema:
++        for inner in schema["anyOf"]:
++            attempt: list[str] = []
++            _check_schema(data, inner, root, path, attempt, depth + 1)
++            if not attempt:
++                break
++        else:
++            problems.append(f"{path}: de waarde past bij geen van de mogelijkheden (anyOf).")
++
++
++def json_schema_problems(data: Any, schema: Mapping[str, Any]) -> list[str]:
++    """Waarin ``data`` (geparseerde JSON) niet aan ``schema`` voldoet; leeg = het voldoet (ontwerp §6.3).
++
++    Dezelfde controle voor de echte gateway (``engine/gateway.py``) en de nep-gateway (``testing.ScriptedGateway``):
++    een antwoord dat niet volgens ``TextRequest.json_schema`` is, is een mislukte uitvoer (``malformed``). Gecontroleerd
++    worden de sleutelwoorden in ``JSON_SCHEMA_KEYWORDS``; ``JSON_SCHEMA_ANNOTATIONS`` tellen niet mee. Gebruikt het
++    schema iets anders, dan volgt een ``ValueError`` (zie ``json_schema_support_problems``). Een ``pattern`` wordt
++    gelezen als reguliere expressie van Python (``re.search``). Hooguit 20 bevindingen, met de plek (``$.veld[0]``).
++    """
++    unsupported = json_schema_support_problems(schema)
++    if unsupported:
++        raise ValueError("Dit schema kan niet volledig worden gecontroleerd: " + " ".join(unsupported[:3]))
++    problems: list[str] = []
++    _check_schema(data, schema, schema, "$", problems, 0)
++    return problems[:_MAX_SCHEMA_PROBLEMS]

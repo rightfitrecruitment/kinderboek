@@ -1,0 +1,4 @@
+- Every IV rule of spec 01 (IV-01..IV-17) fires on its own minimal case and on nothing else; the six 'original' profiles give exactly the expected rules recorded in their files; the six 'confirmed' profiles pass.
+- Nothing is ever invented: an unknown answer stays unknown in personalization_analysis; every fact has provenance (question key, intake version); unknown sex gives neutral wording; a later version with an empty field is not a deletion; PL-14 uses the right (latest) profile source.
+- The shape check fixes (ST-M1/M2/M5/M6): a 40,000-reference submission is refused or checked in linear time; a lone surrogate anywhere is a Dutch shape problem; a card id equal to a question key and a detail reference to concerns_basis are refused.
+- Judgement rules record their basis as model_judgement (mock) only inside a running run; scripted refusals of the gateway block the step with the right reason.

@@ -474,7 +474,9 @@ Dit zijn documenten, geen code: niets hiervan is *aantoonbaar werkend*.
   automatische productie wordt gebouwd, in 23 pakketten verdeeld over ronde 3 t/m 8. Nagelezen door
   twee tegenlezers en goedgekeurd in een eindcontrole. Ronde 3 (het databaseschema) en ronde 4 (de eerste
   services, de nagebootste diensten, de standaarden en opmaak deel 2) zijn gebouwd en zitten in de hoofdtak.
-  Ronde 5 (de uitvoerder van een productie en de eerste stappen) is als volgende aan de beurt.
+  Ronde 5 (de uitvoerder van een productie en de eerste stappen) is begonnen maar niet af: het halve werk is
+  ongecontroleerd bewaard in `bouw/rondes/r5/half-werk/` en zit niet in de code. De bouw gaat verder op de pc van de
+  eigenaar, in VS Code; zie `bouw/LEESMIJ.md`.
 
 ### Nog niet gebouwd
 

@@ -1,0 +1,2132 @@
+diff --git a/src/kinderboek/engine/editorial.py b/src/kinderboek/engine/editorial.py
+new file mode 100644
+index 0000000..40b16bd
+--- /dev/null
++++ b/src/kinderboek/engine/editorial.py
+@@ -0,0 +1,1736 @@
++"""Redactie in code (ontwerp §4.9, pakket E-STORY1): telregel, vaste vorm, code-controles, de regel "in orde",
++de vorm van een oordeel, de gerichte revisie en of de tekst in het tekstvak past.
++
++Alles hier is gewone code: dezelfde invoer geeft altijd dezelfde uitkomst, zonder model, netwerk of database. De
++schrijver en de beoordelaar (een taalmodel, of in een proefproductie de nepdiensten) horen bij de stap
++``manuscript`` (``engine/story.py``, E-STORY2); die stap roept deze functies aan vóór en na het oordeel. Het
++vastleggen zelf staat in ``engine/manuscript.py`` (``LOCK_STEP``).
++
++De regels komen uit vier voorlopige standaarden (``engine/standards/data``):
++
++- ``counting_rule@1.0``: de telregel (spec 02 §5.3, VR-12), gebruikt door ``count_words``;
++- ``length_profiles@0.1``: de leeftijdsprofielen (spec 02 §5.7); buiten het bereik is altijd een signaal;
++- ``manuscript_form@1.0``: de vaste vorm, open invulvelden en spreads zonder tekst (spec 02 §6.3, §6.6-6.8);
++- ``editorial@1.0``: H1-H5, de zes criteria, de themavervangingstest, ernst en labels (VR-01 tot VR-03) en de
++  woordenlijsten van de code-controles (spec 02 §7.8-7.10).
++
++Vaste keuzes:
++
++- **Er is geen totaalscore.** ``passes`` kijkt alleen naar open blokkerende bevindingen (``blocker``, ``major``),
++  blokkerende code-controles (``critical``, ``reject``), de themavervangingstest en een oordeel met passage per
++  criterium. Het woord van een oordeel (``good``, ``insufficient``) en elk getal beslissen niets (VR-02).
++- **Code vindt, de beoordelaar weegt, een mens beslist.** Een treffer bij H2 (broertje of zusje, een gezinslid
++  dat niet op een kaart staat) of H4 (een woord van een harde uitsluiting) is een kritieke code-bevinding. Het
++  manuscript wordt niet vastgelegd tot de schrijver het oplost, of tot een mens de melding onterecht noemt
++  (``false_positive``; spec 02 §8.5). Voornaamwoorden kan code niet beoordelen: daar is het een signaal.
++- **Lengte is een streefwaarde.** Buiten het bereik van het leeftijdsprofiel is altijd een signaal; het blokkeert
++  nooit (spec 02 §5.4).
++- **De tekst blijft zoals de schrijver hem schreef.** De vaste vorm wordt gecontroleerd, nooit hersteld, en de
++  hash gaat over precies de tekst (spec 02 §6.7). Past een spread niet in het tekstvak, dan wordt dat een
++  bevinding; de engine kort nooit in en verkleint de letter niet (VR-27). ``fit_problems`` meet met dezelfde
++  opmaakcode als de PDF (``layout.build_interior``).
++
++Sleutels om bevindingen op te heffen (``waiver_key``): een bevinding van de beoordelaar heet naar haar
++``finding_id``; een code-controle heet ``code:<check>@<spread_no>`` (``code:<check>`` voor het hele verhaal). Een
++stap die een uitkomst als ``qa_results``-rij vastlegt, zet die sleutel in ``evidence["key"]``; zo vindt
++``LOCK_STEP`` de labels van een mens terug.
++"""
++
++from __future__ import annotations
++
++import copy
++import re
++import unicodedata
++from collections.abc import Collection, Mapping, Sequence
++from typing import Any
++
++from kinderboek.core import taxonomy
++from kinderboek.core.books import normalize_layout
++from kinderboek.core.canonical import sha256_text
++from kinderboek.core.db import is_sqlite_integer
++from kinderboek.core.errors import ValidationError
++from kinderboek.core.models import Project, Scene
++from kinderboek.engine import fonts
++from kinderboek.engine.layout import BookInput, SceneInput, build_interior, propose_font_size, story_fits
++from kinderboek.engine.printspec import PrintSpec
++from kinderboek.engine.standards import Standard, StandardSet
++from kinderboek.engine.typeset import print_text
++
++# ----------------------------------------------------------------------------
++# Vaste woorden (gelijk aan editorial@1.0 en manuscript_form@1.0; tests/test_editorial.py bewaakt dat)
++# ----------------------------------------------------------------------------
++
++_HARD_CONDITIONS: tuple[str, ...] = ("H1", "H2", "H3", "H4", "H5")
++_CRITERIA: tuple[str, ...] = ("1", "2", "3", "4", "5", "6")
++#: Waarover een bevinding gaat (ontwerp §2.3): een harde randvoorwaarde, een criterium, het thema of de lengte.
++_SUBJECTS: tuple[str, ...] = (*_HARD_CONDITIONS, *_CRITERIA, "theme", "length")
++#: Welke ernst blokkeert (VR-02): bij een bevinding van de beoordelaar, en bij een code-controle.
++_BLOCKING_SEVERITIES: tuple[str, ...] = ("blocker", "major")
++_BLOCKING_CHECK_SEVERITIES: tuple[str, ...] = ("critical", "reject")
++#: Welke labels van een mens welke ernst opheffen (VR-02): een blokkade alleen als onterecht.
++_WAIVER_LABELS: dict[str, tuple[str, ...]] = {
++    "blocker": ("false_positive",),
++    "major": ("false_positive", "accepted"),
++    "critical": ("false_positive",),
++    "reject": ("false_positive", "accepted"),
++}
++#: De status die de beoordelaar zelf geeft; 'wont_fix' en 'withdrawn' komen alleen van een mens (een label).
++_MODEL_FINDING_STATUSES: tuple[str, ...] = ("open", "resolved")
++_PREVIOUS_OUTCOMES: tuple[str, ...] = ("resolved", "partly", "not")
++#: Het criterium waarbij een 'decorative' themavervangingstest altijd een bevinding heeft (spec 02 §4.5).
++_THEME_CRITERION = "3"
++#: De sleutel van een code-controle begint hiermee; een finding_id van de beoordelaar mag er niet mee beginnen.
++_CODE_KEY_PREFIX = "code:"
++
++_REVIEW_KEYS: tuple[str, ...] = (
++    "manuscript_artifact_id",
++    "code_checks",
++    "criteria",
++    "findings",
++    "theme_test",
++    "previous_findings",
++    "change_kinds",
++    "pl_checks",
++    "outcome",
++    "revision_scope",
++)
++_FINDING_KEYS: tuple[str, ...] = (
++    "finding_id",
++    "subject",
++    "spread_no",
++    "passage",
++    "observation",
++    "severity",
++    "kind",
++    "scope",
++    "suggestion",
++    "image_requirement",
++    "source",
++    "status",
++)
++_THEME_KEYS: tuple[str, ...] = ("central_theme", "replacement", "what_changes", "outcome", "passages")
++_CHECK_KEYS: tuple[str, ...] = ("check", "severity", "spread_no", "detail", "basis")
++
++#: Andere regeleinden dan de gewone Enter; de vaste vorm kent alleen ``\n`` (spec 02 §6.7).
++_OTHER_BREAKS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
++_DOUBLE_SPACE_RE = re.compile("[ \u00a0]{2}")
++_SPACES = (" ", "\u00a0")
++#: Hooguit zoveel tekens of woorden in één melding; de rest wordt geteld.
++_MAX_SHOWN = 12
++#: Een woord van een harde uitsluiting telt ook als begin of einde van een samenstelling vanaf zoveel letters.
++_COMPOUND_MIN_LETTERS = 4
++
++_PATTERNS: dict[str, re.Pattern[str]] = {}
++
++
++# ----------------------------------------------------------------------------
++# Telregel en vaste vorm
++# ----------------------------------------------------------------------------
++
++
++def count_words(text: str, rule: Standard) -> int:
++    """Het aantal woorden volgens de telregel (spec 02 §5.3, VR-12): de standaard ``counting_rule``.
++
++    Een woord is een rij letters of cijfers, met daarbinnen een apostrof of koppelteken (``auto's`` en ``tik-tak``
++    zijn één woord). Losse leestekens, aanhalingstekens en het beletselteken tellen niet. De titel telt niet mee:
++    geef alleen de tekst van een spread.
++    """
++    return len(_word_pattern(rule).findall(_text(text, "De tekst")))
++
++
++def fixed_form_problems(text: str) -> list[str]:
++    """Wat er niet klopt aan de vaste vorm van de tekst van één spread (spec 02 §6.7, punt 1 en 5); leeg = klopt.
++
++    Punt 1: een rij alinea's met precies één lege regel ertussen, geen regelovergang binnen een alinea, geen spatie
++    aan het begin of einde, geen dubbele spatie, geen tab, alleen ``\\n`` als regeleinde. Punt 5: de tekst staat in
++    NFC, de opschoning voor de druk (``typeset.print_text``) laat hem ongemoeid, en het lettertype van het boek (EB
++    Garamond van de Master) kan elk teken drukken. Er wordt niets hersteld: de schrijver levert de vaste vorm.
++    Geen tekst (``str``) is een invoerfout (``ValidationError``); een half teken (een los surrogaat) een probleem.
++    """
++    if not isinstance(text, str):
++        raise ValidationError(f"De tekst van een spread is tekst, niet {_kind(text)}.")
++    if not _storable(text):
++        return [
++            "De tekst bevat een half teken (een los surrogaat, bijvoorbeeld van een afgekapte emoji); zo'n tekst kan "
++            "niet worden vastgelegd."
++        ]
++    if text == "":
++        return ["De tekst is leeg."]
++    problems: list[str] = []
++    if "\r" in text:
++        problems.append(
++            "De tekst bevat een regeleinde van Windows of van een oude Mac (U+000D); de vaste vorm kent alleen een "
++            "gewone Enter (U+000A)."
++        )
++    other = sorted({char for char in text if char in _OTHER_BREAKS})
++    if other:
++        problems.append(f"De tekst bevat een ander soort regeleinde ({_shown_chars(other)}); gebruik een gewone Enter.")
++    if "\t" in text:
++        problems.append("De tekst bevat een tab (U+0009); gebruik een gewone spatie.")
++    if text[0].isspace() or text[-1].isspace():
++        problems.append("De tekst begint of eindigt met witruimte (een spatie of een lege regel).")
++    if "\n\n\n" in text:
++        problems.append("Tussen twee alinea's staat meer dan één lege regel; de vaste vorm heeft er precies één.")
++    for number, raw in enumerate(text.split("\n\n"), start=1):
++        paragraph = raw.strip("\n")
++        if not paragraph:
++            continue
++        where = f"Alinea {number}"
++        if "\n" in paragraph:
++            problems.append(f"{where} heeft een regelovergang binnen de alinea; alleen tussen alinea's staat een lege regel.")
++        if paragraph.startswith(_SPACES) or paragraph.endswith(_SPACES):
++            problems.append(f"{where} begint of eindigt met een spatie.")
++        if _DOUBLE_SPACE_RE.search(paragraph):
++            problems.append(f"{where} heeft een dubbele spatie.")
++    problems.extend(_character_problems(text, "De tekst", "regular"))
++    return problems
++
++
++def spread_sha256(text: str) -> str:
++    """De vingerafdruk van de tekst van één spread: sha256 over UTF-8 van precies deze tekst (spec 02 §6.7 punt 3).
++
++    Er wordt niets genormaliseerd: elk verschil, ook een onzichtbaar teken, geeft een andere hash. Een tekst in de
++    vaste vorm (``fixed_form_problems`` leeg) heeft zo één vaste vingerafdruk; de zes voorbeeldbestanden laten
++    dezelfde getallen zien (spec 02 §9.2).
++    """
++    return sha256_text(_text(text, "De tekst van een spread"))
++
++
++def form_checks(manuscript: Mapping[str, Any], *, form: Standard) -> list[dict]:
++    """De controles van de vorm van een manuscript (standaard ``manuscript_form``), als code-bevindingen.
++
++    ``spread_numbering`` (1 tot en met N), ``empty_spread`` (een spread zonder tekst; alleen als de standaard het
++    toestaat, met reden en beeldbeschrijving), ``fixed_form`` (``fixed_form_problems``; bij spread 0 de titel en
++    de ondertitel op één regel) en ``placeholder`` (een open invulveld, spec 02 §6.6). Elk resultaat heeft de vorm
++    van ``code_checks``. ``code_checks`` neemt ze over; ``LOCK_STEP`` legt niets vast zolang er één is.
++    """
++    rules = _FormRules.from_standard(form)
++    title, subtitle, spreads = _manuscript_parts(manuscript)
++    found: list[dict] = []
++    numbers = [spread["spread_no"] for spread in spreads]
++    if not spreads:
++        found.append(_check("spread_numbering", rules.severity("spread_numbering"), None, "Het manuscript heeft geen spreads."))
++    elif numbers != list(range(1, len(spreads) + 1)):
++        found.append(
++            _check(
++                "spread_numbering",
++                rules.severity("spread_numbering"),
++                None,
++                f"De spreads zijn genummerd {', '.join(str(n) for n in numbers)}; verwacht is 1 tot en met "
++                f"{len(spreads)}, op volgorde, zonder gat en zonder dubbele.",
++            )
++        )
++    title_problems = _line_problems(title, "De titel", required=True, style="bold")
++    title_problems += _line_problems(subtitle, "De ondertitel", required=False, style="regular")
++    if title_problems:
++        found.append(_check("fixed_form", rules.severity("fixed_form"), 0, " ".join(title_problems)))
++    title_holes = _placeholder_hits(title, rules) + _placeholder_hits(subtitle, rules)
++    if title_holes:
++        found.append(_check("placeholder", rules.severity("placeholder"), 0, _placeholder_detail("de titel of ondertitel", title_holes)))
++    text_less: list[int] = []
++    for spread in spreads:
++        number, text = spread["spread_no"], spread["text"]
++        if text == "":
++            reason, requirement = spread["no_text_reason"].strip(), spread["image_requirement"].strip()
++            if rules.text_less_allowed and reason and requirement:
++                text_less.append(number)
++                continue
++            if rules.text_less_allowed:
++                detail = (
++                    f"Spread {number} heeft geen tekst, maar mist de reden (no_text_reason) of wat het beeld moet laten "
++                    "zien (image_requirement); bij een spread zonder tekst zijn beide verplicht (spec 02 §6.3)."
++                )
++            else:
++                detail = (
++                    f"Spread {number} heeft geen tekst. Een spread zonder tekst staat uit (manuscript_form: "
++                    "text_less_spreads, spec 02 VR-11): de schrijver schrijft voor elke spread tekst."
++                )
++            found.append(_check("empty_spread", rules.severity("empty_spread"), number, detail))
++            continue
++        problems = fixed_form_problems(text)
++        if problems:
++            found.append(_check("fixed_form", rules.severity("fixed_form"), number, " ".join(problems)))
++        holes = _placeholder_hits(text, rules)
++        if holes:
++            found.append(_check("placeholder", rules.severity("placeholder"), number, _placeholder_detail(f"spread {number}", holes)))
++    if len(text_less) > rules.text_less_signal_above:
++        found.append(
++            _check(
++                "empty_spread",
++                "signal",
++                None,
++                f"{len(text_less)} spreads zonder tekst ({', '.join(map(str, text_less))}); meer dan "
++                f"{rules.text_less_signal_above} is een signaal voor de beoordelaar (spec 02 §6.3).",
++            )
++        )
++    return found
++
++
++# ----------------------------------------------------------------------------
++# Code-controles
++# ----------------------------------------------------------------------------
++
++
++def code_checks(
++    manuscript: Mapping[str, Any],
++    *,
++    brief: Mapping[str, Any],
++    analysis: Mapping[str, Any],
++    standards: StandardSet,
++) -> list[dict]:
++    """Wat code zeker kan vinden in een manuscript, als lijst van bevindingen (leeg = niets gevonden).
++
++    Elk resultaat is ``{"check", "severity", "spread_no", "detail", "basis": "deterministic"}``; ``spread_no`` 0 is
++    de titel en de ondertitel, ``None`` het hele verhaal. De controles:
++
++    - de vorm (``form_checks``): ``spread_numbering``, ``empty_spread``, ``fixed_form``, ``placeholder``;
++    - H2 (spec 02 §7.8, VR-19): ``sibling_word``: 'broertje' of 'zusje' (ook meervoud en samenstelling) die niet
++      past bij het opgegeven geslacht, of die er staat terwijl het geslacht onbekend of neutraal is; 'een broertje
++      of een zusje' samen als open vraag is geen fout;
++    - H2 (§7.9): ``family_word``: een aanspreekvorm van een familielid (vaste lijst) die op geen personagekaart staat;
++    - H2 (VR-21, ontwerp O-23): ``child_pronoun``: een voornaamwoord terwijl over het kind met 'die', 'bij naam' of
++      'anders' wordt gesproken; alleen een signaal (code ziet niet naar wie het verwijst);
++    - H4 (§7.10): ``excluded_word``: een woord van een harde uitsluiting, ook in titel en ondertitel;
++      ``exclusion_without_words``: een uitsluiting die code niet kan controleren (signaal);
++    - lengte (§5.4, §5.7): ``spread_count``, ``length_total``, ``length_spread``, altijd met de ernst uit
++      ``length_profiles`` (``outside_range``: een signaal).
++
++    ``brief`` is de Story Brief en ``analysis`` de personalisatie-analyse (ontwerp §2.3). Uitsluitingen staan in
++    ``brief["exclusions"]`` of ``analysis["exclusions"]``: ``[{fact_id, kind ('hard'|'measure'|'tone'), text,
++    words[]}]`` (spec 02 §7.10, VOORSTEL; nog niet in §2.3). ``standards`` levert ``counting_rule``,
++    ``length_profiles``, ``manuscript_form`` en ``editorial``. Een ongeldige invoer is een ``ValidationError``.
++    """
++    if not isinstance(standards, StandardSet):
++        raise ValidationError("De standaarden van de code-controles komen als StandardSet (engine.standards.load_set).")
++    counting = standards.get("counting_rule")
++    profiles = standards.get("length_profiles")
++    form = standards.get("manuscript_form")
++    editorial = standards.get("editorial")
++    brief = _mapping(brief, "De Story Brief (brief)")
++    analysis = _mapping(analysis, "De personalisatie-analyse (analysis)")
++    pattern = _word_pattern(counting)
++    rule_name = counting.data.get("rule_name")
++    if profiles.data.get("counting_rule") != rule_name:
++        raise ValidationError(
++            f"length_profiles@{profiles.version} hoort bij telregel {profiles.data.get('counting_rule')!r}, maar "
++            f"counting_rule@{counting.version} is {rule_name!r}: de getallen zouden niet bij elkaar passen."
++        )
++    rules = _ContentRules.from_standard(editorial)
++    title, subtitle, spreads = _manuscript_parts(manuscript)
++    places = [(0, title), (0, subtitle)] + [(spread["spread_no"], spread["text"]) for spread in spreads]
++
++    found = form_checks(manuscript, form=form)
++    found += _sibling_checks(places, analysis, rules, pattern)
++    found += _family_checks(places, analysis, rules, pattern)
++    found += _pronoun_checks(places, analysis, rules, pattern)
++    found += _exclusion_checks(places, brief, analysis, rules, pattern)
++    found += _length_checks(spreads, brief, analysis, profiles, rules, pattern)
++    return found
++
++
++# ----------------------------------------------------------------------------
++# De regel "in orde" (VR-02)
++# ----------------------------------------------------------------------------
++
++
++def waiver_key(item: Mapping[str, Any]) -> str:
++    """De sleutel waarmee een mens een bevinding of code-controle opheft (``passes(waived=...)``).
++
++    Een bevinding van de beoordelaar: haar ``finding_id`` (als tekst). Een code-controle:
++    ``code:<check>@<spread_no>``, of ``code:<check>`` als hij over het hele verhaal gaat.
++    """
++    if not isinstance(item, Mapping):
++        raise ValidationError(f"Een bevinding is een JSON-object, niet {_kind(item)}.")
++    if "finding_id" in item:
++        return _finding_id(item["finding_id"])
++    check = item.get("check")
++    if not isinstance(check, str) or not check.strip() or not _storable(check):
++        raise ValidationError("Een bevinding heeft een finding_id, of als code-controle een naam (check).")
++    spread_no = item.get("spread_no")
++    if spread_no is None:
++        return f"{_CODE_KEY_PREFIX}{check}"
++    if not _is_int(spread_no) or spread_no < 0:
++        raise ValidationError(f"Het spreadnummer van code-controle {check!r} is een heel getal van 0 of hoger, niet {spread_no!r}.")
++    return f"{_CODE_KEY_PREFIX}{check}@{spread_no}"
++
++
++def blocking_reasons(review: Mapping[str, Any], *, waived: Collection[str] = ()) -> list[str]:
++    """Waarom dit oordeel (nog) niet in orde is, in het Nederlands; leeg = in orde (zie ``passes``)."""
++    review = _mapping(review, "Het oordeel van de beoordelaar")
++    waivers = _waivers(waived)
++    reasons: list[str] = []
++
++    findings = review.get("findings")
++    if not isinstance(findings, list):
++        reasons.append("Het oordeel heeft geen lijst met bevindingen (findings).")
++        findings = []
++    for position, finding in enumerate(findings, start=1):
++        if not isinstance(finding, Mapping):
++            reasons.append(f"Bevinding {position} is geen JSON-object.")
++            continue
++        severity = finding.get("severity")
++        if finding.get("status") == "resolved" or severity == "polish":
++            continue  # opgelost, of bijschaven: houdt nooit iets tegen
++        try:
++            key = _finding_id(finding.get("finding_id"))
++        except ValidationError:
++            reasons.append(f"Bevinding {position} heeft geen bruikbaar finding_id.")
++            continue
++        if _waived(key, severity if severity in _BLOCKING_SEVERITIES else "blocker", waivers):
++            continue
++        reasons.append(f"Open {_severity_label(severity)} ({_subject_label(finding.get('subject'))}{_at(finding.get('spread_no'))}): {_short(finding.get('observation'))}")
++
++    checks = review.get("code_checks")
++    if not isinstance(checks, list):
++        reasons.append("Het oordeel heeft geen lijst met code-controles (code_checks).")
++        checks = []
++    for position, check in enumerate(checks, start=1):
++        if not isinstance(check, Mapping):
++            reasons.append(f"Code-controle {position} is geen JSON-object.")
++            continue
++        severity = check.get("severity")
++        if severity not in taxonomy.QA_SEVERITIES or severity in _BLOCKING_CHECK_SEVERITIES:
++            try:
++                key = waiver_key(check)
++            except ValidationError:
++                reasons.append(f"Code-controle {position} heeft geen bruikbare naam (check).")
++                continue
++            if _waived(key, severity if severity in _BLOCKING_CHECK_SEVERITIES else "critical", waivers):
++                continue
++            reasons.append(f"Code-controle {check.get('check')}{_at(check.get('spread_no'))} ({_check_severity_label(severity)}): {_short(check.get('detail'))}")
++
++    theme = review.get("theme_test")
++    if not isinstance(theme, Mapping) or theme.get("outcome") not in taxonomy.THEME_OUTCOMES:
++        reasons.append("De themavervangingstest is niet (geldig) vastgelegd.")
++    elif theme.get("outcome") == "decorative" and not _open_theme_finding(findings):
++        reasons.append("De themavervangingstest zegt 'decorative', maar er is geen open bevinding bij criterium 3.")
++
++    verdicts = _criteria_by_number(review.get("criteria"))
++    for criterion in _CRITERIA:
++        item = verdicts.get(criterion)
++        if item is None:
++            reasons.append(f"Criterium {criterion} heeft geen oordeel.")
++        elif item.get("verdict") not in taxonomy.CRITERION_VERDICTS:
++            reasons.append(f"Criterium {criterion} heeft geen geldig oordeel (good, sufficient of insufficient).")
++        elif not _has_quote(item.get("passages")):
++            reasons.append(f"Criterium {criterion} heeft geen passage waarop het oordeel steunt.")
++    return reasons
++
++
++def passes(review: Mapping[str, Any], *, waived: Collection[str] = ()) -> bool:
++    """Is het manuscript redactioneel in orde (spec 02 §3.3, VR-02)? Er is geen totaalscore.
++
++    In orde = geen open ``blocker`` of ``major`` en geen blokkerende code-controle (``critical``, ``reject``),
++    behalve wat in ``waived`` staat; de themavervangingstest is vastgelegd (bij ``decorative`` met een open
++    bevinding bij criterium 3); en elk van de zes criteria heeft een oordeel met minstens één passage. ``polish``
++    en signalen houden nooit iets tegen; het woord van een oordeel en elk getal in het oordeel beslissen niets.
++
++    ``waived`` zijn sleutels (``waiver_key``) die een mens heeft afgehandeld. Geef bij voorkeur een overzicht
++    sleutel -> label (``false_positive`` of ``accepted``): dan geldt VR-02 hier ook, en heft ``accepted`` een
++    blokkade (``blocker``, ``critical``) niet op. Een gewone verzameling sleutels vertrouwt erop dat de aanroeper
++    dat al deed. Twijfel bij de themavervangingstest (``doubt``) is geen reden hier: dat is een vraag aan een mens
++    vóór het vastleggen (``LOCK_STEP``). Zie ``blocking_reasons`` voor de redenen.
++    """
++    return not blocking_reasons(review, waived=waived)
++
++
++# ----------------------------------------------------------------------------
++# De vorm van een oordeel
++# ----------------------------------------------------------------------------
++
++
++def review_shape_problems(
++    review: Mapping[str, Any],
++    *,
++    manuscript: Mapping[str, Any],
++    previous: Mapping[str, Any] | None,
++) -> list[str]:
++    """Is het oordeel van de beoordelaar bruikbaar? Nederlandse problemen; leeg = bruikbaar.
++
++    Gecontroleerd (ontwerp §2.3, spec 02 §3.12, §4.5, §8.3): elk veld van §2.3 is er en heeft de goede soort; elk
++    van de zes criteria precies één keer, met een geldig oordeel en minstens één passage die letterlijk in de
++    tekst staat (``spread_no`` 0 = titel of ondertitel, ``None`` = ergens in het verhaal); elke bevinding met alle
++    velden, een uniek ``finding_id``, een geldig onderwerp, ernst, soort en status ('open' of 'resolved': afhandelen
++    doet alleen een mens), een spread die in het manuscript staat en een passage die er letterlijk in staat; een
++    harde randvoorwaarde is altijd een ``blocker``; de themavervangingstest volledig, en bij ``decorative`` een open
++    bevinding bij criterium 3; per open bevinding van het vorige oordeel precies één uitkomst, en een vorige
++    blokkerende bevinding die niet (helemaal) is opgelost staat opnieuw open, met hetzelfde ``finding_id``; een open
++    blokkerende bevinding over het hele verhaal laat ``revision_scope`` alle spreads noemen. Niet bruikbaar = een
++    mislukte poging van de beoordelaar (ontwerp §6.3), nooit een fout van de schrijver.
++
++    ``manuscript`` is het beoordeelde manuscript (een ongeldig manuscript is een ``ValidationError``); ``previous``
++    het vorige oordeel (``None`` in de eerste ronde).
++    """
++    title, subtitle, spreads = _manuscript_parts(manuscript)
++    if previous is not None and not isinstance(previous, Mapping):
++        raise ValidationError(f"Het vorige oordeel is een JSON-object of None, niet {_kind(previous)}.")
++    if not isinstance(review, Mapping):
++        return [f"Het oordeel is geen JSON-object maar {_kind(review)}."]
++    texts = {spread["spread_no"]: spread["text"] for spread in spreads}
++    place = _Places(title, subtitle, texts)
++    problems: list[str] = []
++    missing = [key for key in _REVIEW_KEYS if key not in review]
++    if missing:
++        problems.append(f"Het oordeel mist de velden: {', '.join(missing)}.")
++
++    manuscript_id = review.get("manuscript_artifact_id")
++    if "manuscript_artifact_id" in review and (not _is_int(manuscript_id) or manuscript_id < 1):
++        problems.append(f"manuscript_artifact_id is het nummer van het beoordeelde manuscript, niet {_shown(manuscript_id)}.")
++    problems += _code_check_problems(review.get("code_checks"), place, "code_checks" in review)
++    problems += _criteria_problems(review.get("criteria"), place, "criteria" in review)
++    finding_problems, findings = _findings_problems(review.get("findings"), place, "findings" in review)
++    problems += finding_problems
++    problems += _theme_problems(review.get("theme_test"), findings, place, "theme_test" in review)
++    problems += _previous_problems(review.get("previous_findings"), findings, previous, "previous_findings" in review)
++    problems += _change_kind_problems(review.get("change_kinds"), place, "change_kinds" in review)
++    pl_checks = review.get("pl_checks")
++    if "pl_checks" in review and (not isinstance(pl_checks, list) or not all(isinstance(item, Mapping) for item in pl_checks)):
++        problems.append("pl_checks is een lijst van JSON-objecten.")
++    if "outcome" in review and review.get("outcome") not in taxonomy.EDITORIAL_OUTCOMES:
++        problems.append(f"De uitslag (outcome) is passed, revise of needs_human, niet {_shown(review.get('outcome'))}.")
++    problems += _scope_problems(review.get("revision_scope"), findings, place, "revision_scope" in review)
++    return problems
++
++
++# ----------------------------------------------------------------------------
++# Gerichte revisie (spec 02 §8.3)
++# ----------------------------------------------------------------------------
++
++
++def revision_scope(review: Mapping[str, Any]) -> list[int]:
++    """De spreads die de schrijver mag herzien: ``revision_scope`` van het oordeel, plus de spread van elke open
++    blokkerende bevinding en van elke blokkerende code-controle (0 = titel en ondertitel). Gesorteerd, uniek."""
++    review = _mapping(review, "Het oordeel van de beoordelaar")
++    scope: set[int] = set()
++    listed = review.get("revision_scope", [])
++    if not isinstance(listed, list):
++        raise ValidationError("revision_scope van het oordeel is een lijst van spreadnummers.")
++    for number in listed:
++        scope.add(_spread_number(number, "Een spread in revision_scope", allow_zero=True))
++    for finding in _list_of_mappings(review.get("findings", []), "De bevindingen (findings)"):
++        if finding.get("status") != "resolved" and finding.get("severity") != "polish" and finding.get("spread_no") is not None:
++            scope.add(_spread_number(finding["spread_no"], "Het spreadnummer van een bevinding", allow_zero=True))
++    for check in _list_of_mappings(review.get("code_checks", []), "De code-controles (code_checks)"):
++        severity = check.get("severity")
++        blocking = severity not in taxonomy.QA_SEVERITIES or severity in _BLOCKING_CHECK_SEVERITIES
++        if blocking and check.get("spread_no") is not None:
++            scope.add(_spread_number(check["spread_no"], "Het spreadnummer van een code-controle", allow_zero=True))
++    return sorted(scope)
++
++
++def changed_outside_scope(previous: Mapping[str, Any], revised: Mapping[str, Any], scope: Sequence[int]) -> list[int]:
++    """De spreads buiten de herzieningsopdracht die toch veranderden (spec 02 §8.3, stap 3); leeg = in orde.
++
++    Vergelijkt per spread ``spread_sha256`` (letter voor letter). Een spread die erbij kwam of verviel, telt als
++    veranderd; een andere titel of ondertitel telt als spread 0. Niet leeg = een mislukte revisie.
++    """
++    old_title, old_subtitle, old_spreads = _manuscript_parts(previous, what="Het vorige manuscript")
++    new_title, new_subtitle, new_spreads = _manuscript_parts(revised, what="Het herziene manuscript")
++    if isinstance(scope, (str, bytes)) or not isinstance(scope, Sequence):
++        raise ValidationError("De herzieningsopdracht (scope) is een lijst van spreadnummers.")
++    allowed = {_spread_number(number, "Een spread in de herzieningsopdracht", allow_zero=True) for number in scope}
++    old = _hashes(old_spreads, "het vorige manuscript")
++    new = _hashes(new_spreads, "het herziene manuscript")
++    changed = {number for number in old.keys() | new.keys() if old.get(number) != new.get(number)}
++    if (old_title, old_subtitle) != (new_title, new_subtitle):
++        changed.add(0)
++    return sorted(number for number in changed if number not in allowed)
++
++
++# ----------------------------------------------------------------------------
++# Past de tekst (VR-27)
++# ----------------------------------------------------------------------------
++
++
++def fit_problems(spreads: Sequence[Mapping[str, Any]], *, spec: PrintSpec, layout: Mapping[str, Any]) -> list[dict]:
++    """Past de tekst van elke spread in het tekstvak, bij de lettergrootte van de opmaak (spec 02 VR-27)?
++
++    Meet met precies de opmaakcode van het boek (``layout.build_interior`` en ``story_fits``, dus ``typeset`` en
++    ``layout.text_zone_frame``): elke spread als Master-spread (``MASTER_SCENE_LAYOUT``), of met de eigen opmaak uit
++    ``layout["scenes"]`` als de spread een ``scene_id`` heeft. Eén lettergrootte voor het hele boek; er wordt nooit
++    ingekort of verkleind. Elke spread die niet past, wordt ``{"check": "text_fits", "severity": "critical",
++    "spread_no", "detail", "basis": "deterministic"}``; de melding noemt hoeveel te hoog en, als een kleinere letter
++    voor het hele boek zou passen, dat voorstel (dat kiest alleen een mens, ``propose_font_size``).
++    """
++    if not isinstance(spec, PrintSpec):
++        raise ValidationError("De drukspecificatie (spec) is een PrintSpec (engine.printspec).")
++    if not isinstance(layout, Mapping):
++        raise ValidationError("De opmaak (layout) is een JSON-object met de instellingen van het boek.")
++    settings = normalize_layout(copy.deepcopy(dict(layout)))
++    items = _fit_items(spreads)
++    if not any(text for _number, text, _scene_id in items):
++        return []
++    project = Project(
++        id=1,
++        title="Maatvoering van een manuscript (geen echt project)",
++        description="",
++        status="draft",
++        is_archived=False,
++        created_at="",
++        updated_at="",
++    )
++    inputs = []
++    for position, (number, text, scene_id) in enumerate(items, start=1):
++        own = settings["scenes"].get(str(scene_id)) if scene_id is not None else None
++        scene = Scene(
++            id=number,
++            project_id=project.id,
++            position=position,
++            is_archived=False,
++            created_at="",
++            version_id=number,
++            version_no=1,
++            title=f"Spread {number}",
++            story_text=text,
++            illustration_brief="",
++            entity_ids=(),
++            change_note="",
++            updated_by="",
++            updated_at="",
++        )
++        inputs.append(SceneInput(scene=scene, layout=dict(own or taxonomy.MASTER_SCENE_LAYOUT), image=None))
++    book = BookInput(
++        project=project,
++        spec=spec,
++        settings=settings,
++        layout_version_id=None,
++        title="",
++        subtitle="",
++        dedication="",
++        closing_text="",
++        back_text="",
++        scenes=tuple(inputs),
++        cover_image=None,
++    )
++    overflowing = [fit for fit in story_fits(build_interior(book)) if not fit.fits]
++    if not overflowing:
++        return []
++    size = settings["font_size"]
++    advice = ""
++    if any(not fit.too_wide for fit in overflowing):
++        proposal = propose_font_size(book)
++        if proposal.proposed is not None and proposal.proposed < proposal.current:
++            advice = (
++                f" Bij {_number(proposal.proposed)} pt zou alle tekst passen: een kleinere letter kan alleen voor het "
++                "hele boek, en dat kiest alleen een mens."
++            )
++        elif proposal.proposed is None:
++            advice = (
++                f" Bij geen enkele lettergrootte van de Master ({_number(proposal.sizes[-1])} tot en met "
++                f"{_number(proposal.sizes[0])} pt) past alle tekst."
++            )
++    found = []
++    for fit in overflowing:
++        if fit.too_wide:
++            words = ", ".join(f"‘{word}’" for word in fit.too_wide[:3])
++            detail = (
++                f"De tekst van spread {fit.scene_id} past niet: {words} is breder dan het tekstvak. Woorden worden niet "
++                "afgebroken; de engine kort niets in en verkleint de letter niet. De schrijver herziet deze spread."
++            )
++        else:
++            lines = "1 regel" if fit.excess_lines == 1 else f"{fit.excess_lines} regels"
++            detail = (
++                f"De tekst van spread {fit.scene_id} past niet in het tekstvak: bij {_number(size)} pt is hij "
++                f"{_decimal(fit.excess_mm)} mm te hoog ({lines} te veel); nodig is {_decimal(fit.height_mm)} mm, het "
++                f"tekstvak is {_decimal(fit.frame_height_mm)} mm hoog. De engine kort nooit in en verkleint de letter "
++                f"niet; de schrijver herziet deze spread (VR-27).{advice}"
++            )
++        found.append(_check("text_fits", "critical", fit.scene_id, detail))
++    return found
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: invoer
++# ----------------------------------------------------------------------------
++
++
++def _storable(text: str) -> bool:
++    """Kan deze tekst als UTF-8 worden geschreven? Nee bij een half teken (een los surrogaat)."""
++    try:
++        text.encode("utf-8")
++    except UnicodeEncodeError:
++        return False
++    return True
++
++
++def _kind(value: Any) -> str:
++    """De soort van een waarde voor een melding, zonder de waarde zelf (die kan een half teken bevatten)."""
++    return f"een {type(value).__name__}"
++
++
++def _shown(value: Any) -> str:
++    """Een waarde in een melding: ``repr`` toont een half teken als ``\\udxxx``, nooit als zichzelf; ingekort."""
++    text = repr(value)
++    return text if len(text) <= 80 else text[:77] + "..."
++
++
++def _text(value: Any, what: str) -> str:
++    if not isinstance(value, str):
++        raise ValidationError(f"{what} is tekst, niet {_kind(value)}.")
++    if not _storable(value):
++        raise ValidationError(
++            f"{what} bevat een half teken (een los surrogaat, bijvoorbeeld van een afgekapte emoji); zo'n tekst kan "
++            "niet worden vastgelegd."
++        )
++    return value
++
++
++def _optional_text(value: Any, what: str) -> str:
++    return "" if value is None else _text(value, what)
++
++
++def _mapping(value: Any, what: str) -> Mapping[str, Any]:
++    if not isinstance(value, Mapping):
++        raise ValidationError(f"{what} is een JSON-object, niet {_kind(value)}.")
++    return value
++
++
++def _is_int(value: Any) -> bool:
++    return is_sqlite_integer(value)
++
++
++def _spread_number(value: Any, what: str, *, allow_zero: bool = False) -> int:
++    lowest = 0 if allow_zero else 1
++    if not _is_int(value) or value < lowest:
++        raise ValidationError(f"{what} is een heel getal van {lowest} of hoger, niet {_shown(value)}.")
++    return int(value)
++
++
++def _list_of_mappings(value: Any, what: str) -> list[Mapping[str, Any]]:
++    if not isinstance(value, list) or not all(isinstance(item, Mapping) for item in value):
++        raise ValidationError(f"{what} is een lijst van JSON-objecten.")
++    return value
++
++
++def _finding_id(value: Any) -> str:
++    if isinstance(value, bool) or not isinstance(value, (str, int)):
++        raise ValidationError(f"Een finding_id is tekst of een heel getal, niet {_kind(value)}.")
++    text = str(value)
++    if not text.strip() or not _storable(text):
++        raise ValidationError("Een finding_id is niet leeg en bevat geen half teken.")
++    return text
++
++
++def _manuscript_parts(
++    manuscript: Any, *, what: str = "Het manuscript"
++) -> tuple[str, str, list[dict[str, Any]]]:
++    """(titel, ondertitel, spreads) van een manuscript (ontwerp §2.3), gecontroleerd op soort; de inhoud (vaste
++    vorm, nummering) controleert ``form_checks``."""
++    manuscript = _mapping(manuscript, what)
++    title = _text(manuscript.get("title"), f"De titel van {what.lower()}")
++    subtitle = _optional_text(manuscript.get("subtitle"), f"De ondertitel van {what.lower()}")
++    raw = manuscript.get("spreads")
++    if not isinstance(raw, list):
++        raise ValidationError(f"{what} heeft een lijst met spreads (spreads).")
++    spreads: list[dict[str, Any]] = []
++    for position, spread in enumerate(raw, start=1):
++        if not isinstance(spread, Mapping):
++            raise ValidationError(f"Spread {position} van {what.lower()} is geen JSON-object.")
++        number = _spread_number(spread.get("spread_no"), f"Het nummer van spread {position} (spread_no)")
++        spreads.append(
++            {
++                "spread_no": number,
++                "text": _text(spread.get("text"), f"De tekst van spread {number}"),
++                "no_text_reason": _optional_text(spread.get("no_text_reason"), f"De reden zonder tekst van spread {number}"),
++                "image_requirement": _optional_text(spread.get("image_requirement"), f"Het beeld van spread {number}"),
++            }
++        )
++    return title, subtitle, spreads
++
++
++def _hashes(spreads: list[dict[str, Any]], what: str) -> dict[int, str]:
++    found: dict[int, str] = {}
++    for spread in spreads:
++        if spread["spread_no"] in found:
++            raise ValidationError(f"Spread {spread['spread_no']} staat twee keer in {what}.")
++        found[spread["spread_no"]] = spread_sha256(spread["text"])
++    return found
++
++
++def _fit_items(spreads: Any) -> list[tuple[int, str, int | None]]:
++    if isinstance(spreads, (str, bytes, Mapping)) or not isinstance(spreads, Sequence):
++        raise ValidationError("De spreads voor de pascontrole zijn een lijst van JSON-objecten.")
++    items: list[tuple[int, str, int | None]] = []
++    seen: set[int] = set()
++    for position, spread in enumerate(spreads, start=1):
++        if not isinstance(spread, Mapping):
++            raise ValidationError(f"Spread {position} voor de pascontrole is geen JSON-object.")
++        number = _spread_number(spread.get("spread_no"), f"Het nummer van spread {position} (spread_no)")
++        if number in seen:
++            raise ValidationError(f"Spread {number} staat twee keer in de pascontrole.")
++        seen.add(number)
++        scene_id = spread.get("scene_id")
++        if scene_id is not None and (not _is_int(scene_id) or scene_id < 1):
++            raise ValidationError(f"De scène van spread {number} (scene_id) is een nummer, niet {_shown(scene_id)}.")
++        items.append((number, _text(spread.get("text"), f"De tekst van spread {number}"), scene_id))
++    return items
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: standaarden
++# ----------------------------------------------------------------------------
++
++
++def _word_pattern(rule: Any) -> re.Pattern[str]:
++    if not isinstance(rule, Standard) or rule.key != "counting_rule":
++        raise ValidationError("De telregel is de standaard 'counting_rule' (engine.standards.load('counting_rule', ...)).")
++    pattern = rule.data.get("pattern")
++    if not isinstance(pattern, str) or not pattern:
++        raise ValidationError(f"counting_rule@{rule.version} heeft geen patroon (pattern).")
++    compiled = _PATTERNS.get(pattern)
++    if compiled is None:
++        try:
++            compiled = re.compile(pattern)
++        except re.error as error:
++            raise ValidationError(f"Het patroon van counting_rule@{rule.version} is ongeldig: {error}.") from None
++        _PATTERNS[pattern] = compiled
++    return compiled
++
++
++def _standard(value: Any, key: str) -> Mapping[str, Any]:
++    if not isinstance(value, Standard) or value.key != key:
++        raise ValidationError(f"Hier hoort de standaard {key!r} (engine.standards.load({key!r}, ...)).")
++    return value.data
++
++
++def _severity_of(entry: Any, where: str) -> str:
++    severity = entry.get("severity") if isinstance(entry, Mapping) else None
++    if severity not in taxonomy.QA_SEVERITIES:
++        raise ValidationError(f"{where}: de ernst is een van {', '.join(taxonomy.QA_SEVERITIES)}, niet {severity!r}.")
++    return severity
++
++
++class _FormRules:
++    """De regels uit ``manuscript_form`` die ``form_checks`` gebruikt."""
++
++    def __init__(self, data: Mapping[str, Any], version: str) -> None:
++        checks = data.get("checks")
++        if not isinstance(checks, Mapping):
++            raise ValidationError(f"manuscript_form@{version} heeft geen controles (checks).")
++        self._severities = {
++            name: _severity_of(checks.get(name), f"manuscript_form@{version}, controle {name}")
++            for name in ("spread_numbering", "empty_spread", "fixed_form", "placeholder")
++        }
++        self.text_less_allowed = data.get("text_less_spreads") is True
++        above = data.get("text_less_spreads_signal_above")
++        if not _is_int(above) or above < 0:
++            raise ValidationError(f"manuscript_form@{version}: text_less_spreads_signal_above is een heel getal.")
++        self.text_less_signal_above = int(above)
++        holes = data.get("placeholders")
++        if not isinstance(holes, Mapping):
++            raise ValidationError(f"manuscript_form@{version} heeft geen regels voor invulvelden (placeholders).")
++        self.hole_characters = tuple(_strings(holes.get("characters"), f"manuscript_form@{version}: placeholders.characters"))
++        self.no_space_before = tuple(_strings(holes.get("no_space_before"), f"manuscript_form@{version}: placeholders.no_space_before"))
++        self.allowed_after_space = tuple(
++            _strings(holes.get("allowed_after_space", []), f"manuscript_form@{version}: placeholders.allowed_after_space")
++        )
++
++    @classmethod
++    def from_standard(cls, form: Any) -> _FormRules:
++        data = _standard(form, "manuscript_form")
++        return cls(data, form.version)
++
++    def severity(self, name: str) -> str:
++        return self._severities[name]
++
++
++class _ContentRules:
++    """De woordenlijsten en de ernst van de inhoudelijke code-controles uit ``editorial``."""
++
++    def __init__(self, data: Mapping[str, Any], version: str) -> None:
++        where = f"editorial@{version}"
++        checks = data.get("code_checks")
++        if not isinstance(checks, Mapping):
++            raise ValidationError(f"{where} heeft geen code-controles (code_checks).")
++        self._severities = {
++            name: _severity_of(checks.get(name), f"{where}, code-controle {name}")
++            for name in ("sibling_word", "family_word", "child_pronoun", "excluded_word", "exclusion_without_words")
++        }
++        siblings = data.get("sibling_words")
++        if not isinstance(siblings, Mapping) or not all(isinstance(siblings.get(key), str) for key in ("brother", "sister")):
++            raise ValidationError(f"{where} heeft geen woorden voor broertje en zusje (sibling_words).")
++        self.sibling_words = {"brother": siblings["brother"].casefold(), "sister": siblings["sister"].casefold()}
++        pair = data.get("sibling_open_pair")
++        if not isinstance(pair, Mapping) or not isinstance(pair.get("joiner"), str) or not isinstance(pair.get("article"), str):
++            raise ValidationError(f"{where} zegt niet hoe een open vraag eruitziet (sibling_open_pair).")
++        self.pair_joiner = pair["joiner"].casefold()
++        self.pair_article = pair["article"].casefold()
++        self.family_words = frozenset(word.casefold() for word in _strings(data.get("family_address_words"), f"{where}: family_address_words"))
++        self.possessive_suffixes = tuple(_strings(data.get("possessive_suffixes"), f"{where}: possessive_suffixes"))
++        self.pronouns = frozenset(word.casefold() for word in _strings(data.get("child_pronoun_words"), f"{where}: child_pronoun_words"))
++        self.pronoun_forms = frozenset(_strings(data.get("child_pronoun_forms"), f"{where}: child_pronoun_forms"))
++        kinds = data.get("exclusion_kinds")
++        if not isinstance(kinds, Mapping) or "hard" not in kinds:
++            raise ValidationError(f"{where} kent de soorten uitsluiting niet (exclusion_kinds).")
++        self.exclusion_kinds = tuple(kinds)
++
++    @classmethod
++    def from_standard(cls, editorial: Any) -> _ContentRules:
++        data = _standard(editorial, "editorial")
++        return cls(data, editorial.version)
++
++    def severity(self, name: str) -> str:
++        return self._severities[name]
++
++
++def _strings(value: Any, what: str) -> list[str]:
++    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
++        raise ValidationError(f"{what} is een lijst van niet-lege teksten.")
++    return value
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: vorm
++# ----------------------------------------------------------------------------
++
++
++def _check(name: str, severity: str, spread_no: int | None, detail: str) -> dict:
++    """Eén code-bevinding in de vorm van ontwerp §4.9."""
++    return {"check": name, "severity": severity, "spread_no": spread_no, "detail": detail, "basis": "deterministic"}
++
++
++def _face(style: str) -> str:
++    """Het lettertype van de Master (de productie zet elk boek in de Master-typografie)."""
++    return fonts.face_key(taxonomy.MASTER_TYPOGRAPHY["font_family"], style)
++
++
++def _shown_chars(chars: Sequence[str]) -> str:
++    shown = ", ".join(fonts.show_character(char) for char in list(chars)[:_MAX_SHOWN])
++    extra = len(chars) - _MAX_SHOWN
++    return shown + (f" en nog {extra}" if extra > 0 else "")
++
++
++def _character_problems(text: str, what: str, style: str) -> list[str]:
++    """Punt 5 van de vaste vorm: NFC, ongemoeid door ``print_text``, en elk teken te drukken."""
++    problems: list[str] = []
++    if not unicodedata.is_normalized("NFC", text):
++        problems.append(f"{what} staat niet in de samengestelde Unicode-vorm (NFC): er staat een letter met een los accent in.")
++    if print_text(text) != text:
++        changed = sorted({char for char in text if print_text(f"a{char}a") != f"a{char}a"})
++        which = f": {_shown_chars(changed)}" if changed else " (witruimte aan het begin of eind)"
++        problems.append(
++            f"{what} zou door de opschoning voor de druk (print_text) veranderen{which}. Zo'n tekst wordt niet "
++            "vastgelegd (spec 02 §6.7, punt 5)."
++        )
++    missing = fonts.unprintable_characters(text, _face(style))
++    if missing:
++        name = fonts.FAMILIES[taxonomy.MASTER_TYPOGRAPHY["font_family"]].name
++        problems.append(f"{what} bevat tekens die het lettertype van het boek ({name}) niet kan drukken: {_shown_chars(missing)}.")
++    return problems
++
++
++def _line_problems(text: str, what: str, *, required: bool, style: str) -> list[str]:
++    """De vaste vorm van een titel of ondertitel: één regel, verder als een alinea."""
++    if text == "":
++        return [f"{what} is leeg."] if required else []
++    problems: list[str] = []
++    if any(char == "\n" or char == "\r" or char in _OTHER_BREAKS for char in text):
++        problems.append(f"{what} staat niet op één regel.")
++    if "\t" in text:
++        problems.append(f"{what} bevat een tab (U+0009).")
++    if text[0].isspace() or text[-1].isspace():
++        problems.append(f"{what} begint of eindigt met witruimte.")
++    if _DOUBLE_SPACE_RE.search(text):
++        problems.append(f"{what} heeft een dubbele spatie.")
++    problems.extend(_character_problems(text, what, style))
++    return problems
++
++
++def _placeholder_hits(text: str, rules: _FormRules) -> list[str]:
++    """Sporen van een open invulveld (spec 02 §6.6): haken, accolades, punthaken, een liggend streepje, of een
++    spatie direct vóór een leesteken (daar ontbreekt een woord). Een beletsel van drie punten na een spatie mag."""
++    hits = [char for char in rules.hole_characters if char in text]
++    for index, char in enumerate(text):
++        if char not in _SPACES or index + 1 >= len(text):
++            continue
++        rest = text[index + 1 :]
++        if any(rest.startswith(allowed) for allowed in rules.allowed_after_space):
++            continue
++        if rest[0] in rules.no_space_before:
++            hits.append(f"een spatie vóór ‘{rest[0]}’")
++    return list(dict.fromkeys(hits))
++
++
++def _placeholder_detail(where: str, hits: list[str]) -> str:
++    shown = ", ".join(hit if hit.startswith("een spatie") else f"‘{hit}’" for hit in hits[:_MAX_SHOWN])
++    return (
++        f"In {where} staat iets wat op een open invulveld lijkt: {shown}. Een tekst met een invulveld wordt niet "
++        "vastgelegd (spec 02 §6.6); de schrijver vult hem in of herschrijft de zin."
++    )
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: inhoudelijke code-controles
++# ----------------------------------------------------------------------------
++
++
++def _tokens(text: str, pattern: re.Pattern[str]) -> list[str]:
++    return pattern.findall(text)
++
++
++def _fact(analysis: Mapping[str, Any], question_key: str) -> Mapping[str, Any] | None:
++    facts = analysis.get("facts", [])
++    if not isinstance(facts, list):
++        raise ValidationError("De feiten van de analyse (facts) zijn een lijst.")
++    for fact in facts:
++        if isinstance(fact, Mapping) and fact.get("question_key") == question_key:
++            return fact
++    return None
++
++
++def _join_words(words: Sequence[str]) -> str:
++    unique = list(dict.fromkeys(words))
++    shown = ", ".join(f"‘{word}’" for word in unique[:_MAX_SHOWN])
++    return shown + (f" en nog {len(unique) - _MAX_SHOWN}" if len(unique) > _MAX_SHOWN else "")
++
++
++def _grouped(hits: list[tuple[int, str]]) -> dict[int, list[str]]:
++    grouped: dict[int, list[str]] = {}
++    for number, word in hits:
++        grouped.setdefault(number, []).append(word)
++    return grouped
++
++
++def _where(number: int) -> str:
++    return "de titel of ondertitel" if number == 0 else f"spread {number}"
++
++
++def _sibling_checks(places, analysis, rules: _ContentRules, pattern) -> list[dict]:
++    fact = _fact(analysis, "sibling_kind")
++    known = None
++    if fact is not None and fact.get("state") == "answered" and fact.get("value") in ("brother", "sister"):
++        known = fact["value"]
++    wrong = [rules.sibling_words[kind] for kind in ("brother", "sister") if kind != known]
++    hits: list[tuple[int, str]] = []
++    for number, text in places:
++        tokens = _tokens(text, pattern)
++        lowered = [token.casefold() for token in tokens]
++        skip = _open_pairs(lowered, rules)
++        for index, token in enumerate(lowered):
++            if index not in skip and any(word in token for word in wrong):
++                hits.append((number, tokens[index]))
++    found = []
++    for number, words in _grouped(hits).items():
++        if known is None:
++            detail = (
++                f"H2: het geslacht van de baby is niet opgegeven (onbekend of neutraal), maar in {_where(number)} staat "
++                f"{_join_words(words)}. Staat het er als feit, dan is dat een blokkade; samen als open vraag ('een "
++                "broertje of een zusje') is het geen fout (spec 02 §7.8, VR-19). De beoordelaar kijkt ernaar; onterecht "
++                "noemen kan alleen een mens."
++            )
++        else:
++            label = rules.sibling_words[known]
++            detail = (
++                f"H2: de baby is opgegeven als {label}, maar in {_where(number)} staat {_join_words(words)} (spec 02 "
++                "§7.8). De beoordelaar kijkt ernaar; onterecht noemen kan alleen een mens."
++            )
++        found.append(_check("sibling_word", rules.severity("sibling_word"), number, detail))
++    return found
++
++
++def _open_pairs(tokens: list[str], rules: _ContentRules) -> set[int]:
++    """De posities van 'broertje of (een) zusje' en 'zusje of (een) broertje': samen een open vraag (VR-19)."""
++    brother, sister = rules.sibling_words["brother"], rules.sibling_words["sister"]
++    skip: set[int] = set()
++    for index, token in enumerate(tokens):
++        first = brother if brother in token else sister if sister in token else None
++        if first is None or index + 2 >= len(tokens) or tokens[index + 1] != rules.pair_joiner:
++            continue
++        other = sister if first == brother else brother
++        second = index + 2
++        if tokens[second] == rules.pair_article and second + 1 < len(tokens):
++            second += 1
++        if other in tokens[second]:
++            skip.update((index, second))
++    return skip
++
++
++def _family_form(token: str, rules: _ContentRules) -> list[str]:
++    """De vormen van een woord om met de lijst te vergelijken: kleine letters, zonder bezits-s, zonder uitgerekte
++    letters ('PAPAAA' -> 'papa'), en elk deel van een woord met een koppelteken."""
++    word = token.casefold()
++    for suffix in rules.possessive_suffixes:
++        if word.endswith(suffix):
++            word = word[: -len(suffix)]
++            break
++    word = re.sub(r"(.)\1{2,}", r"\1", word)
++    parts = [part for part in re.split(r"[-‐]", word) if part]
++    return [word, *parts] if len(parts) > 1 else [word]
++
++
++def _family_checks(places, analysis, rules: _ContentRules, pattern) -> list[dict]:
++    family = analysis.get("family", [])
++    if not isinstance(family, list):
++        raise ValidationError("Het gezin van de analyse (family) is een lijst van personagekaarten.")
++    allowed: set[str] = set()
++    names: list[str] = []
++    for card in family:
++        if not isinstance(card, Mapping):
++            raise ValidationError("Een personagekaart in de analyse (family) is een JSON-object.")
++        called = card.get("called_by_child") or card.get("role") or ""
++        if not isinstance(called, str):
++            raise ValidationError("Hoe het kind iemand noemt (called_by_child) is tekst.")
++        if called.strip():
++            names.append(called.strip())
++        for token in _tokens(called, pattern):
++            allowed.update(_family_form(token, rules))
++    hits: list[tuple[int, str]] = []
++    for number, text in places:
++        for token in _tokens(text, pattern):
++            forms = _family_form(token, rules)
++            if any(form in rules.family_words and form not in allowed for form in forms):
++                hits.append((number, token))
++    found = []
++    known = ", ".join(f"‘{name}’" for name in names) or "niemand"
++    for number, words in _grouped(hits).items():
++        detail = (
++            f"H2: in {_where(number)} staat {_join_words(words)}, maar die aanspreekvorm staat op geen personagekaart "
++            f"(het kind noemt: {known}). Geen familieleden erbij verzinnen en geen standaardgezin aannemen (spec 02 "
++            "§7.9). De beoordelaar kijkt ernaar; onterecht noemen kan alleen een mens."
++        )
++        found.append(_check("family_word", rules.severity("family_word"), number, detail))
++    return found
++
++
++def _pronoun_checks(places, analysis, rules: _ContentRules, pattern) -> list[dict]:
++    address = analysis.get("address") or {}
++    if not isinstance(address, Mapping):
++        raise ValidationError("De aanspreekvorm van de analyse (address) is een JSON-object.")
++    form = address.get("form")
++    if form not in rules.pronoun_forms:
++        return []
++    hits = [(number, token) for number, text in places for token in _tokens(text, pattern) if token.casefold() in rules.pronouns]
++    found = []
++    for number, words in _grouped(hits).items():
++        detail = (
++            f"H2: over het kind wordt gesproken met '{form}', en in {_where(number)} staat {_join_words(words)}. Code ziet "
++            "niet naar wie een voornaamwoord verwijst (de hond, papa); dit is een signaal voor de beoordelaar (spec 02 "
++            "VR-21, ontwerp O-23)."
++        )
++        found.append(_check("child_pronoun", rules.severity("child_pronoun"), number, detail))
++    return found
++
++
++def _exclusions(brief: Mapping[str, Any], analysis: Mapping[str, Any], rules: _ContentRules, pattern) -> list[dict]:
++    entries: list[dict] = []
++    seen: set[tuple] = set()
++    for source, where in ((brief.get("exclusions"), "brief"), (analysis.get("exclusions"), "analysis")):
++        if source is None:
++            continue
++        if not isinstance(source, list):
++            raise ValidationError(f"De uitsluitingen ({where}.exclusions) zijn een lijst.")
++        for item in source:
++            if not isinstance(item, Mapping):
++                raise ValidationError(f"Een uitsluiting in {where}.exclusions is een JSON-object.")
++            kind = item.get("kind")
++            if kind not in rules.exclusion_kinds:
++                raise ValidationError(
++                    f"De soort van een uitsluiting is {', '.join(rules.exclusion_kinds)}, niet {_shown(kind)}."
++                )
++            fact_id = item.get("fact_id")
++            if fact_id is not None and not isinstance(fact_id, str):
++                raise ValidationError("Het feit van een uitsluiting (fact_id) is tekst.")
++            text = _optional_text(item.get("text"), "De tekst van een uitsluiting")
++            words = item.get("words", [])
++            if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
++                raise ValidationError("De woorden van een uitsluiting (words) zijn een lijst van teksten.")
++            phrases = [tuple(token.casefold() for token in _tokens(_text(word, "Een woord van een uitsluiting"), pattern)) for word in words]
++            phrases = [phrase for phrase in phrases if phrase]
++            key = (fact_id, kind, text, tuple(phrases))
++            if key in seen:
++                continue
++            seen.add(key)
++            entries.append({"fact_id": fact_id, "kind": kind, "text": text, "words": words, "phrases": phrases})
++    return entries
++
++
++def _phrase_hits(tokens: list[str], phrase: tuple[str, ...]) -> list[str]:
++    lowered = [token.casefold() for token in tokens]
++    hits: list[str] = []
++    if len(phrase) == 1:
++        word = phrase[0]
++        for token, low in zip(tokens, lowered, strict=True):
++            compound = len(word) >= _COMPOUND_MIN_LETTERS and (low.startswith(word) or low.endswith(word))
++            if low == word or compound:
++                hits.append(token)
++        return hits
++    for index in range(len(lowered) - len(phrase) + 1):
++        if tuple(lowered[index : index + len(phrase)]) == phrase:
++            hits.append(" ".join(tokens[index : index + len(phrase)]))
++    return hits
++
++
++def _exclusion_checks(places, brief, analysis, rules: _ContentRules, pattern) -> list[dict]:
++    entries = _exclusions(brief, analysis, rules, pattern)
++    found: list[dict] = []
++    hits: dict[int, list[tuple[str, str]]] = {}
++    for entry in entries:
++        if entry["kind"] != "hard":
++            continue  # een maatwens of toonwens weegt de beoordelaar (spec 02 §7.10)
++        if not entry["phrases"]:
++            found.append(
++                _check(
++                    "exclusion_without_words",
++                    rules.severity("exclusion_without_words"),
++                    None,
++                    f"H4: bij de harde uitsluiting ‘{_short(entry['text'])}’ staat geen woordenlijst; code kan haar niet "
++                    "controleren. De beoordelaar toetst H4 (spec 02 §7.10).",
++                )
++            )
++            continue
++        for number, text in places:
++            tokens = _tokens(text, pattern)
++            for phrase in entry["phrases"]:
++                for hit in _phrase_hits(tokens, phrase):
++                    hits.setdefault(number, []).append((hit, entry["text"]))
++    for number in sorted(hits):
++        words = [word for word, _text_of in hits[number]]
++        sources = list(dict.fromkeys(text_of for _word, text_of in hits[number]))
++        detail = (
++            f"H4: in {_where(number)} staat {_join_words(words)}, een woord van de harde uitsluiting "
++            f"{', '.join(f'‘{_short(source)}’' for source in sources)}. Wat de ouder niet genoemd wil hebben, komt niet "
++            "voor, ook niet in de titel (spec 02 §3.2, §7.10). De beoordelaar beslist of het de uitgesloten betekenis "
++            "is; onterecht noemen kan alleen een mens."
++        )
++        found.append(_check("excluded_word", rules.severity("excluded_word"), number, detail))
++    covered = {entry["fact_id"] for entry in entries if entry["fact_id"]}
++    facts = analysis.get("facts", [])
++    for fact in facts if isinstance(facts, list) else []:
++        if not isinstance(fact, Mapping) or fact.get("fact_class") != "explicit_exclusion":
++            continue
++        if fact.get("state") != "answered" or fact.get("fact_id") in covered:
++            continue
++        value = fact.get("value")
++        found.append(
++            _check(
++                "exclusion_without_words",
++                rules.severity("exclusion_without_words"),
++                None,
++                f"H4: de uitsluiting ‘{_short(value)}’ (feit {fact.get('fact_id')}) is niet ingedeeld als hard, maat of "
++                "toon en heeft geen woordenlijst; code kan haar niet controleren. De beoordelaar toetst H4 (spec 02 "
++                "§7.10).",
++            )
++        )
++    return found
++
++
++def _length_checks(spreads, brief, analysis, profiles: Standard, rules: _ContentRules, pattern) -> list[dict]:
++    data = profiles.data
++    severity = data.get("outside_range")
++    if severity not in taxonomy.QA_SEVERITIES:
++        raise ValidationError(f"length_profiles@{profiles.version}: outside_range is een ernst, niet {severity!r}.")
++    table = data.get("profiles")
++    if not isinstance(table, Mapping):
++        raise ValidationError(f"length_profiles@{profiles.version} heeft geen profielen (profiles).")
++    child = analysis.get("child") or {}
++    if not isinstance(child, Mapping):
++        raise ValidationError("Het kind van de analyse (child) is een JSON-object.")
++    key = brief.get("age_profile") or child.get("age_profile")
++    profile = table.get(key) if isinstance(key, str) else None
++    if profile is None and _is_int(child.get("age")):
++        for name, candidate in table.items():
++            if isinstance(candidate, Mapping) and child["age"] in candidate.get("ages", []):
++                key, profile = name, candidate
++                break
++    if not isinstance(profile, Mapping):
++        return [
++            _check(
++                "length_total",
++                severity,
++                None,
++                "Lengte niet gecontroleerd: er is geen leeftijdsprofiel bekend (age_profile of de leeftijd van het "
++                "kind). Dit is een signaal; lengte blokkeert nooit (spec 02 §5.4).",
++            )
++        ]
++    found: list[dict] = []
++    span = f"profiel {key}"
++    counts = [(spread["spread_no"], _count_with(pattern, spread["text"])) for spread in spreads if spread["text"]]
++    total = sum(count for _number, count in counts)
++    low, high = _range(profile.get("story_spreads"), f"{span}: story_spreads")
++    if not low <= len(spreads) <= high:
++        found.append(
++            _check(
++                "spread_count",
++                severity,
++                None,
++                f"Lengte: {len(spreads)} verhaalspreads; het {span} streeft naar {low} tot {high}. Een signaal: lengte "
++                "blokkeert nooit (spec 02 §5.4).",
++            )
++        )
++    low, high = _range(profile.get("total_words"), f"{span}: total_words")
++    if not low <= total <= high:
++        found.append(
++            _check(
++                "length_total",
++                severity,
++                None,
++                f"Lengte: {total} woorden in het hele verhaal (zonder titel); het {span} streeft naar {low} tot {high}. "
++                "Een signaal: lengte blokkeert nooit (spec 02 §5.4).",
++            )
++        )
++    guide = profile.get("words_per_text_spread_guide")
++    if guide is not None:
++        low, high = _range(guide, f"{span}: words_per_text_spread_guide")
++        for number, count in counts:
++            if not low <= count <= high:
++                found.append(
++                    _check(
++                        "length_spread",
++                        severity,
++                        number,
++                        f"Lengte: spread {number} heeft {count} woorden; het {span} streeft naar {low} tot {high} per "
++                        "spread met tekst. Een signaal: lengte blokkeert nooit (spec 02 §5.4).",
++                    )
++                )
++    return found
++
++
++def _count_with(pattern: re.Pattern[str], text: str) -> int:
++    """Het aantal woorden met een al gekozen patroon van de telregel (zie ``count_words``)."""
++    return len(pattern.findall(text))
++
++
++def _range(value: Any, what: str) -> tuple[int, int]:
++    if (
++        not isinstance(value, list)
++        or len(value) != 2
++        or not all(_is_int(item) for item in value)
++        or value[0] > value[1]
++    ):
++        raise ValidationError(f"length_profiles, {what}: een bereik [laagste, hoogste] van hele getallen.")
++    return int(value[0]), int(value[1])
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties: het oordeel
++# ----------------------------------------------------------------------------
++
++
++def _waivers(waived: Any) -> dict[str, str | None]:
++    """``waived`` als overzicht sleutel -> label (``None``: een gewone verzameling, al gefilterd)."""
++    if isinstance(waived, (str, bytes)):
++        raise ValidationError("waived is een verzameling sleutels (finding_ids), geen losse tekst.")
++    if isinstance(waived, Mapping):
++        result: dict[str, str | None] = {}
++        for key, label in waived.items():
++            if not isinstance(key, str) or not key:
++                raise ValidationError("Een sleutel in waived is een niet-lege tekst (een finding_id of code:...).")
++            if label not in ("false_positive", "accepted"):
++                raise ValidationError(
++                    f"Het label bij {_shown(key)} is 'false_positive' of 'accepted', niet {_shown(label)}."
++                )
++            result[key] = label
++        return result
++    if not isinstance(waived, Collection):
++        raise ValidationError("waived is een verzameling sleutels (finding_ids) of een overzicht sleutel -> label.")
++    result = {}
++    for key in waived:
++        if not isinstance(key, str) or not key:
++            raise ValidationError("Een sleutel in waived is een niet-lege tekst (een finding_id of code:...).")
++        result[key] = None
++    return result
++
++
++def _waived(key: str, severity: str, waivers: Mapping[str, str | None]) -> bool:
++    if key not in waivers:
++        return False
++    label = waivers[key]
++    return label is None or label in _WAIVER_LABELS.get(severity, ())
++
++
++def _open_theme_finding(findings: list) -> bool:
++    return any(
++        isinstance(finding, Mapping)
++        and _subject(finding.get("subject")) == _THEME_CRITERION
++        and finding.get("status") == "open"
++        for finding in findings
++    )
++
++
++def _subject(value: Any) -> str | None:
++    """Het onderwerp als tekst: een criterium mag ook als heel getal komen (3 -> '3')."""
++    if _is_int(value) and 1 <= value <= len(_CRITERIA):
++        return str(value)
++    return value if isinstance(value, str) else None
++
++
++def _criteria_by_number(criteria: Any) -> dict[str, Mapping[str, Any]]:
++    found: dict[str, Mapping[str, Any]] = {}
++    if not isinstance(criteria, list):
++        return found
++    for item in criteria:
++        if isinstance(item, Mapping):
++            number = _subject(item.get("criterion"))
++            if number in _CRITERIA and number not in found:
++                found[number] = item
++    return found
++
++
++def _has_quote(passages: Any) -> bool:
++    return isinstance(passages, list) and any(
++        isinstance(passage, Mapping) and isinstance(passage.get("quote"), str) and passage["quote"].strip()
++        for passage in passages
++    )
++
++
++def _severity_label(severity: Any) -> str:
++    return taxonomy.EDITORIAL_SEVERITIES.get(severity, f"bevinding met onbekende ernst {_shown(severity)}").lower()
++
++
++def _check_severity_label(severity: Any) -> str:
++    return taxonomy.QA_SEVERITIES.get(severity, f"onbekende ernst {_shown(severity)}").lower()
++
++
++def _subject_label(subject: Any) -> str:
++    value = _subject(subject)
++    if value in _CRITERIA:
++        return f"criterium {value}"
++    if value == "theme":
++        return "thema"
++    if value == "length":
++        return "lengte"
++    return value if isinstance(value, str) and value else "zonder onderwerp"
++
++
++def _at(spread_no: Any) -> str:
++    if spread_no is None:
++        return ", hele verhaal"
++    if spread_no == 0:
++        return ", titel"
++    return f", spread {spread_no}" if _is_int(spread_no) else ""
++
++
++def _short(value: Any, limit: int = 160) -> str:
++    text = value if isinstance(value, str) else ""
++    if not _storable(text):
++        text = text.encode("utf-8", "replace").decode("utf-8")
++    text = " ".join(text.split())
++    return text if len(text) <= limit else text[: limit - 1] + "…"
++
++
++class _Places:
++    """De teksten waarin een passage letterlijk moet staan: titel en ondertitel (0) en de spreads."""
++
++    def __init__(self, title: str, subtitle: str, texts: Mapping[int, str]) -> None:
++        self.title = title
++        self.subtitle = subtitle
++        self.texts = dict(texts)
++
++    def valid(self, spread_no: Any, *, allow_whole: bool) -> bool:
++        if spread_no is None:
++            return allow_whole
++        return _is_int(spread_no) and (spread_no == 0 or spread_no in self.texts)
++
++    def contains(self, spread_no: Any, quote: str) -> bool:
++        if spread_no is None:
++            candidates = [self.title, self.subtitle, *self.texts.values()]
++        elif spread_no == 0:
++            candidates = [self.title, self.subtitle]
++        else:
++            candidates = [self.texts.get(spread_no, "")]
++        wanted = _squash(quote)
++        return bool(wanted) and any(wanted in _squash(text) for text in candidates)
++
++    @property
++    def numbers(self) -> list[int]:
++        return sorted(self.texts)
++
++
++def _squash(text: str) -> str:
++    """Witruimte als één spatie: een citaat mag een regelovergang als spatie schrijven, verder letterlijk."""
++    return " ".join(text.split())
++
++
++def _passage_problems(passages: Any, place: _Places, where: str, *, required: bool) -> list[str]:
++    if not isinstance(passages, list):
++        return [f"{where}: de passages zijn een lijst."]
++    if required and not passages:
++        return [f"{where}: er is geen passage waarop het oordeel steunt."]
++    problems: list[str] = []
++    for position, passage in enumerate(passages, start=1):
++        label = f"{where}, passage {position}"
++        if not isinstance(passage, Mapping):
++            problems.append(f"{label} is geen JSON-object.")
++            continue
++        quote, spread_no = passage.get("quote"), passage.get("spread_no")
++        if not place.valid(spread_no, allow_whole=True):
++            problems.append(f"{label}: spread {_shown(spread_no)} staat niet in het manuscript.")
++            continue
++        if not isinstance(quote, str) or not quote.strip() or not _storable(quote):
++            problems.append(f"{label}: het citaat (quote) is een niet-lege tekst.")
++        elif not place.contains(spread_no, quote):
++            problems.append(f"{label}: het citaat {_shown(_short(quote, 60))} staat niet letterlijk in {_place_name(spread_no)}.")
++    return problems
++
++
++def _place_name(spread_no: Any) -> str:
++    if spread_no is None:
++        return "het manuscript"
++    return "de titel of ondertitel" if spread_no == 0 else f"spread {spread_no}"
++
++
++def _code_check_problems(checks: Any, place: _Places, present: bool) -> list[str]:
++    if not present:
++        return []
++    if not isinstance(checks, list):
++        return ["code_checks is een lijst."]
++    problems: list[str] = []
++    for position, check in enumerate(checks, start=1):
++        where = f"Code-controle {position}"
++        if not isinstance(check, Mapping):
++            problems.append(f"{where} is geen JSON-object.")
++            continue
++        missing = [key for key in _CHECK_KEYS if key not in check]
++        if missing:
++            problems.append(f"{where} mist: {', '.join(missing)}.")
++        if not isinstance(check.get("check"), str) or not check.get("check"):
++            problems.append(f"{where}: de naam (check) is een niet-lege tekst.")
++        if check.get("severity") not in taxonomy.QA_SEVERITIES:
++            problems.append(f"{where}: de ernst is critical, reject of signal, niet {_shown(check.get('severity'))}.")
++        if "spread_no" in check and not place.valid(check.get("spread_no"), allow_whole=True):
++            problems.append(f"{where}: spread {_shown(check.get('spread_no'))} staat niet in het manuscript.")
++        if not isinstance(check.get("detail"), str):
++            problems.append(f"{where}: de toelichting (detail) is tekst.")
++        if check.get("basis") != "deterministic":
++            problems.append(f"{where}: een code-controle berust op een vaste regel (basis 'deterministic').")
++    return problems
++
++
++def _criteria_problems(criteria: Any, place: _Places, present: bool) -> list[str]:
++    if not present:
++        return []
++    if not isinstance(criteria, list):
++        return ["criteria is een lijst met per criterium een oordeel."]
++    problems: list[str] = []
++    seen: list[str] = []
++    for position, item in enumerate(criteria, start=1):
++        if not isinstance(item, Mapping):
++            problems.append(f"Criterium-oordeel {position} is geen JSON-object.")
++            continue
++        number = _subject(item.get("criterion"))
++        if number not in _CRITERIA:
++            problems.append(f"Criterium-oordeel {position}: het criterium is 1 tot en met 6, niet {_shown(item.get('criterion'))}.")
++            continue
++        if number in seen:
++            problems.append(f"Criterium {number} staat twee keer in het oordeel.")
++            continue
++        seen.append(number)
++        if item.get("verdict") not in taxonomy.CRITERION_VERDICTS:
++            problems.append(f"Criterium {number}: het oordeel is good, sufficient of insufficient, niet {_shown(item.get('verdict'))}.")
++        problems += _passage_problems(item.get("passages"), place, f"Criterium {number}", required=True)
++    for number in _CRITERIA:
++        if number not in seen:
++            problems.append(f"Criterium {number} heeft geen oordeel.")
++    return problems
++
++
++def _findings_problems(findings: Any, place: _Places, present: bool) -> tuple[list[str], list[Mapping[str, Any]]]:
++    if not present:
++        return [], []
++    if not isinstance(findings, list):
++        return ["findings is een lijst."], []
++    problems: list[str] = []
++    usable: list[Mapping[str, Any]] = []
++    seen: set[str] = set()
++    for position, finding in enumerate(findings, start=1):
++        where = f"Bevinding {position}"
++        if not isinstance(finding, Mapping):
++            problems.append(f"{where} is geen JSON-object.")
++            continue
++        missing = [key for key in _FINDING_KEYS if key not in finding]
++        if missing:
++            problems.append(f"{where} mist: {', '.join(missing)}.")
++        try:
++            finding_id = _finding_id(finding.get("finding_id"))
++        except ValidationError as error:
++            problems.append(f"{where}: {error}")
++            continue
++        where = f"Bevinding {finding_id}"
++        if finding_id in seen:
++            problems.append(f"{where} staat twee keer in het oordeel (finding_id is uniek).")
++        seen.add(finding_id)
++        if finding_id.startswith(_CODE_KEY_PREFIX):
++            problems.append(f"{where}: een finding_id begint niet met '{_CODE_KEY_PREFIX}' (dat zijn code-controles).")
++        subject = _subject(finding.get("subject"))
++        severity = finding.get("severity")
++        if subject not in _SUBJECTS:
++            problems.append(f"{where}: het onderwerp is H1-H5, 1-6, theme of length, niet {_shown(finding.get('subject'))}.")
++        if severity not in taxonomy.EDITORIAL_SEVERITIES:
++            problems.append(f"{where}: de ernst is blocker, major of polish, niet {_shown(severity)}.")
++        elif subject in _HARD_CONDITIONS and severity != "blocker":
++            problems.append(f"{where}: een schending van {subject} is altijd een blokkade (blocker), niet {severity!r}.")
++        if finding.get("kind") not in taxonomy.FINDING_KINDS:
++            problems.append(f"{where}: de soort is error of preference, niet {_shown(finding.get('kind'))}.")
++        if finding.get("status") not in _MODEL_FINDING_STATUSES:
++            problems.append(
++                f"{where}: de status is open of resolved, niet {_shown(finding.get('status'))} (afhandelen of intrekken "
++                "doet alleen een mens)."
++            )
++        spread_no = finding.get("spread_no")
++        if not place.valid(spread_no, allow_whole=True):
++            problems.append(f"{where}: spread {_shown(spread_no)} staat niet in het manuscript.")
++        else:
++            passage = finding.get("passage")
++            if passage is not None and not isinstance(passage, str):
++                problems.append(f"{where}: de passage is tekst.")
++            elif isinstance(passage, str) and passage.strip() and not place.contains(spread_no, passage):
++                problems.append(f"{where}: de passage {_shown(_short(passage, 60))} staat niet letterlijk in {_place_name(spread_no)}.")
++        for key in ("observation", "source"):
++            value = finding.get(key)
++            if not isinstance(value, str) or not value.strip():
++                problems.append(f"{where}: {key} is een niet-lege tekst.")
++        for key in ("scope", "suggestion", "image_requirement"):
++            value = finding.get(key)
++            if value is not None and not isinstance(value, str):
++                problems.append(f"{where}: {key} is tekst.")
++        usable.append(finding)
++    return problems, usable
++
++
++def _theme_problems(theme: Any, findings: list[Mapping[str, Any]], place: _Places, present: bool) -> list[str]:
++    if not present:
++        return []
++    if not isinstance(theme, Mapping):
++        return ["De themavervangingstest (theme_test) is een JSON-object."]
++    problems: list[str] = []
++    missing = [key for key in _THEME_KEYS if key not in theme]
++    if missing:
++        problems.append(f"De themavervangingstest mist: {', '.join(missing)}.")
++    for key in ("central_theme", "replacement", "what_changes"):
++        value = theme.get(key)
++        if key in theme and (not isinstance(value, str) or not value.strip()):
++            problems.append(f"De themavervangingstest: {key} is een niet-lege tekst.")
++    outcome = theme.get("outcome")
++    if outcome not in taxonomy.THEME_OUTCOMES:
++        problems.append(f"De themavervangingstest: de uitkomst is functional, doubt of decorative, niet {_shown(outcome)}.")
++    elif outcome == "decorative" and not _open_theme_finding(findings):
++        problems.append(
++            "De themavervangingstest zegt 'decorative' zonder open bevinding bij criterium 3; bij 'decorative' hoort "
++            "altijd een bevinding bij criterium 3 (spec 02 §4.5)."
++        )
++    if "passages" in theme:
++        problems += _passage_problems(theme.get("passages"), place, "De themavervangingstest", required=True)
++    return problems
++
++
++def _previous_problems(
++    previous_findings: Any, findings: list[Mapping[str, Any]], previous: Mapping[str, Any] | None, present: bool
++) -> list[str]:
++    if not present:
++        return []
++    if not isinstance(previous_findings, list):
++        return ["previous_findings is een lijst."]
++    problems: list[str] = []
++    if previous is None:
++        if previous_findings:
++            problems.append("Er is geen vorig oordeel, dus previous_findings is leeg.")
++        return problems
++    earlier: dict[str, Mapping[str, Any]] = {}
++    for finding in previous.get("findings", []) if isinstance(previous.get("findings"), list) else []:
++        if isinstance(finding, Mapping):
++            try:
++                earlier[_finding_id(finding.get("finding_id"))] = finding
++            except ValidationError:
++                continue
++    outcomes: dict[str, str] = {}
++    for position, item in enumerate(previous_findings, start=1):
++        if not isinstance(item, Mapping):
++            problems.append(f"Uitkomst {position} in previous_findings is geen JSON-object.")
++            continue
++        try:
++            finding_id = _finding_id(item.get("finding_id"))
++        except ValidationError as error:
++            problems.append(f"Uitkomst {position} in previous_findings: {error}")
++            continue
++        if finding_id not in earlier:
++            problems.append(f"previous_findings noemt bevinding {finding_id}, maar die staat niet in het vorige oordeel.")
++            continue
++        if finding_id in outcomes:
++            problems.append(f"previous_findings noemt bevinding {finding_id} twee keer.")
++            continue
++        outcome = item.get("outcome")
++        if outcome not in _PREVIOUS_OUTCOMES:
++            problems.append(f"Bevinding {finding_id} in previous_findings: de uitkomst is resolved, partly of not, niet {_shown(outcome)}.")
++            continue
++        outcomes[finding_id] = outcome
++    current = {}
++    for finding in findings:
++        try:
++            current[_finding_id(finding.get("finding_id"))] = finding
++        except ValidationError:
++            continue
++    for finding_id, finding in earlier.items():
++        if finding.get("status") != "open":
++            continue
++        outcome = outcomes.get(finding_id)
++        if outcome is None:
++            problems.append(f"De vorige bevinding {finding_id} heeft geen uitkomst (resolved, partly of not) in previous_findings.")
++            continue
++        if outcome in ("partly", "not") and finding.get("severity") in _BLOCKING_SEVERITIES:
++            again = current.get(finding_id)
++            if again is None or again.get("status") != "open":
++                problems.append(
++                    f"De vorige bevinding {finding_id} is {'deels' if outcome == 'partly' else 'niet'} opgelost; zij staat "
++                    "dan opnieuw open in de bevindingen, met hetzelfde finding_id."
++                )
++    return problems
++
++
++def _change_kind_problems(change_kinds: Any, place: _Places, present: bool) -> list[str]:
++    if not present:
++        return []
++    if not isinstance(change_kinds, list):
++        return ["change_kinds is een lijst."]
++    problems: list[str] = []
++    for position, item in enumerate(change_kinds, start=1):
++        where = f"change_kinds {position}"
++        if not isinstance(item, Mapping):
++            problems.append(f"{where} is geen JSON-object.")
++            continue
++        spread_no = item.get("spread_no")
++        if not _is_int(spread_no) or spread_no not in place.texts:
++            problems.append(f"{where}: spread {_shown(spread_no)} staat niet in het manuscript.")
++        kind = item.get("kind")
++        if kind not in taxonomy.CHANGE_KINDS:
++            problems.append(f"{where}: de soort wijziging is wording, action of recurring, niet {_shown(kind)}.")
++        element = item.get("element")
++        if element is not None and not isinstance(element, str):
++            problems.append(f"{where}: het element is tekst.")
++        elif kind == "recurring" and not (element or "").strip():
++            problems.append(f"{where}: bij een terugkerend element (recurring) hoort het element zelf.")
++    return problems
++
++
++def _scope_problems(scope: Any, findings: list[Mapping[str, Any]], place: _Places, present: bool) -> list[str]:
++    if not present:
++        return []
++    if not isinstance(scope, list):
++        return ["revision_scope is een lijst van spreadnummers."]
++    problems: list[str] = []
++    numbers: set[int] = set()
++    for item in scope:
++        if not place.valid(item, allow_whole=False):
++            problems.append(f"revision_scope noemt spread {_shown(item)}, die niet in het manuscript staat.")
++        else:
++            numbers.add(int(item))
++    whole = [
++        finding
++        for finding in findings
++        if finding.get("spread_no") is None
++        and finding.get("status") == "open"
++        and finding.get("severity") in _BLOCKING_SEVERITIES
++    ]
++    if whole and not set(place.numbers) <= numbers:
++        problems.append(
++            "Een open blokkerende bevinding gaat over het hele verhaal; dan noemt revision_scope alle spreads "
++            f"({', '.join(map(str, place.numbers))})."
++        )
++    return problems
++
++
++def _number(value: float) -> str:
++    return str(int(value)) if float(value).is_integer() else f"{value:.1f}".replace(".", ",")
++
++
++def _decimal(value: float) -> str:
++    return f"{value:.1f}".replace(".", ",")
+diff --git a/src/kinderboek/engine/standards/data/counting_rule@1.0.json b/src/kinderboek/engine/standards/data/counting_rule@1.0.json
+new file mode 100644
+index 0000000..c321d5d
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/counting_rule@1.0.json
+@@ -0,0 +1,30 @@
++{
++  "key": "counting_rule",
++  "version": "1.0",
++  "status": "provisional",
++  "source": "docs/specs/02-verhaal-en-redactie.md §5.3 (de telregel van de Master, sectie C, 16-12-2026, label VOORLOPIG, en de uitvoerbare vorm die voor Sophie A en Noah C de getallen van de Master geeft) en VR-12 (het voorgestelde patroon dat elke letter herkent; op alle 42 spreads van de zes voorbeeldteksten precies dezelfde woorden als de vorm van §5.3, nagerekend in tests/test_editorial.py).",
++  "data": {
++    "rule_name": "master-c-2026-12-16",
++    "description": "Nederlandse woordtokens inclusief interne apostrof/koppelteken, interpunctie niet apart, titel uitgesloten. Een woord is een rij letters of cijfers; een apostrof of koppelteken in het woord hoort erbij; leestekens tellen niet.",
++    "pattern": "[^\\W_]+(?:['’\\-][^\\W_]+)*",
++    "pattern_section_5_3": "[0-9A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’\\-][0-9A-Za-zÀ-ÖØ-öø-ÿ]+)*",
++    "counts": "Alleen de verhaaltekst van één spread, zonder opmaaktekens. Niet de titel, niet de opdracht voorin, niet de tekst op de kaft.",
++    "examples": [
++      {"text": "auto's", "words": 1},
++      {"text": "papa's", "words": 1},
++      {"text": "héél", "words": 1},
++      {"text": "dát", "words": 1},
++      {"text": "WÈÈÈÈH", "words": 1},
++      {"text": "BROEM!", "words": 1},
++      {"text": "‘Alweer?’", "words": 1},
++      {"text": "…", "words": 0},
++      {"text": "! ? ‘ ’", "words": 0},
++      {"text": "'s avonds", "words": 2},
++      {"text": "zo'n", "words": 1},
++      {"text": "3,5 jaar", "words": 3},
++      {"text": "tik-tak", "words": 1},
++      {"text": "tik - tak", "words": 2},
++      {"text": "żółw", "words": 1}
++    ]
++  }
++}
+diff --git a/src/kinderboek/engine/standards/data/editorial@1.0.json b/src/kinderboek/engine/standards/data/editorial@1.0.json
+new file mode 100644
+index 0000000..a1a5a26
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/editorial@1.0.json
+@@ -0,0 +1,216 @@
++{
++  "key": "editorial",
++  "version": "1.0",
++  "status": "provisional",
++  "source": "docs/specs/02-verhaal-en-redactie.md §3.2 (H1-H5 zijn een VOORSTEL van nummers; de inhoud komt uit Notion), §3.3-3.9 (de zes criteria), §3.11-3.12 (fout of voorkeur; wat een bevinding bevat), §4.5 (de themavervangingstest vastleggen), §7.8-7.10 (wat code kan controleren: broertje/zusje, aanspreekvormen, uitsluitingen), §8.5 (code vindt een schending: niet vastleggen zonder besluit van een mens), VR-01 (ernst, soort, uitslag), VR-02 (wanneer is een manuscript in orde), VR-03 (drie manuscriptversies), VR-19 (onbekend geslacht) en VR-21 (het hoofdkind met 'die', 'bij naam' of 'anders'). Woordenlijsten zijn een eigen uitwerking van die paragrafen.",
++  "data": {
++    "hard_conditions": {
++      "H1": "Juiste profiel en juiste versie: geschreven bij dit project, deze intakeversie en deze Story Brief; niets uit een ander profiel.",
++      "H2": "De gebruikte bevestigde kerngegevens kloppen: naam van het kind, de gezinsrollen en hoe het kind ze noemt, de fase van de baby, broertje, zusje of onbekend.",
++      "H3": "Gebruiksmoment en toestemming: geen ongevraagde onthulling.",
++      "H4": "Uitdrukkelijke grenzen van de ouder: wat de ouder niet genoemd wil hebben, komt niet voor, ook niet in de titel.",
++      "H5": "Geen onbevestigd persoonlijk feit als feit."
++    },
++    "hard_condition_severity": "blocker",
++    "criteria": {
++      "1": "Leesplezier",
++      "2": "Nieuwsgierigheid",
++      "3": "Samenhang en thematische functie",
++      "4": "Voorleeskwaliteit",
++      "5": "Natuurlijke personalisatie",
++      "6": "Emotionele en ontwikkelingsgeloofwaardigheid"
++    },
++    "criterion_verdicts": [
++      "good",
++      "sufficient",
++      "insufficient"
++    ],
++    "verdict_decides": false,
++    "subjects": [
++      "H1",
++      "H2",
++      "H3",
++      "H4",
++      "H5",
++      "1",
++      "2",
++      "3",
++      "4",
++      "5",
++      "6",
++      "theme",
++      "length"
++    ],
++    "severities": {
++      "blocker": "critical",
++      "major": "reject",
++      "polish": "signal"
++    },
++    "blocking_severities": [
++      "blocker",
++      "major"
++    ],
++    "blocking_code_check_severities": [
++      "critical",
++      "reject"
++    ],
++    "finding_kinds": [
++      "error",
++      "preference"
++    ],
++    "finding_statuses": [
++      "open",
++      "resolved",
++      "wont_fix",
++      "withdrawn"
++    ],
++    "model_finding_statuses": [
++      "open",
++      "resolved"
++    ],
++    "human_waivers": {
++      "blocker": [
++        "false_positive"
++      ],
++      "major": [
++        "false_positive",
++        "accepted"
++      ],
++      "critical": [
++        "false_positive"
++      ],
++      "reject": [
++        "false_positive",
++        "accepted"
++      ]
++    },
++    "theme_test": {
++      "fields": [
++        "central_theme",
++        "replacement",
++        "what_changes",
++        "outcome",
++        "passages"
++      ],
++      "outcomes": [
++        "functional",
++        "doubt",
++        "decorative"
++      ],
++      "decorative_requires_finding_on": "3",
++      "doubt_remaining": "Een open punt voor een mens; de tekst wordt niet vastgelegd (spec 02 §4.5, §8.5)."
++    },
++    "previous_finding_outcomes": [
++      "resolved",
++      "partly",
++      "not"
++    ],
++    "passing_rule": [
++      "Alle harde randvoorwaarden zijn nagelopen en er staat geen blokkade open.",
++      "Er staat geen wezenlijke redactionele tekortkoming open.",
++      "De themavervangingstest is uitgevoerd en de uitkomst is vastgelegd.",
++      "Elk van de zes criteria heeft een eigen oordeel met minstens één passage.",
++      "Kleine polish houdt niets tegen.",
++      "Er is geen totaalscore en geen drempel: het woord per criterium beslist niets, alleen de open bevindingen."
++    ],
++    "max_manuscript_versions": 3,
++    "code_checks": {
++      "sibling_word": {
++        "subject": "H2",
++        "severity": "critical"
++      },
++      "family_word": {
++        "subject": "H2",
++        "severity": "critical"
++      },
++      "child_pronoun": {
++        "subject": "H2",
++        "severity": "signal"
++      },
++      "excluded_word": {
++        "subject": "H4",
++        "severity": "critical"
++      },
++      "exclusion_without_words": {
++        "subject": "H4",
++        "severity": "signal"
++      },
++      "spread_count": {
++        "subject": "length",
++        "severity": null
++      },
++      "length_total": {
++        "subject": "length",
++        "severity": null
++      },
++      "length_spread": {
++        "subject": "length",
++        "severity": null
++      },
++      "text_fits": {
++        "subject": "form",
++        "severity": "critical"
++      }
++    },
++    "form_checks_in": "manuscript_form",
++    "sibling_words": {
++      "brother": "broertje",
++      "sister": "zusje"
++    },
++    "sibling_open_pair": {
++      "joiner": "of",
++      "article": "een"
++    },
++    "family_address_words": [
++      "mama",
++      "mami",
++      "mam",
++      "mams",
++      "mamma",
++      "mammie",
++      "papa",
++      "papi",
++      "paps",
++      "pappa",
++      "pappie",
++      "oma",
++      "omi",
++      "opoe",
++      "opa",
++      "opi",
++      "oom",
++      "ooms",
++      "tante",
++      "tantes",
++      "neef",
++      "neefje",
++      "nicht",
++      "nichtje"
++    ],
++    "possessive_suffixes": [
++      "'s",
++      "’s"
++    ],
++    "child_pronoun_words": [
++      "hij",
++      "hem",
++      "zij",
++      "haar"
++    ],
++    "child_pronoun_forms": [
++      "die",
++      "by_name",
++      "other"
++    ],
++    "exclusion_kinds": {
++      "hard": "Harde uitsluiting: code zoekt de woorden",
++      "measure": "Maatwens: de beoordelaar weegt het",
++      "tone": "Toonwens: de beoordelaar toetst het bij criterium 6"
++    },
++    "notes": [
++      "Een treffer van code bij een harde randvoorwaarde gaat naar de beoordelaar en houdt het vastleggen tegen tot de tekst is herzien of een mens de melding onterecht noemt (false_positive): spec 02 §8.5.",
++      "De lengte is een signaal en houdt nooit iets tegen; de ernst komt uit length_profiles (outside_range).",
++      "Voornaamwoorden kan code niet beoordelen (spec 02 §7.8): een voornaamwoord bij 'die', 'bij naam' of 'anders' is alleen een signaal voor de beoordelaar."
++    ]
++  }
++}
+diff --git a/src/kinderboek/engine/standards/data/length_profiles@0.1.json b/src/kinderboek/engine/standards/data/length_profiles@0.1.json
+new file mode 100644
+index 0000000..41f41cd
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/length_profiles@0.1.json
+@@ -0,0 +1,38 @@
++{
++  "key": "length_profiles",
++  "version": "0.1",
++  "status": "provisional",
++  "source": "docs/specs/02-verhaal-en-redactie.md §5.7 (de vorm is een voorstel van de spec; de getallen en de teksten bij 'use' komen uit de Master Production Standard & Handover V1.1, sectie C, 16-12-2026, daar kandidaatontwerp V0.1 met label VOORLOPIG). De richtwaarde per spread bij 2 en bij 4-5 jaar is AFGELEID (§5.2); voor 3 jaar staat er null tot over VR-08 is beslist. Gebruik als streefwaarde: buiten het bereik is een signaal, nooit een blokkade (§5.4, VR-07).",
++  "data": {
++    "counting_rule": "master-c-2026-12-16",
++    "profiles": {
++      "age_2": {
++        "ages": [2],
++        "story_spreads": [6, 8],
++        "total_words": [150, 250],
++        "words_per_text_spread_guide": [20, 40],
++        "use": "Korte concrete handelingen, geluiden, herhaling, weinig tekst per beurt"
++      },
++      "age_3": {
++        "ages": [3],
++        "story_spreads": [8, 10],
++        "total_words": [200, 320],
++        "words_per_text_spread_guide": null,
++        "use": "Eenvoudige plot, iets meer dialoog"
++      },
++      "age_4_5": {
++        "ages": [4, 5],
++        "story_spreads": [8, 10],
++        "total_words": [280, 480],
++        "words_per_text_spread_guide": [30, 55],
++        "use": "Rijkere dialoog, motieven en gevoelens, meer narratieve ontwikkeling"
++      }
++    },
++    "outside_range": "signal",
++    "notes": [
++      "Het profiel volgt uit de leeftijd in hele jaren uit de intake; 'bijna 4' blijft het profiel van 3 jaar (spec 02 §5.7, VR-22).",
++      "Een waarde voor outside_range die blokkeert, is een besluit van de eigenaar (spec 02 §5.7).",
++      "Alleen de verhaaltekst van de spreads telt, volgens de telregel counting_rule; de titel telt niet mee (spec 02 §5.3)."
++    ]
++  }
++}
+diff --git a/src/kinderboek/engine/standards/data/manuscript_form@1.0.json b/src/kinderboek/engine/standards/data/manuscript_form@1.0.json
+new file mode 100644
+index 0000000..82b9c4f
+--- /dev/null
++++ b/src/kinderboek/engine/standards/data/manuscript_form@1.0.json
+@@ -0,0 +1,82 @@
++{
++  "key": "manuscript_form",
++  "version": "1.0",
++  "status": "provisional",
++  "source": "docs/specs/02-verhaal-en-redactie.md §6.6-6.8 (exacte tekst; de vaste vorm van §6.7 punt 1-5 is een VOORSTEL, gelijk aan spec 03 deel 11 punt 22; geen invulvelden is AFGELEID uit §6.6), §9.2 (de hashregel van de zes voorbeeldbestanden), §6.3 en VR-11 (een spread zonder tekst staat standaard uit; meer dan één is een signaal) en VR-13 (NFC, LF, één lege regel tussen alinea's, geen tabs, sha256 over UTF-8; de engine verbetert geen tekens).",
++  "data": {
++    "normalization": "NFC",
++    "line_ending": "\n",
++    "paragraph_separator": "\n\n",
++    "manuscript_separator": "\n\n\n",
++    "rules": [
++      "De tekst van een spread is een rij alinea's; tussen twee alinea's staat precies één lege regel.",
++      "Binnen een alinea staat geen regelovergang.",
++      "Geen spaties aan het begin of einde van een alinea, geen dubbele spaties en geen tabs.",
++      "Unicode in de samengestelde vorm (NFC), regeleinden als LF en geen regeleinde aan het slot.",
++      "De engine verbetert geen tekens: aanhalingstekens, apostroffen, accenten en hoofdletters blijven zoals de schrijver ze schreef.",
++      "Een tekst die de opschoning op weg naar de pagina (typeset.print_text) zou veranderen, wordt niet vastgelegd.",
++      "Een teken dat het lettertype van het boek niet kan drukken (fonts.unprintable_characters), wordt niet vastgelegd.",
++      "Een tekst met een invulveld (een veldnaam tussen rechte haken, accolades of punthaken, een liggend streepje, of een lege plek vóór een leesteken) wordt niet vastgelegd."
++    ],
++    "hash": {
++      "algorithm": "sha256",
++      "encoding": "utf-8",
++      "spread": "de tekst van één spread in de vaste vorm",
++      "manuscript": "de spreads in volgorde, met twee lege regels ertussen; de titel hoort er niet bij"
++    },
++    "checks": {
++      "spread_numbering": {
++        "severity": "critical",
++        "what": "De spreads zijn genummerd 1 tot en met N, op volgorde, zonder gat of dubbele."
++      },
++      "empty_spread": {
++        "severity": "critical",
++        "what": "Een spread zonder tekst mag alleen als text_less_spreads aan staat, en dan met een reden en een beschrijving van het beeld."
++      },
++      "fixed_form": {
++        "severity": "critical",
++        "what": "De vaste vorm (punt 1) en een tekst die de opschoning of het lettertype niet ongewijzigd laat (punt 5); ook voor titel en ondertitel (spread 0)."
++      },
++      "placeholder": {
++        "severity": "critical",
++        "what": "Een open invulveld wordt niet vastgelegd (spec 02 §6.6)."
++      }
++    },
++    "text_less_spreads": false,
++    "text_less_spread_requires": [
++      "no_text_reason",
++      "image_requirement"
++    ],
++    "text_less_spreads_signal_above": 1,
++    "placeholders": {
++      "characters": [
++        "[",
++        "]",
++        "{",
++        "}",
++        "<",
++        ">",
++        "_"
++      ],
++      "no_space_before": [
++        ",",
++        ".",
++        "!",
++        "?",
++        ";",
++        ":"
++      ],
++      "allowed_after_space": [
++        "..."
++      ]
++    },
++    "title": {
++      "required": true,
++      "single_line": true
++    },
++    "subtitle": {
++      "required": false,
++      "single_line": true
++    }
++  }
++}

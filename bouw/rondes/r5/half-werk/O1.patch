@@ -1,0 +1,3069 @@
+diff --git a/src/kinderboek/core/decisions.py b/src/kinderboek/core/decisions.py
+new file mode 100644
+index 0000000..3ed50da
+--- /dev/null
++++ b/src/kinderboek/core/decisions.py
+@@ -0,0 +1,922 @@
++"""Besluiten van een mens over een productie (ontwerp §4.2 en §6.8; pakket O1).
++
++Wat een mens beslist, gaat in **één** transactie per besluit: het document ``human_decision`` (altijd een nieuwe
++versie, nooit samengevoegd met een gelijk besluit), de gevolgen (een instellingenversie, het budget van het project,
++labels bij uitkomsten van controles, de afhandeling van fouten, een beoordeling van een beeld), het terugzetten van
++de betrokken stap en de nieuwe status van productie en project. Lukt één onderdeel niet, dan verandert er niets.
++
++De tabel van §6.8 (wanneer welk besluit mag) staat in ``decision_problem``: één regel voor ``decide`` en voor de
++schermen die willen weten welke knoppen zin hebben. ``submit_review`` legt de beoordeling van het boek en de
++statuswissel van de productie samen vast; ``cancel`` en ``resume`` zijn de twee statuswissels die een mens zonder
++besluitdocument doet (annuleren, en hervatten na een wijziging in het Lab).
++
++Alleen een mens besluit: een naam met minstens één zichtbaar teken, nooit ``engine:`` (ook niet achter een
++onzichtbaar teken of in een andere schrijfwijze), en altijd met een reden. Logregels: ``decision.recorded`` plus die
++van de bouwstenen (``artifact.saved``, ``job.config_added``, ``project.budget_set``, ``qa.labelled``,
++``issue.status_changed``, ``review.added``, ``step.status_changed``, ``job.status_changed``, ``book.reviewed``,
++``step.created``). In de details staan nummers en sleutels, nooit de inhoud van een vragenlijst.
++"""
++
++from __future__ import annotations
++
++import json
++import sqlite3
++import unicodedata
++from collections.abc import Iterator, Mapping, Sequence
++from contextlib import contextmanager
++from dataclasses import dataclass, field
++from typing import Any
++
++from ._shared import clean_text, record_event, storable_json
++from .artifacts import save_in as save_artifact_in
++from .books import _review_states, record_review_in, review_findings
++from .canonical import sha256_text
++from .db import Database, is_sqlite_integer
++from .errors import NotFoundError, ValidationError
++from .intake import INTAKE_SOURCES
++from .models import BookReview
++from .production import (
++    FINISHED_JOB_STATUSES,
++    JobRecord,
++    add_config_version_in,
++    ensure_steps_in,
++    job_from_row,
++    mark_stale_in,
++    reset_step_in,
++    set_project_budget_in,
++    set_status_in,
++)
++from .qa import BLOCKING_QA_SEVERITIES, add_label_in
++from .reviews import insert_review, set_issue_status_in
++from .taxonomy import (
++    BOOK_REVIEW_DECISIONS,
++    DECISION_KINDS,
++    ENGINE_ACTOR_PREFIX,
++    JOB_STATUS_REASONS,
++    JOB_STATUSES,
++    NEEDS_HUMAN_CAUSES,
++)
++
++#: Bij deze redenen kan een mens "opnieuw proberen" (§6.8). Niet bij een geweigerde vraag (``provider_rejected``).
++RETRY_REASONS: tuple[str, ...] = (
++    "provider_unavailable",
++    "provider_needs_human",
++    "internal_error",
++    "book_check_failed",
++    "master_missing",
++    "credentials_missing",
++    "paid_calls_disabled",
++    "editorial_not_passed",
++    "visual_qa_not_passed",
++)
++#: Bij deze redenen kan een mens bevindingen bewust aanvaarden of onterecht noemen (§6.8).
++FINDING_REASONS: tuple[str, ...] = ("editorial_not_passed", "visual_qa_not_passed")
++#: De oorzaken waarbij een mens een open beslissing neemt (naast ``brief_open_decision`` en ``sensitive_content``).
++OPEN_DECISION_CAUSES: tuple[str, ...] = ("stop_human", "theme_doubt")
++#: Welke grens op was (``status_detail['limit']``, gezet door de gateway): alleen 'project' is het budget van het
++#: project; elke andere waarde (ook geen) is een grens van deze productie.
++PROJECT_LIMIT = "project"
++#: Wat een mens bij twijfel over het thema kiest (§6.8).
++THEME_CHOICES: tuple[str, ...] = ("accept", "revise")
++#: Labels die een mens bij een bevinding geeft met ``accept_findings``.
++FINDING_LABELS: tuple[str, ...] = ("accepted", "false_positive")
++
++_MAX_NAME_LENGTH = 200
++_MAX_REASON_LENGTH = 4000
++_MAX_DATA_LENGTH = 20_000
++_MAX_DATA_DEPTH = 32
++#: Unicode-soorten van zichtbare tekens: letters, cijfers, leestekens en symbolen.
++_VISIBLE_CATEGORIES = ("L", "N", "P", "S")
++
++
++# ----------------------------------------------------------------------------
++# De tabel van §6.8
++# ----------------------------------------------------------------------------
++
++
++def decision_problem(kind: str, *, status: str, reason: str = "", cause: str = "", mode: str = "mock") -> str:
++    """Waarom dit besluit nu niet kan (een Nederlandse zin), of ``""`` als het mag (de tabel van §6.8).
++
++    ``status``, ``reason`` en ``cause`` zijn de stand van de productie (``cause`` uit ``status_detail`` bij
++    'needs_human_decision'), ``mode`` is 'mock' of 'live'. Wat de gegevens van het besluit zelf vragen (een
++    budget, een beeld, de uitkomsten) controleert ``DecisionService.decide`` daarna.
++    """
++    if kind not in DECISION_KINDS:
++        return f"Onbekend besluit {kind!r}. Kies uit: {', '.join(DECISION_KINDS)}."
++    label = DECISION_KINDS[kind]
++    if status in FINISHED_JOB_STATUSES:
++        return f"De productie is {JOB_STATUSES.get(status, status).lower()}; er valt niets meer te besluiten."
++    live_only = "Dit besluit hoort bij een echte productie; een proefproductie maakt geen betaalde aanroepen."
++    blocked = status == "blocked"
++    if kind == "raise_budget":
++        return ""
++    if kind == "set_project_budget":
++        return "" if mode == "live" else live_only
++    if kind == "approve_paid_calls":
++        if mode != "live":
++            return live_only
++        if status == "running":
++            return "De productie loopt nu. Keur betaalde aanroepen goed als ze stilstaat."
++        return ""
++    if kind == "set_price_cap":
++        if blocked and reason == "needs_human_decision" and cause == "price_unknown":
++            return ""
++        return "Een prijsgrens leg je vast als de productie stilstaat omdat de prijs van een aanroep onbekend is."
++    if kind == "accept_provisional_standards":
++        return "" if mode == "live" else "Een proefproductie mag altijd met voorlopige standaarden; er valt niets te aanvaarden."
++    if kind == "retry":
++        if blocked and reason in RETRY_REASONS:
++            return ""
++        if blocked and reason == "provider_rejected":
++            return "Een geweigerde vraag wordt nooit opnieuw gestuurd; pas de invoer aan of stop."
++        if blocked and reason == "budget_exceeded":
++            return "Het budget is op. Verhoog het budget (van de productie of van het project); dan gaat ze verder."
++        if blocked and reason in ("needs_human_decision", "sensitive_content"):
++            return "Hier moet een mens eerst iets beslissen; opnieuw proberen lost dat niet op."
++        return "Opnieuw proberen kan alleen bij een productie die is tegengehouden door een storing of een fout."
++    if kind == "accept_findings":
++        if blocked and reason in FINDING_REASONS:
++            return ""
++        return "Bevindingen aanvaarden kan alleen als de redactie of de beeldcontrole de productie tegenhield."
++    if kind == "resolve_open_decision":
++        if status == "needs_input" and reason == "brief_open_decision":
++            return ""
++        if blocked and reason == "needs_human_decision" and cause in OPEN_DECISION_CAUSES:
++            return ""
++        if blocked and reason == "sensitive_content":
++            return ""
++        if status == "needs_input" and reason == "clarification_needed":
++            return "Een vraag aan de ouder wordt beantwoord met een nieuwe intakeversie, niet met een besluit."
++        return "Er ligt geen open beslissing die een mens hier kan nemen."
++    # choose_cover
++    if status == "awaiting_human_review":
++        return ""
++    return f"'{label}' kan alleen als het boek ter beoordeling ligt."
++
++
++# ----------------------------------------------------------------------------
++# Wat de service teruggeeft aan een besluit (intern)
++# ----------------------------------------------------------------------------
++
++
++@dataclass
++class _Effect:
++    """De gevolgen van een besluit voor de stappen en de status (de rest is al geschreven)."""
++
++    step: tuple[str, str] = ("", "")  # de stap waarover het besluit gaat (komt in het document)
++    reset: list[tuple[str, str]] = field(default_factory=list)  # stappen die opnieuw moeten (reset_step)
++    stale: list[tuple[str, str]] = field(default_factory=list)  # stappen die verouderd raken (mark_stale)
++    requeue: bool = False  # de productie gaat terug naar de wachtrij
++
++
++@dataclass(frozen=True)
++class _Job:
++    """De stand van een productie zoals een besluit hem leest (één rij, binnen de transactie)."""
++
++    id: int
++    project_id: int
++    mode: str
++    status: str
++    reason: str
++    detail: dict
++    cause: str
++    step: tuple[str, str]
++
++
++# ----------------------------------------------------------------------------
++# De service
++# ----------------------------------------------------------------------------
++
++
++class DecisionService:
++    """Besluiten van een mens over een productie, elk in één transactie (ontwerp §4.2, §6.8)."""
++
++    def __init__(self, db: Database) -> None:
++        self._db = db
++
++    def decide(
++        self, job_id: int, kind: str, *, actor: str, reason: str, data: Mapping[str, Any] | None = None
++    ) -> JobRecord:
++        """Leg een besluit van een mens vast, met alle gevolgen, in één transactie (de tabel van §6.8).
++
++        ``kind`` uit ``taxonomy.DECISION_KINDS``; ``actor`` is een mens (nooit ``engine:``); ``reason`` is
++        verplicht; ``data`` zijn de gegevens van het besluit (gewone JSON). Geeft de productie zoals ze daarna is.
++        """
++        job_id = _job_id(job_id)
++        if not isinstance(kind, str) or kind not in DECISION_KINDS:
++            raise ValidationError(f"Onbekend besluit {_shown(kind)}. Kies uit: {', '.join(DECISION_KINDS)}.")
++        actor = human_actor(actor, "Wie besluit (actor)")
++        reason = decision_reason(reason)
++        data = plain_json_object(data, "De gegevens van het besluit (data)")
++        with _refusals(), self._db.write() as conn:
++            job = _read_job(conn, job_id)
++            problem = decision_problem(kind, status=job.status, reason=job.reason, cause=job.cause, mode=job.mode)
++            if problem:
++                raise ValidationError(f"{DECISION_KINDS[kind]} kan nu niet bij productie {job.id}: {problem}")
++            effect = _APPLY[kind](conn, job, data, actor=actor, reason=reason)
++            content = {
++                "kind": kind,
++                "actor": actor,
++                "reason": reason,
++                "cause": job.cause,
++                "data": data,
++                "step_key": effect.step[0],
++                "scope": effect.step[1],
++            }
++            decision = save_artifact_in(
++                conn,
++                job.project_id,
++                "human_decision",
++                content,
++                basis="human",
++                is_mock=False,  # een besluit van een mens is nooit nep, ook niet in een proefproductie
++                scope="",
++                job_id=job.id,
++                actor=actor,
++            )
++            note = f"Besluit van een mens: {DECISION_KINDS[kind]} (document #{decision.id})."
++            for pair in effect.stale:
++                _make_stale(conn, job.id, pair, reason=note, actor=actor)
++            for pair in _unique(effect.reset):
++                _reopen_step(conn, job.id, pair, reason=note, actor=actor)
++            if effect.requeue:
++                set_status_in(
++                    conn,
++                    job.id,
++                    "queued",
++                    actor=actor,
++                    detail={
++                        "step_key": effect.step[0],
++                        "scope": effect.step[1],
++                        "message": f"Weer in de wachtrij na het besluit '{DECISION_KINDS[kind]}' van {actor}.",
++                        "decision_id": decision.id,
++                    },
++                )
++            record_event(
++                conn,
++                project_id=job.project_id,
++                action="decision.recorded",
++                subject_type="job",
++                subject_id=job.id,
++                details={
++                    "decision_id": decision.id,
++                    "kind": kind,
++                    "cause": job.cause,
++                    "step_key": effect.step[0],
++                    "scope": effect.step[1],
++                    "requeued": effect.requeue,
++                },
++                actor=actor,
++            )
++            return _job_record(conn, job.id)
++
++    def submit_review(
++        self,
++        job_id: int,
++        *,
++        decision: str,
++        fingerprint: str,
++        actor: str,
++        feedback: Sequence[Mapping[str, Any]] = (),
++        note: str = "",
++    ) -> BookReview:
++        """De beoordeling van het boek door een mens en de statuswissel van de productie, in één transactie.
++
++        De productie wacht op beoordeling; ``fingerprint`` is de versie in het nieuwste ``review_package`` van
++        deze productie (anders "dit is niet de versie die ter beoordeling ligt"). Goedgekeurd: productie
++        ``approved`` en stap ``release``; wijzigingen gevraagd: ``revision_requested`` en stap
++        ``feedback review:<id>``. Het project volgt (§3.8).
++        """
++        job_id = _job_id(job_id)
++        actor = human_actor(actor, "Wie beoordeelt (actor)")
++        if not isinstance(decision, str) or decision not in BOOK_REVIEW_DECISIONS:
++            raise ValidationError(
++                f"Kies een besluit: {' of '.join(BOOK_REVIEW_DECISIONS)} (niet {_shown(decision)}). Er is niets vastgelegd."
++            )
++        if not isinstance(fingerprint, str):
++            raise ValidationError("De versie van het boek (fingerprint) is tekst. Er is niets vastgelegd.")
++        with _refusals(), self._db.write() as conn:
++            job = _read_job(conn, job_id)
++            if job.status != "awaiting_human_review":
++                raise ValidationError(
++                    f"Productie {job.id} wacht niet op een beoordeling (status: "
++                    f"{JOB_STATUSES.get(job.status, job.status).lower()}). Er is niets vastgelegd."
++                )
++            expected = _review_fingerprint(conn, job)
++            if fingerprint != expected:
++                raise ValidationError(
++                    "Dit is niet de versie die ter beoordeling ligt. Open het boek opnieuw en beoordeel de nieuwste "
++                    "review-PDF. Er is niets vastgelegd."
++                )
++            review = record_review_in(conn, job.project_id, decision, fingerprint, actor, feedback, note, job_id=job.id)
++            if decision == "approved":
++                set_status_in(
++                    conn,
++                    job.id,
++                    "approved",
++                    actor=actor,
++                    detail={
++                        "step_key": "release",
++                        "scope": "",
++                        "message": f"Goedgekeurd door {actor} (beoordeling #{review.id}); het boek kan worden vrijgegeven.",
++                    },
++                )
++                ensure_steps_in(conn, job.id, [("release", "")], actor=actor)
++            else:
++                scope = f"review:{review.id}"
++                set_status_in(
++                    conn,
++                    job.id,
++                    "revision_requested",
++                    actor=actor,
++                    detail={
++                        "step_key": "feedback",
++                        "scope": scope,
++                        "message": f"Herziening gevraagd door {actor} (beoordeling #{review.id}).",
++                    },
++                )
++                ensure_steps_in(conn, job.id, [("feedback", scope)], actor=actor)
++            return review
++
++    def cancel(self, job_id: int, *, actor: str, reason: str) -> JobRecord:
++        """Annuleer een productie (``cancelled_by_human``): elke stand die niet is afgerond, behalve 'Bezig'."""
++        job_id = _job_id(job_id)
++        actor = human_actor(actor, "Wie annuleert (actor)")
++        reason = decision_reason(reason)
++        with _refusals(), self._db.write() as conn:
++            job = _read_job(conn, job_id)
++            if job.status in FINISHED_JOB_STATUSES:
++                raise ValidationError(f"Productie {job.id} is al {JOB_STATUSES[job.status].lower()}.")
++            if job.status == "running":
++                raise ValidationError(
++                    f"Productie {job.id} loopt nu. Wacht tot ze stilstaat (of tot haar reservering verloopt) en "
++                    "annuleer haar dan."
++                )
++            set_status_in(
++                conn,
++                job.id,
++                "cancelled",
++                actor=actor,
++                reason="cancelled_by_human",
++                detail={"step_key": "", "scope": "", "message": f"Geannuleerd door {actor}: {reason}"},
++            )
++            return _job_record(conn, job.id)
++
++    def resume(self, job_id: int, *, actor: str, reason: str) -> JobRecord:
++        """Zet een productie die ter beoordeling ligt terug in de wachtrij (na een wijziging in het Lab, §6.8)."""
++        job_id = _job_id(job_id)
++        actor = human_actor(actor, "Wie hervat (actor)")
++        reason = decision_reason(reason)
++        with _refusals(), self._db.write() as conn:
++            job = _read_job(conn, job_id)
++            if job.status != "awaiting_human_review":
++                raise ValidationError(
++                    f"Hervatten kan alleen als het boek ter beoordeling ligt; productie {job.id} is "
++                    f"{JOB_STATUSES.get(job.status, job.status).lower()}. Een tegengehouden productie gaat verder "
++                    "met een besluit (bijvoorbeeld opnieuw proberen)."
++                )
++            set_status_in(
++                conn,
++                job.id,
++                "queued",
++                actor=actor,
++                detail={"step_key": "", "scope": "", "message": f"Hervat door {actor}: {reason}"},
++            )
++            return _job_record(conn, job.id)
++
++
++def record_intake_refusal(
++    db: Database, *, source: str, external_id: str, intake_version: int, problem_count: int, actor: str
++) -> None:
++    """Leg in het logboek vast dat een inzending om haar vorm is geweigerd, zonder project (ontwerp §6.8 punt 1).
++
++    Voor ``orchestrator.api.submit_questionnaire``: die mag zelf geen SQL bevatten. Alleen nummers, de bron en de
++    sha256 van het nummer van de inzending; nooit de inhoud van de vragenlijst. Een ongeldige bron, een ongeldig
++    nummer of een lege naam geeft een ``ValidationError`` en dan wordt er niets vastgelegd.
++    """
++    if not isinstance(source, str) or source not in INTAKE_SOURCES:
++        raise ValidationError(
++            f"Onbekende bron van een inzending: {_shown(source)}. Kies uit {', '.join(INTAKE_SOURCES)}."
++        )
++    if not isinstance(external_id, str) or not external_id.strip() or not storable_json(external_id):
++        raise ValidationError("Het nummer van de inzending is tekst met minstens één teken. Er is niets vastgelegd.")
++    if not is_sqlite_integer(intake_version) or intake_version < 1:
++        raise ValidationError("De intakeversie is een geheel getal vanaf 1. Er is niets vastgelegd.")
++    if not is_sqlite_integer(problem_count) or problem_count < 1:
++        raise ValidationError("Het aantal problemen is een geheel getal vanaf 1.")
++    if not isinstance(actor, str) or not clean_text(actor) or not storable_json(actor):
++        raise ValidationError("Wie de inzending doorgeeft (actor) is verplicht. Er is niets vastgelegd.")
++    with db.write() as conn:
++        record_event(
++            conn,
++            project_id=None,
++            action="intake.refused",
++            subject_type="intake",
++            subject_id=None,
++            details={
++                "reason": "shape",
++                "source": source,
++                "external_id_sha256": sha256_text(external_id),
++                "intake_version": intake_version,
++                "problems": problem_count,
++            },
++            actor=clean_text(actor)[:_MAX_NAME_LENGTH],
++        )
++
++
++# ----------------------------------------------------------------------------
++# Invoer: een mens, een reden, gewone JSON
++# ----------------------------------------------------------------------------
++
++
++def human_actor(value: Any, what: str) -> str:
++    """De naam van een mens, zoals hij wordt bewaard; anders een ``ValidationError`` met de reden.
++
++    Tekst met minstens één zichtbaar teken, zonder besturingstekens of halve tekens, hooguit 200 tekens, en nooit
++    de engine: ook niet als ``engine:`` achter een onzichtbaar teken staat, in hoofdletters of in een andere
++    schrijfwijze (bijvoorbeeld brede letters).
++    """
++    if not isinstance(value, str):
++        raise ValidationError(f"{what} is de naam van een mens (tekst), niet {type(value).__name__}.")
++    if not storable_json(value):
++        raise ValidationError(
++            f"{what} bevat een teken dat niet kan worden opgeslagen (een half teken, bijvoorbeeld van een afgekapte "
++            "emoji). Pas de naam aan; er is niets vastgelegd."
++        )
++    name = clean_text(value)
++    if any(unicodedata.category(char) == "Cc" for char in name):
++        raise ValidationError(f"{what} bevat een besturingsteken (zoals een tab of een regeleinde). Er is niets vastgelegd.")
++    visible = "".join(char for char in name if unicodedata.category(char)[0] in _VISIBLE_CATEGORIES)
++    if not visible:
++        raise ValidationError(f"{what} moet een naam zijn met minstens één zichtbaar teken. Er is niets vastgelegd.")
++    if len(name) > _MAX_NAME_LENGTH:
++        raise ValidationError(f"{what} mag hooguit {_MAX_NAME_LENGTH} tekens lang zijn.")
++    if is_engine_name(name):
++        raise ValidationError(f"{what} moet een mens zijn; de engine kan dit niet besluiten. Er is niets vastgelegd.")
++    return name
++
++
++def is_engine_name(name: str) -> bool:
++    """Is dit (verkapt) de engine? Zonder onzichtbare tekens en spaties, in gewone schrijfwijze en zonder verschil
++    tussen hoofd- en kleine letters (de database vergelijkt met ``LIKE 'engine:%'``)."""
++    skeleton = "".join(char for char in name if unicodedata.category(char)[0] in _VISIBLE_CATEGORIES)
++    return unicodedata.normalize("NFKC", skeleton).casefold().startswith(ENGINE_ACTOR_PREFIX)
++
++
++def decision_reason(value: Any) -> str:
++    """De reden van een besluit: verplicht, met minstens één zichtbaar teken, hooguit 4000 tekens."""
++    if not isinstance(value, str):
++        raise ValidationError(f"De reden is tekst, niet {type(value).__name__}. Er is niets vastgelegd.")
++    if not storable_json(value):
++        raise ValidationError(
++            "De reden bevat een teken dat niet kan worden opgeslagen (een half teken). Er is niets vastgelegd."
++        )
++    text = clean_text(value)
++    if any(unicodedata.category(char) == "Cc" and char not in "\n\t" for char in text):
++        raise ValidationError("De reden bevat een besturingsteken. Er is niets vastgelegd.")
++    if not any(unicodedata.category(char)[0] in _VISIBLE_CATEGORIES for char in text):
++        raise ValidationError("Geef een reden: waarom dit besluit? Er is niets vastgelegd.")
++    if len(text) > _MAX_REASON_LENGTH:
++        raise ValidationError(f"De reden mag hooguit {_MAX_REASON_LENGTH} tekens lang zijn.")
++    return text
++
++
++def plain_json_object(value: Any, what: str) -> dict:
++    """Een kopie van ``value`` als gewone JSON (``None`` = leeg): een object met tekst als sleutels, zonder NaN of
++    oneindig, zonder halve tekens, hooguit 32 lagen diep en hooguit 20.000 tekens. Anders een ``ValidationError``."""
++    if value is None:
++        return {}
++    if not isinstance(value, Mapping):
++        raise ValidationError(f"{what} is een JSON-object (sleutels met waarden), niet {type(value).__name__}.")
++    copied = _plain(value, what, depth=0)
++    text = json.dumps(copied, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
++    if len(text) > _MAX_DATA_LENGTH:
++        raise ValidationError(f"{what} is te groot (hooguit {_MAX_DATA_LENGTH} tekens).")
++    return copied
++
++
++def _plain(value: Any, what: str, *, depth: int) -> Any:
++    if depth > _MAX_DATA_DEPTH:
++        raise ValidationError(f"{what} is te diep genest (hooguit {_MAX_DATA_DEPTH} lagen).")
++    if value is None or isinstance(value, bool):
++        return value
++    if isinstance(value, int):
++        if not is_sqlite_integer(value):
++            raise ValidationError(f"{what} bevat een getal dat te groot is om op te slaan.")
++        return value
++    if isinstance(value, float):
++        if value != value or value in (float("inf"), float("-inf")):
++            raise ValidationError(f"{what} bevat geen geldig getal (NaN of oneindig).")
++        return value
++    if isinstance(value, str):
++        if not storable_json(value):
++            raise ValidationError(f"{what} bevat een teken dat niet kan worden opgeslagen (een half teken).")
++        return value
++    if isinstance(value, Mapping):
++        result: dict[str, Any] = {}
++        for key, item in value.items():
++            if not isinstance(key, str):
++                raise ValidationError(f"{what}: elke sleutel is tekst (niet {type(key).__name__}).")
++            if not storable_json(key):
++                raise ValidationError(f"{what}: een sleutel bevat een teken dat niet kan worden opgeslagen.")
++            result[key] = _plain(item, what, depth=depth + 1)
++        return result
++    if isinstance(value, (list, tuple)):
++        return [_plain(item, what, depth=depth + 1) for item in value]
++    raise ValidationError(f"{what} bevat iets wat geen JSON is ({type(value).__name__}).")
++
++
++# ----------------------------------------------------------------------------
++# De gevolgen per soort besluit (binnen de transactie van ``decide``)
++# ----------------------------------------------------------------------------
++
++
++def _raise_budget(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    budget = _micros(data.get("budget_micros"), "Het nieuwe budget van de productie (data.budget_micros)")
++    current = int(_latest_config(conn, job.id)["budget_micros"])
++    if budget < current:
++        raise ValidationError(
++            f"Het budget van een productie gaat met dit besluit alleen omhoog: nu {current}, gevraagd {budget} "
++            "(micro-USD)."
++        )
++    add_config_version_in(conn, job.id, change_note=_note("budget verhogen", reason), actor=actor, budget_micros=budget)
++    if job.status == "blocked" and job.reason == "budget_exceeded" and job.detail.get("limit") != PROJECT_LIMIT:
++        return _Effect(step=job.step, reset=[job.step], requeue=True)
++    return _Effect()
++
++
++def _set_project_budget(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    budget = _micros(data.get("budget_micros"), "Het budget van het project (data.budget_micros)")
++    set_project_budget_in(conn, job.project_id, budget, actor=actor, note=reason)
++    if job.status == "blocked" and job.reason == "budget_exceeded" and job.detail.get("limit") == PROJECT_LIMIT:
++        return _Effect(step=job.step, reset=[job.step], requeue=True)
++    return _Effect()
++
++
++def _approve_paid_calls(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    budget = conn.execute("SELECT 1 FROM project_budgets WHERE project_id = ? LIMIT 1", (job.project_id,)).fetchone()
++    if budget is None:
++        raise ValidationError(
++            "Leg eerst een budget voor het project vast (besluit 'Budget van het project vastleggen'); zonder "
++            "projectbudget geen betaalde aanroepen."
++        )
++    add_config_version_in(
++        conn, job.id, change_note=_note("betaalde aanroepen goedkeuren", reason), actor=actor, paid_calls_approved_by=actor
++    )
++    if job.status == "blocked" and job.reason == "paid_calls_disabled":
++        return _Effect(step=job.step, reset=[job.step], requeue=True)
++    return _Effect()
++
++
++def _set_price_cap(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    config = _config_of(_latest_config(conn, job.id))
++    roles = config.get("roles")
++    role = data.get("role")
++    if not isinstance(role, str) or not isinstance(roles, dict) or not isinstance(roles.get(role), dict):
++        known = ", ".join(sorted(roles)) if isinstance(roles, dict) else "geen"
++        raise ValidationError(f"Noem de rol van de aanroep (data.role): een van {known}; niet {_shown(role)}.")
++    cap = _micros(data.get("max_price_micros"), "De prijsgrens per aanroep (data.max_price_micros)")
++    if cap < 1:
++        raise ValidationError("Een prijsgrens van 0 laat geen enkele aanroep toe; geef een grens vanaf 1 micro-USD.")
++    roles[role]["max_price_micros"] = cap
++    add_config_version_in(conn, job.id, change_note=_note("prijsgrens vastleggen", reason), actor=actor, config=config)
++    return _Effect(step=job.step, reset=[job.step], requeue=True)
++
++
++def _accept_provisional_standards(
++    conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str
++) -> _Effect:
++    config = _config_of(_latest_config(conn, job.id))
++    config["provisional_standards_accepted_by"] = actor
++    add_config_version_in(
++        conn, job.id, change_note=_note("voorlopige standaarden aanvaarden", reason), actor=actor, config=config
++    )
++    if job.status == "blocked" and job.reason == "needs_human_decision" and job.cause == "provisional_standards":
++        return _Effect(step=job.step, reset=[job.step], requeue=True)
++    return _Effect()
++
++
++def _retry(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    return _Effect(step=job.step, reset=[job.step], requeue=True)
++
++
++def _accept_findings(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    pair, step = _named_step(conn, job, data)
++    image_id = data.get("image_id")
++    if image_id is not None and (not is_sqlite_integer(image_id) or image_id < 1):
++        raise ValidationError(f"Het beeld (data.image_id) is een nummer, niet {_shown(image_id)}.")
++    items = data.get("items")
++    if not isinstance(items, list) or not items:
++        raise ValidationError(
++            "Noem de uitkomsten (data.items): een lijst met per uitkomst result_id en label "
++            "('accepted' of 'false_positive')."
++        )
++    chosen: dict[int, str] = {}
++    for number, item in enumerate(items, start=1):
++        if not isinstance(item, dict) or set(item) != {"result_id", "label"}:
++            raise ValidationError(f"Uitkomst {number} in data.items heeft precies result_id en label.")
++        result_id, label = item["result_id"], item["label"]
++        if not is_sqlite_integer(result_id) or result_id < 1:
++            raise ValidationError(f"Uitkomst {number}: result_id is een nummer, niet {_shown(result_id)}.")
++        if label not in FINDING_LABELS:
++            raise ValidationError(f"Uitkomst {number}: het label is 'accepted' of 'false_positive', niet {_shown(label)}.")
++        if result_id in chosen:
++            raise ValidationError(f"Uitkomst #{result_id} staat twee keer in data.items.")
++        chosen[result_id] = label
++    attempt = _attempt_results(conn, job, step["id"], image_id)
++    blocking = {row["id"]: row for row in attempt if row["outcome"] == "finding" and row["severity"] in BLOCKING_QA_SEVERITIES}
++    if not blocking:
++        raise ValidationError(
++            f"Stap {_step_text(pair)} heeft in haar laatste poging geen blokkerende bevindingen; er valt niets te "
++            "aanvaarden."
++        )
++    by_id = {row["id"]: row for row in attempt}
++    for result_id in chosen:
++        if result_id not in by_id:
++            raise ValidationError(
++                f"Uitkomst #{result_id} hoort niet bij de laatste poging van deze stap; noem alleen uitkomsten van die "
++                "poging."
++            )
++    missing = sorted(set(blocking) - set(chosen))
++    if missing:
++        raise ValidationError(
++            "Alle blokkerende uitkomsten van de laatste poging horen erbij; nog niet genoemd: "
++            + ", ".join(f"#{result_id}" for result_id in missing)
++            + "."
++        )
++    for result_id, label in chosen.items():
++        row = by_id[result_id]
++        if row["severity"] == "critical" and label != "false_positive":
++            raise ValidationError(
++                f"Uitkomst #{result_id} is kritiek: die kan alleen 'onterecht' (false_positive) zijn, niet bewust "
++                "aanvaard."
++            )
++    images: set[int] = set()
++    for result_id, label in chosen.items():
++        row = by_id[result_id]
++        add_label_in(conn, job.project_id, label, reviewer=actor, qa_result_id=result_id, description=reason)
++        if row["issue_id"] is not None:
++            status = "wont_fix" if label == "accepted" else "withdrawn"
++            issue = conn.execute("SELECT status FROM issues WHERE id = ?", (row["issue_id"],)).fetchone()
++            if issue is not None and issue["status"] == "open":
++                set_issue_status_in(conn, row["issue_id"], status, resolution_note=reason, actor=actor)
++        if row["image_id"] is not None:
++            images.add(int(row["image_id"]))
++    if image_id is not None:
++        images.add(int(image_id))
++    for image in sorted(images):
++        owner = conn.execute("SELECT project_id FROM images WHERE id = ?", (image,)).fetchone()
++        if owner is None or owner["project_id"] != job.project_id:
++            raise ValidationError(f"Beeld #{image} hoort niet bij dit project.")
++        insert_review(conn, image, "approved", scores=None, notes=_note("bevindingen aanvaard", reason), reviewer=actor)
++    return _Effect(step=pair, reset=_unique([pair, job.step]), requeue=True)
++
++
++def _resolve_open_decision(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    pair, _step = _named_step(conn, job, data)
++    answers = data.get("answers")
++    if not isinstance(answers, dict):
++        raise ValidationError("Geef de antwoorden (data.answers) als JSON-object.")
++    if job.cause == "theme_doubt":
++        if answers.get("choice") not in THEME_CHOICES:
++            raise ValidationError(
++                "Bij twijfel over het thema kies je 'accept' (zo laten) of 'revise' (herschrijven) in "
++                "data.answers.choice."
++            )
++        note = answers.get("note")
++        if not isinstance(note, str) or not note.strip():
++            raise ValidationError("Bij twijfel over het thema hoort een toelichting in data.answers.note.")
++    return _Effect(step=pair, reset=_unique([pair, job.step]), requeue=True)
++
++
++def _choose_cover(conn: sqlite3.Connection, job: _Job, data: dict, *, actor: str, reason: str) -> _Effect:
++    image_id = data.get("image_id")
++    if not is_sqlite_integer(image_id) or image_id < 1:
++        raise ValidationError(f"Noem het kaftbeeld met zijn nummer (data.image_id), niet {_shown(image_id)}.")
++    row = conn.execute(
++        "SELECT id, project_id, kind, scene_id, generation_settings FROM images WHERE id = ?", (image_id,)
++    ).fetchone()
++    if row is None or row["project_id"] != job.project_id:
++        raise NotFoundError(f"Beeld {image_id} bestaat niet in dit project.")
++    settings = _json_dict(row["generation_settings"])
++    if row["kind"] != "generated" or row["scene_id"] is not None or settings.get("purpose") != "cover":
++        raise ValidationError(f"Beeld #{image_id} is geen kaftkandidaat (een gemaakt beeld voor de kaft, zonder scène).")
++    state = _review_states(conn, job.project_id, [image_id]).get(image_id)
++    if state is None:
++        raise NotFoundError(f"Beeld {image_id} bestaat niet in dit project.")
++    errors = [message for severity, _code, message in review_findings(state) if severity == "error"]
++    if errors:
++        raise ValidationError(f"Beeld #{image_id} kan niet op de kaft: {errors[0]}")
++    layout = conn.execute(
++        "SELECT id FROM production_steps WHERE job_id = ? AND step_key = 'layout' AND scope = ''", (job.id,)
++    ).fetchone()
++    if layout is None:
++        raise ValidationError(f"Productie {job.id} heeft nog geen opmaakstap; een kaft kiezen kan pas daarna.")
++    return _Effect(step=("layout", ""), stale=[("layout", "")], requeue=True)
++
++
++_APPLY = {
++    "raise_budget": _raise_budget,
++    "set_project_budget": _set_project_budget,
++    "approve_paid_calls": _approve_paid_calls,
++    "set_price_cap": _set_price_cap,
++    "accept_provisional_standards": _accept_provisional_standards,
++    "retry": _retry,
++    "accept_findings": _accept_findings,
++    "resolve_open_decision": _resolve_open_decision,
++    "choose_cover": _choose_cover,
++}
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties (binnen de transactie van de aanroeper)
++# ----------------------------------------------------------------------------
++
++
++def _read_job(conn: sqlite3.Connection, job_id: int) -> _Job:
++    row = conn.execute("SELECT * FROM production_jobs WHERE id = ?", (job_id,)).fetchone()
++    if row is None:
++        raise NotFoundError(f"Productie {job_id} bestaat niet.")
++    detail = _json_dict(row["status_detail"])
++    reason = row["status_reason"] or ""
++    cause = detail.get("cause", "") if reason == "needs_human_decision" else ""
++    if not isinstance(cause, str) or cause not in NEEDS_HUMAN_CAUSES:
++        cause = ""
++    step_key, scope = detail.get("step_key", ""), detail.get("scope", "")
++    step = (step_key, scope) if isinstance(step_key, str) and isinstance(scope, str) else ("", "")
++    if reason and reason not in JOB_STATUS_REASONS.get(row["status"], {}):
++        reason = ""  # kan niet (de database bewaakt het); dan telt geen enkele reden
++    return _Job(
++        id=int(row["id"]),
++        project_id=int(row["project_id"]),
++        mode=row["mode"],
++        status=row["status"],
++        reason=reason,
++        detail=detail,
++        cause=cause,
++        step=step,
++    )
++
++
++def _job_record(conn: sqlite3.Connection, job_id: int) -> JobRecord:
++    return job_from_row(conn.execute("SELECT * FROM production_jobs WHERE id = ?", (job_id,)).fetchone())
++
++
++def _latest_config(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row:
++    row = conn.execute(
++        "SELECT * FROM production_job_configs WHERE job_id = ? ORDER BY version_no DESC LIMIT 1", (job_id,)
++    ).fetchone()
++    if row is None:
++        raise NotFoundError(f"Productie {job_id} heeft geen instellingen.")
++    return row
++
++
++def _config_of(row: sqlite3.Row) -> dict:
++    config = _json_dict(row["config"])
++    if not config:
++        raise ValidationError("De instellingen van deze productie zijn niet te lezen; er is niets vastgelegd.")
++    return config
++
++
++def _named_step(conn: sqlite3.Connection, job: _Job, data: dict) -> tuple[tuple[str, str], sqlite3.Row]:
++    """De stap die ``data.step_key`` en ``data.scope`` noemen; ze moet bestaan in deze productie."""
++    step_key, scope = data.get("step_key"), data.get("scope", "")
++    if not isinstance(step_key, str) or not step_key or not isinstance(scope, str):
++        raise ValidationError("Noem de stap waarover het besluit gaat: data.step_key (en data.scope, leeg als er geen is).")
++    row = conn.execute(
++        "SELECT id, status FROM production_steps WHERE job_id = ? AND step_key = ? AND scope = ?",
++        (job.id, step_key, scope),
++    ).fetchone()
++    if row is None:
++        raise ValidationError(f"Productie {job.id} heeft geen stap {step_key!r} met scope {scope!r}.")
++    if row["status"] == "skipped":
++        raise ValidationError(f"Stap {_step_text((step_key, scope))} is overgeslagen; een besluit kan haar niet gebruiken.")
++    return (step_key, scope), row
++
++
++def _attempt_results(conn: sqlite3.Connection, job: _Job, step_id: int, image_id: int | None) -> list[sqlite3.Row]:
++    """De uitkomsten van de laatste poging van een stap: met een beeld alle uitkomsten van dat beeld in de
++    uitvoeringen van deze stap, anders die van de laatste uitvoering van de stap die uitkomsten heeft."""
++    if image_id is not None:
++        return conn.execute(
++            "SELECT * FROM qa_results WHERE project_id = ? AND image_id = ?"
++            " AND step_run_id IN (SELECT id FROM step_runs WHERE step_id = ?) ORDER BY id",
++            (job.project_id, image_id, step_id),
++        ).fetchall()
++    latest = conn.execute(
++        "SELECT r.step_run_id FROM qa_results AS r JOIN step_runs AS s ON s.id = r.step_run_id"
++        " WHERE s.step_id = ? ORDER BY r.step_run_id DESC LIMIT 1",
++        (step_id,),
++    ).fetchone()
++    if latest is None:
++        return []
++    return conn.execute(
++        "SELECT * FROM qa_results WHERE step_run_id = ? ORDER BY id", (latest["step_run_id"],)
++    ).fetchall()
++
++
++def _reopen_step(conn: sqlite3.Connection, job_id: int, pair: tuple[str, str], *, reason: str, actor: str) -> None:
++    """``reset_step`` van een stap van deze productie (een geslaagde stap eerst verouderd). Bestaat de stap niet
++    (de stand noemde geen stap), dan is er niets terug te zetten; een overgeslagen stap blijft overgeslagen."""
++    if not pair[0]:
++        return
++    row = conn.execute(
++        "SELECT id, status FROM production_steps WHERE job_id = ? AND step_key = ? AND scope = ?", (job_id, *pair)
++    ).fetchone()
++    if row is None or row["status"] in ("skipped", "pending"):
++        return
++    if row["status"] == "succeeded":
++        mark_stale_in(conn, [row["id"]], reason=reason, actor=actor)
++    reset_step_in(conn, row["id"], reason=reason, actor=actor)
++
++
++def _make_stale(conn: sqlite3.Connection, job_id: int, pair: tuple[str, str], *, reason: str, actor: str) -> None:
++    row = conn.execute(
++        "SELECT id FROM production_steps WHERE job_id = ? AND step_key = ? AND scope = ?", (job_id, *pair)
++    ).fetchone()
++    if row is not None:
++        mark_stale_in(conn, [row["id"]], reason=reason, actor=actor)
++
++
++def _review_fingerprint(conn: sqlite3.Connection, job: _Job) -> str:
++    """De versie van het boek die ter beoordeling ligt: die van de review-export in het nieuwste reviewpakket."""
++    package = conn.execute(
++        "SELECT id, content FROM artifacts WHERE project_id = ? AND kind = 'review_package' AND job_id = ?"
++        " ORDER BY id DESC LIMIT 1",
++        (job.project_id, job.id),
++    ).fetchone()
++    if package is None:
++        raise ValidationError(f"Voor productie {job.id} ligt nog geen reviewpakket klaar; er valt niets te beoordelen.")
++    content = _json_dict(package["content"])
++    fingerprint, export_id = content.get("fingerprint"), content.get("review_export_id")
++    export = None
++    if is_sqlite_integer(export_id):
++        export = conn.execute(
++            "SELECT project_id, kind, fingerprint FROM book_exports WHERE id = ?", (export_id,)
++        ).fetchone()
++    if (
++        not isinstance(fingerprint, str)
++        or export is None
++        or export["project_id"] != job.project_id
++        or export["kind"] != "review"
++        or export["fingerprint"] != fingerprint
++    ):
++        raise ValidationError(
++            f"Het reviewpakket #{package['id']} van productie {job.id} wijst niet naar een review-PDF van zijn eigen "
++            "versie van het boek. Er is niets vastgelegd."
++        )
++    return fingerprint
++
++
++def _job_id(value: Any) -> int:
++    if not is_sqlite_integer(value) or value < 1:
++        raise ValidationError(f"Geef de productie op met haar nummer (een geheel getal vanaf 1), niet {_shown(value)}.")
++    return int(value)
++
++
++def _micros(value: Any, what: str) -> int:
++    if not is_sqlite_integer(value) or value < 0:
++        raise ValidationError(f"{what} is een geheel aantal micro-USD vanaf 0, niet {_shown(value)}.")
++    return int(value)
++
++
++def _json_dict(text: str | None) -> dict:
++    try:
++        value = json.loads(text) if text else {}
++    except (TypeError, ValueError):
++        return {}
++    return value if isinstance(value, dict) else {}
++
++
++def _step_text(pair: tuple[str, str]) -> str:
++    return f"{pair[0]} ({pair[1]})" if pair[1] else pair[0]
++
++
++def _note(what: str, reason: str) -> str:
++    return f"Besluit van een mens ({what}): {reason}"
++
++
++def _unique(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
++    seen: list[tuple[str, str]] = []
++    for pair in pairs:
++        if pair[0] and pair not in seen:
++            seen.append(pair)
++    return seen
++
++
++def _shown(value: Any) -> str:
++    text = repr(value)
++    text = text if len(text) <= 60 else text[:59] + "…"
++    return text.encode("utf-8", "backslashreplace").decode("utf-8")
++
++
++@contextmanager
++def _refusals() -> Iterator[None]:
++    """Een weigering van de database wordt een Nederlandse ``ValidationError``, nooit een kale sqlite3-fout."""
++    try:
++        yield
++    except sqlite3.IntegrityError as exc:
++        table, _sep, text = str(exc).partition(": ")
++        message = (text if text and table.isidentifier() else str(exc)).rstrip(".")[:300]
++        message = message.encode("utf-8", "backslashreplace").decode("utf-8")
++        raise ValidationError(f"De database weigert dit besluit: {message}. Er is niets vastgelegd.") from None
+diff --git a/src/kinderboek/orchestrator/api.py b/src/kinderboek/orchestrator/api.py
+new file mode 100644
+index 0000000..5a643ab
+--- /dev/null
++++ b/src/kinderboek/orchestrator/api.py
+@@ -0,0 +1,651 @@
++"""De vaste ingang van de productie-engine voor het Lab, de opdrachtregel en later de webshop (ontwerp §4.10, §6.8).
++
++Elke interface gebruikt deze functies; ze schrijven zelf geen SQL en hebben geen eigen opslag. Wat een mens
++beslist (een beoordeling van het boek, een besluit, annuleren, hervatten) gaat via ``backend.decisions``
++(``core/decisions.py``): één transactie per besluit. Het uitvoeren doet de runner (``runner.py``), in dit proces
++(``run_job``) of als achtergrondproces (``start_background_run``, voor het Lab).
++
++Wat hier gebeurt bij een inzending (``submit_questionnaire``, §6.8):
++
++1. de vorm van de vragenlijst (``check_intake_shape``); klopt die niet, dan een ``ValidationError`` met de
++   problemen, een regel ``intake.refused`` in het logboek (zonder inhoud van de vragenlijst) en verder niets;
++2. de inzending zelf (``backend.intake.receive``; twee bestellingen met gelijke inhoud worden nooit samengevoegd);
++3. de productie: de bestaande voor precies deze inzending, of een nieuwe (ook na een crash tussen inzending en
++   productie), of de vervanging van een productie van een oudere intakeversie.
++
++Bewijslabels: ``JobStatus.evidence`` telt de documenten van de productie per label (aantoonbaar werkend,
++gesimuleerd, productkwaliteit onbewezen) en zegt of het een proefproductie is (``is_mock``).
++"""
++
++from __future__ import annotations
++
++import os
++import subprocess
++import sys
++import time
++import unicodedata
++from collections.abc import Callable, Mapping, Sequence
++from dataclasses import dataclass
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Any
++
++from kinderboek.config import ENV_DATA_DIR
++from kinderboek.core.backend import Backend
++from kinderboek.core.db import is_sqlite_integer
++from kinderboek.core.decisions import human_actor, plain_json_object, record_intake_refusal
++from kinderboek.core.errors import ValidationError
++from kinderboek.core.production import JobRecord, JobSummary, ModelSwitch, StepRecord
++from kinderboek.core.taxonomy import (
++    EVIDENCE_LABELS,
++    JOB_MODES,
++    JOB_STATUS_REASONS,
++    JOB_STATUSES,
++    NEEDS_HUMAN_CAUSES,
++    STEP_KEYS,
++    evidence_label,
++)
++from kinderboek.engine.context import JobConfig
++from kinderboek.engine.standards import check_intake_shape, default_pins, load
++from kinderboek.orchestrator.runner import GatewayFactory, Runner, RunReport, order_steps, pipeline_node
++
++#: De versie van het vragenlijstcontract waarmee inzendingen nu binnenkomen (§6.8).
++CONTRACT_VERSION = "1.1"
++#: Wie de projectstatus bijwerkt als ``job_status`` een achterstand vindt (geen mens: de engine).
++STATUS_ACTOR = "engine:api"
++#: Deze sleutels zet alleen het systeem of een besluit van een mens, nooit een aanpassing bij de inzending.
++FIXED_CONFIG_KEYS: tuple[str, ...] = ("engine_version", "provisional_standards_accepted_by")
++
++_TITLE_PREFIX = "Boek voor "
++_TITLE_FALLBACK = "Boek (naam nog onbekend)"
++_MAX_TITLE_LENGTH = 200
++_MOMENT_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
++#: Van zwak naar sterk: een stap is zo sterk als haar zwakste document.
++_WEAKEST_FIRST = ("simulated", "unproven_quality", "proven")
++
++
++# ----------------------------------------------------------------------------
++# Wat de ingangen teruggeven
++# ----------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class SubmissionResult:
++    """Het antwoord op een inzending. ``job_id`` is ``None`` als er (nog) geen productie voor deze versie is."""
++
++    job_id: int | None
++    project_id: int
++    submission_id: int
++    created: bool  # deze aanroep maakte een nieuwe productie (nieuw, na een crash, of als vervanging)
++    status: str
++    message: str
++
++
++@dataclass(frozen=True)
++class StepView:
++    """Eén stap zoals een scherm hem toont."""
++
++    step_key: str
++    scope: str
++    label: str
++    status: str
++    status_reason: str
++    runs: int
++    cost_micros: int
++    duration_seconds: float
++    evidence: str  # proven | simulated | unproven_quality | ''
++
++
++@dataclass(frozen=True)
++class JobStatus:
++    """De stand van een productie voor schermen en de opdrachtregel."""
++
++    job_id: int
++    project_id: int
++    mode: str
++    status: str
++    status_reason: str
++    status_label: str
++    message: str
++    questions: tuple[dict, ...]
++    steps: tuple[StepView, ...]
++    cost_micros: int
++    budget_micros: int
++    duration_seconds: float
++    model_switches: tuple[ModelSwitch, ...]
++    evidence: dict  # {"is_mock": bool, "labels": {"proven": n, "simulated": n, "unproven_quality": n}}
++    review_fingerprint: str
++    review_export_id: int | None
++    updated_at: str
++
++
++@dataclass(frozen=True)
++class ReviewResult:
++    """Het antwoord op de beoordeling van het boek."""
++
++    job_id: int
++    book_review_id: int
++    decision: str
++    status: str
++    message: str
++
++
++@dataclass(frozen=True)
++class JobOutputs:
++    """Wat een productie heeft opgeleverd: de versie van het boek, de exports en de nieuwste documenten."""
++
++    job_id: int
++    fingerprint: str
++    is_mock: bool
++    manuscript_lock_id: int | None
++    review_export_id: int | None
++    released_export_id: int | None
++    final_export_id: int | None
++    artifacts: dict[str, int]  # "kind" of "kind@scope" -> artifact_id
++
++
++# ----------------------------------------------------------------------------
++# Inzending en uitvoeren
++# ----------------------------------------------------------------------------
++
++
++def submit_questionnaire(
++    backend: Backend,
++    payload: Mapping[str, Any],
++    *,
++    source: str,
++    external_id: str,
++    intake_version: int = 1,
++    actor: str,
++    mode: str = "mock",
++    config_overrides: Mapping[str, Any] | None = None,
++    budget_micros: int | None = None,
++    paid_calls_approved_by: str = "",
++) -> SubmissionResult:
++    """Neem een bevestigde vragenlijst aan en zorg voor de productie erbij (ontwerp §6.8).
++
++    Een vormfout geeft een ``ValidationError`` met de problemen en een regel ``intake.refused``, en verder niets.
++    Precies deze inzending nog eens: de bestaande productie (``created=False``); bestaat die niet (een crash
++    tussen inzending en productie), dan wordt ze alsnog gemaakt. Een nieuwere intakeversie vervangt een productie
++    die niet loopt (``supersede``: dezelfde instellingen, plus ``config_overrides``); loopt ze, dan stopt ze na de
++    huidige stap en maakt de runner de vervanging (``job_id=None``). Een nieuwe productie krijgt
++    ``JobConfig.default(mode)`` plus ``config_overrides``, ``budget_micros`` (standaard 0) en, alleen bij een echte
++    productie met budget, ``paid_calls_approved_by`` (een mens).
++    """
++    contract = load("intake_contract", CONTRACT_VERSION)
++    problems = check_intake_shape(payload, contract)
++    if problems:
++        record_intake_refusal(
++            backend.db,
++            source=source,
++            external_id=external_id,
++            intake_version=intake_version,
++            problem_count=len(problems),
++            actor=actor,
++        )
++        raise ValidationError(
++            "De inzending heeft niet de juiste vorm; er is niets vastgelegd:\n- " + "\n- ".join(problems)
++        )
++    if not isinstance(mode, str) or mode not in JOB_MODES:
++        raise ValidationError(f"Kies de soort productie: {' of '.join(JOB_MODES)} (niet {_shown(mode)}).")
++    overrides = plain_json_object(config_overrides, "De aanpassingen van de instellingen (config_overrides)")
++    fixed = sorted(key for key in overrides if key in FIXED_CONFIG_KEYS)
++    if fixed:
++        raise ValidationError(
++            f"Deze instellingen zet je niet bij een inzending: {', '.join(fixed)}. De engineversie zet het systeem; "
++            "voorlopige standaarden aanvaardt een mens met een besluit."
++        )
++    if "mode" in overrides and overrides["mode"] != mode:
++        raise ValidationError(f"De aanpassingen zijn voor {_shown(overrides['mode'])}, maar de productie is {mode!r}.")
++    from kinderboek.engine.book import ENGINE_VERSION  # lui: laadt de opmaak pas als er een inzending is
++
++    base = JobConfig.default(mode, standards=default_pins(), engine_version=ENGINE_VERSION).to_dict()
++    config = JobConfig.from_dict(_merged(base, overrides)).to_dict()
++    if budget_micros is not None and (not is_sqlite_integer(budget_micros) or budget_micros < 0):
++        raise ValidationError(f"Het budget is een geheel aantal micro-USD vanaf 0, niet {_shown(budget_micros)}.")
++    budget = 0 if budget_micros is None else int(budget_micros)
++    if not isinstance(paid_calls_approved_by, str):
++        raise ValidationError("Wie betaalde aanroepen goedkeurt, is de naam van een mens (tekst).")
++    approver = ""
++    if paid_calls_approved_by.strip():
++        approver = human_actor(paid_calls_approved_by, "Wie betaalde aanroepen goedkeurt")
++        if mode != "live":
++            raise ValidationError("Betaalde aanroepen goedkeuren kan alleen bij een echte productie (live).")
++        if budget <= 0:
++            raise ValidationError("Betaalde aanroepen goedkeuren kan alleen met een budget groter dan 0.")
++
++    receipt = backend.intake.receive(
++        source=source,
++        external_id=external_id,
++        intake_version=intake_version,
++        contract_version=CONTRACT_VERSION,
++        payload=payload if isinstance(payload, dict) else dict(payload),
++        title=_title(payload),
++        actor=actor,
++    )
++    submission = receipt.submission
++    production = backend.production
++
++    def answer(job: JobRecord | None, created: bool, message: str, status: str = "") -> SubmissionResult:
++        return SubmissionResult(
++            job_id=None if job is None else job.id,
++            project_id=submission.project_id,
++            submission_id=submission.id,
++            created=created,
++            status=job.status if job is not None else status,
++            message=message,
++        )
++
++    jobs = production.list_jobs(submission.project_id, statuses=(), include_archived=True)
++    existing = next((job for job in jobs if job.submission_id == submission.id), None)
++    if existing is not None:
++        return answer(
++            existing,
++            False,
++            f"Deze inzending (versie {submission.intake_version}) was er al; productie {existing.id} hoort erbij "
++            f"({JOB_STATUSES[existing.status].lower()}).",
++        )
++    latest = backend.intake.latest(submission.project_id)
++    active = production.active_job(submission.project_id)
++    if latest is not None and latest.id != submission.id:
++        return answer(
++            None,
++            False,
++            f"Van deze inzending is er al een nieuwere versie ({latest.intake_version}); voor versie "
++            f"{submission.intake_version} wordt geen productie gemaakt.",
++            status="" if active is None else active.status,
++        )
++    if active is not None:
++        if active.status == "running":
++            return answer(
++                None,
++                False,
++                f"Productie {active.id} loopt nog. Ze stopt na de huidige stap; daarna maakt de runner een nieuwe "
++                f"productie voor versie {submission.intake_version}, met dezelfde instellingen en hetzelfde budget.",
++                status=active.status,
++            )
++        if active.mode != mode:
++            return answer(
++                None,
++                False,
++                f"Productie {active.id} van dit project is een {_mode_text(active.mode)}; een nieuwere versie gaat "
++                f"verder in dezelfde soort productie. De inzending is bewaard; annuleer productie {active.id} als je "
++                f"een {_mode_text(mode)} wilt en stuur deze versie dan nog eens.",
++                status=active.status,
++            )
++        previous = production.latest_config(active.id)
++        new_config = JobConfig.from_dict(_merged(dict(previous.config), overrides)).to_dict()
++        new = production.supersede(
++            active.id,
++            submission.id,
++            config=new_config,
++            budget_micros=previous.budget_micros if budget_micros is None else budget,
++            actor=actor,
++        )
++        message = (
++            f"Nieuwe intakeversie {submission.intake_version}: productie {active.id} is vervangen door productie "
++            f"{new.id} (in de wachtrij)."
++        )
++        if approver or previous.paid_calls_approved_by:
++            message += " Betaalde aanroepen moet een mens voor de nieuwe productie opnieuw goedkeuren (besluit)."
++        return answer(new, True, message)
++    job = production.create_job(
++        submission.project_id,
++        submission.id,
++        mode=mode,
++        config=config,
++        budget_micros=budget,
++        paid_calls_approved_by=approver,
++        actor=actor,
++    )
++    if receipt.created:
++        message = f"Inzending aangenomen; productie {job.id} staat in de wachtrij ({_mode_text(mode)})."
++    else:
++        message = f"Deze inzending was er al, maar zonder productie; productie {job.id} is alsnog gemaakt."
++    return answer(job, True, message)
++
++
++def run_job(
++    backend: Backend,
++    job_id: int,
++    *,
++    runner: str | None = None,
++    max_steps: int | None = None,
++    env: Mapping[str, str] | None = None,
++    gateway_factory: GatewayFactory | None = None,
++    sleep: Callable[[float], None] = time.sleep,
++    now: Callable[[], str] | None = None,
++) -> RunReport:
++    """Werk de projectstatus bij (``reconcile``) en voer de productie uit tot een wachtstand (§6.1)."""
++    worker = Runner(backend, name=runner, env=env, gateway_factory=gateway_factory, sleep=sleep, now=now)
++    backend.production.reconcile(_job_id(job_id), actor=worker.name)
++    return worker.run(job_id, max_steps=max_steps)
++
++
++def start_background_run(backend: Backend, job_id: int) -> int:
++    """Start ``python -m kinderboek.orchestrator.runner JOB_ID`` als eigen proces, met de datamap van deze
++    backend, en geef het procesnummer (pid). Het Lab leest de stand daarna uit de database (``job_status``)."""
++    job = backend.production.get_job(_job_id(job_id))
++    env = dict(os.environ)
++    env[ENV_DATA_DIR] = str(Path(backend.data_dir).resolve())
++    process = subprocess.Popen(
++        [sys.executable, "-m", "kinderboek.orchestrator.runner", str(job.id)],
++        env=env,
++        stdin=subprocess.DEVNULL,
++        stdout=subprocess.DEVNULL,
++        stderr=subprocess.DEVNULL,
++        close_fds=True,
++        start_new_session=True,
++    )
++    return int(process.pid)
++
++
++# ----------------------------------------------------------------------------
++# Stand en uitvoer
++# ----------------------------------------------------------------------------
++
++
++def job_status(backend: Backend, job_id: int) -> JobStatus:
++    """De stand van een productie: status, melding, vragen, stappen, kosten, modelwissels en bewijslabels.
++
++    Loopt de projectstatus achter (oude gegevens), dan zet ``reconcile`` hem eerst recht (§6.5)."""
++    job_id = _job_id(job_id)
++    production = backend.production
++    if production.project_follows(job_id) is not None:
++        production.reconcile(job_id, actor=STATUS_ACTOR)
++    summary = production.job_summary(job_id)
++    job = summary.job
++    detail = job.status_detail if isinstance(job.status_detail, Mapping) else {}
++    artifacts = backend.artifacts.list(job.project_id, job_id=job.id)
++    package = _review_package(artifacts)
++    fingerprint, export_id = _package_fields(package)
++    message = detail.get("message")
++    questions = detail.get("questions")
++    return JobStatus(
++        job_id=job.id,
++        project_id=job.project_id,
++        mode=job.mode,
++        status=job.status,
++        status_reason=job.status_reason,
++        status_label=_status_label(job),
++        message=message if isinstance(message, str) else "",
++        questions=tuple(dict(item) for item in questions if isinstance(item, Mapping))
++        if isinstance(questions, list)
++        else (),
++        steps=tuple(_step_views(backend, job, summary, artifacts)),
++        cost_micros=summary.cost_micros,
++        budget_micros=summary.config.budget_micros,
++        duration_seconds=summary.duration_seconds,
++        model_switches=tuple(summary.model_switches),
++        evidence=_job_evidence(job, artifacts),
++        review_fingerprint=fingerprint,
++        review_export_id=export_id,
++        updated_at=job.updated_at,
++    )
++
++
++def latest_job(backend: Backend, project_id: int) -> JobStatus | None:
++    """De stand van de nieuwste productie van een project (ook gearchiveerd), of ``None`` als er geen is."""
++    jobs = backend.production.list_jobs(project_id, statuses=(), include_archived=True)
++    return job_status(backend, jobs[0].id) if jobs else None
++
++
++def job_outputs(backend: Backend, job_id: int) -> JobOutputs:
++    """Wat een productie heeft opgeleverd: de versie van het boek, de exports van deze productie en per soort
++    document de nieuwste (``"kind"`` of ``"kind@scope"`` -> nummer)."""
++    job = backend.production.get_job(_job_id(job_id))
++    artifacts = backend.artifacts.list(job.project_id, job_id=job.id)
++    newest: dict[str, int] = {}
++    for artifact in artifacts:  # in volgorde van vastleggen: de nieuwste wint
++        newest[f"{artifact.kind}@{artifact.scope}" if artifact.scope else artifact.kind] = artifact.id
++    fingerprint, review_export_id = _package_fields(_review_package(artifacts))
++    exports = [
++        export
++        for export in backend.books.list_exports(job.project_id, include_archived=True)
++        if isinstance(export.manifest, Mapping) and export.manifest.get("job_id") == job.id
++    ]  # nieuwste eerst
++
++    def newest_export(kind: str) -> Any:
++        return next((export for export in exports if export.kind == kind), None)
++
++    released, final, review = newest_export("released"), newest_export("final"), newest_export("review")
++    if released is not None:
++        fingerprint = released.fingerprint
++    if review_export_id is None and review is not None:
++        review_export_id = review.id
++        fingerprint = fingerprint or review.fingerprint
++    return JobOutputs(
++        job_id=job.id,
++        fingerprint=fingerprint,
++        is_mock=job.mode == "mock",
++        manuscript_lock_id=newest.get("manuscript_lock"),
++        review_export_id=review_export_id,
++        released_export_id=None if released is None else released.id,
++        final_export_id=None if final is None else final.id,
++        artifacts=newest,
++    )
++
++
++# ----------------------------------------------------------------------------
++# Wat een mens beslist (via backend.decisions)
++# ----------------------------------------------------------------------------
++
++
++def submit_review(
++    backend: Backend,
++    job_id: int,
++    *,
++    decision: str,
++    fingerprint: str,
++    reviewer: str,
++    feedback: Sequence[Mapping[str, Any]] = (),
++    note: str = "",
++) -> ReviewResult:
++    """De beoordeling van het boek door een mens, met de statuswissel van de productie in één transactie."""
++    review = backend.decisions.submit_review(
++        job_id, decision=decision, fingerprint=fingerprint, actor=reviewer, feedback=feedback, note=note
++    )
++    job = backend.production.get_job(job_id)
++    if review.decision == "approved":
++        message = f"Goedgekeurd (beoordeling {review.id}); het boek kan worden vrijgegeven."
++    else:
++        message = f"Herziening gevraagd (beoordeling {review.id}, {len(review.feedback)} opmerking(en))."
++    return ReviewResult(
++        job_id=job.id, book_review_id=review.id, decision=review.decision, status=job.status, message=message
++    )
++
++
++def decide(
++    backend: Backend, job_id: int, *, kind: str, actor: str, reason: str, data: Mapping[str, Any] | None = None
++) -> JobStatus:
++    """Een besluit van een mens (``taxonomy.DECISION_KINDS``), met de tabel van §6.8; daarna de stand."""
++    backend.decisions.decide(job_id, kind, actor=actor, reason=reason, data=data)
++    return job_status(backend, job_id)
++
++
++def cancel_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> JobStatus:
++    """Annuleer een productie (``cancelled_by_human``); niet als ze nu loopt."""
++    backend.decisions.cancel(job_id, actor=actor, reason=reason)
++    return job_status(backend, job_id)
++
++
++def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> JobStatus:
++    """Zet een productie die ter beoordeling ligt terug in de wachtrij (na een wijziging in het Lab)."""
++    backend.decisions.resume(job_id, actor=actor, reason=reason)
++    return job_status(backend, job_id)
++
++
++# ----------------------------------------------------------------------------
++# Hulpfuncties
++# ----------------------------------------------------------------------------
++
++
++def _step_views(backend: Backend, job: JobRecord, summary: JobSummary, artifacts: Sequence[Any]) -> list[StepView]:
++    production = backend.production
++    views: list[StepView] = []
++    for step in order_steps(backend, job, list(summary.steps)):
++        runs = production.runs(step.id)
++        node = pipeline_node((step.step_key, step.scope))
++        views.append(
++            StepView(
++                step_key=step.step_key,
++                scope=step.scope,
++                label=node.label if node is not None else STEP_KEYS.get(step.step_key, step.step_key),
++                status=step.status,
++                status_reason=step.status_reason,
++                runs=summary.runs_per_step.get(step.id, len(runs)),
++                cost_micros=_step_cost(backend, job.id, step),
++                duration_seconds=sum(_seconds(run.started_at, run.finished_at) for run in runs),
++                evidence=_step_evidence(runs, artifacts),
++            )
++        )
++    return views
++
++
++def _step_cost(backend: Backend, job_id: int, step: StepRecord) -> int:
++    """Wat de aanroepen van deze stap kosten, zoals ze voor het budget tellen (het grootboek, pakket EF)."""
++    try:
++        ledger = backend.ledger
++    except ModuleNotFoundError as exc:
++        if exc.name == "kinderboek.core.ledger":
++            return 0  # het grootboek is er nog niet; zonder grootboek kan er ook geen aanroep zijn gedaan
++        raise
++    return int(ledger.step_costs(job_id, step.step_key, step.scope).counted_micros)
++
++
++def _step_evidence(runs: Sequence[Any], artifacts: Sequence[Any]) -> str:
++    """Het zwakste bewijslabel van de huidige documenten van een stap ('' zonder geslaagde uitvoering of documenten).
++
++    De huidige documenten: per soort en scope het nieuwste document van een geslaagde uitvoering van deze stap (bij
++    hergebruik: van de uitvoering die echt draaide). Niet alleen die van de laatste uitvoering: een document met
++    precies dezelfde inhoud wordt niet opnieuw vastgelegd (``artifacts.save`` geeft dan de bestaande versie), en
++    hoort dus bij een eerdere uitvoering van dezelfde stap.
++    """
++    run_ids: set[int] = set()
++    for run in runs:
++        if run.status != "succeeded":
++            continue
++        origin = run.outputs.get("reused_from_run_id") if isinstance(run.outputs, Mapping) else None
++        run_ids.add(origin if is_sqlite_integer(origin) and origin >= 1 else run.id)
++    current: dict[tuple[str, str], Any] = {}
++    for artifact in artifacts:  # in volgorde van vastleggen: het nieuwste wint
++        if artifact.step_run_id in run_ids:
++            current[(artifact.kind, artifact.scope)] = artifact
++    labels = {evidence_label(artifact.is_mock, artifact.basis) for artifact in current.values()}
++    return next((label for label in _WEAKEST_FIRST if label in labels), "")
++
++
++def _job_evidence(job: JobRecord, artifacts: Sequence[Any]) -> dict:
++    """Per bewijslabel het aantal nieuwste documenten (per soort en scope) van deze productie; zonder besluiten
++    van een mens (die zeggen niets over de kwaliteit van het boek)."""
++    newest: dict[tuple[str, str], Any] = {}
++    for artifact in artifacts:
++        if artifact.kind != "human_decision":
++            newest[(artifact.kind, artifact.scope)] = artifact
++    labels = dict.fromkeys(EVIDENCE_LABELS, 0)
++    for artifact in newest.values():
++        labels[evidence_label(artifact.is_mock, artifact.basis)] += 1
++    return {"is_mock": job.mode == "mock", "labels": labels}
++
++
++def _review_package(artifacts: Sequence[Any]) -> Any:
++    packages = [artifact for artifact in artifacts if artifact.kind == "review_package"]
++    return packages[-1] if packages else None
++
++
++def _package_fields(package: Any) -> tuple[str, int | None]:
++    if package is None or not isinstance(package.content, Mapping):
++        return "", None
++    fingerprint = package.content.get("fingerprint")
++    export_id = package.content.get("review_export_id")
++    return (
++        fingerprint if isinstance(fingerprint, str) else "",
++        export_id if is_sqlite_integer(export_id) else None,
++    )
++
++
++def _status_label(job: JobRecord) -> str:
++    label = JOB_STATUSES.get(job.status, job.status)
++    reason = JOB_STATUS_REASONS.get(job.status, {}).get(job.status_reason, "")
++    if reason:
++        label += f": {reason}"
++    cause = job.status_detail.get("cause") if isinstance(job.status_detail, Mapping) else None
++    if job.status_reason == "needs_human_decision" and isinstance(cause, str) and cause in NEEDS_HUMAN_CAUSES:
++        label += f" ({NEEDS_HUMAN_CAUSES[cause].lower()})"
++    return label
++
++
++def _title(payload: Any) -> str:
++    """"Boek voor <naam van het kind>" uit de vragenlijst; zonder bruikbare naam een vaste titel."""
++    try:
++        name = payload["answers"]["child_name"]["value"]
++    except (KeyError, TypeError, IndexError):
++        return _TITLE_FALLBACK
++    if not isinstance(name, str):
++        return _TITLE_FALLBACK
++    try:
++        name.encode("utf-8")
++    except UnicodeEncodeError:
++        return _TITLE_FALLBACK
++    name = " ".join("".join(char for char in name if unicodedata.category(char)[0] != "C").split())
++    if not name:
++        return _TITLE_FALLBACK
++    return (_TITLE_PREFIX + name)[:_MAX_TITLE_LENGTH].rstrip()
++
++
++def _merged(base: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict:
++    """``base`` met ``overrides`` erover: objecten worden samengevoegd, al het andere vervangen."""
++    merged = dict(base)
++    for key, value in overrides.items():
++        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
++            merged[key] = _merged(merged[key], value)
++        else:
++            merged[key] = value
++    return merged
++
++
++def _mode_text(mode: str) -> str:
++    return "proefproductie (nepdiensten)" if mode == "mock" else "echte productie"
++
++
++def _seconds(started: str | None, finished: str | None) -> float:
++    if not started or not finished:
++        return 0.0
++    try:
++        begin = datetime.strptime(started, _MOMENT_FORMAT).replace(tzinfo=timezone.utc)
++        end = datetime.strptime(finished, _MOMENT_FORMAT).replace(tzinfo=timezone.utc)
++    except ValueError:
++        return 0.0
++    return max(0.0, (end - begin).total_seconds())
++
++
++def _job_id(value: Any) -> int:
++    if not is_sqlite_integer(value) or value < 1:
++        raise ValidationError(f"Geef de productie op met haar nummer (een geheel getal vanaf 1), niet {_shown(value)}.")
++    return int(value)
++
++
++def _shown(value: Any) -> str:
++    text = repr(value)
++    text = text if len(text) <= 60 else text[:59] + "…"
++    return text.encode("utf-8", "backslashreplace").decode("utf-8")
++
++
++__all__ = [
++    "CONTRACT_VERSION",
++    "JobOutputs",
++    "JobStatus",
++    "ReviewResult",
++    "StepView",
++    "SubmissionResult",
++    "cancel_job",
++    "decide",
++    "job_outputs",
++    "job_status",
++    "latest_job",
++    "resume_job",
++    "run_job",
++    "start_background_run",
++    "submit_questionnaire",
++    "submit_review",
++]
+diff --git a/src/kinderboek/orchestrator/runner.py b/src/kinderboek/orchestrator/runner.py
+new file mode 100644
+index 0000000..0dbe00e
+--- /dev/null
++++ b/src/kinderboek/orchestrator/runner.py
+@@ -0,0 +1,1057 @@
++"""De runner: één productie stap voor stap uitvoeren (ontwerp §6.1, §6.2, §6.6 en §6.7; pakket O1).
++
++``Runner.run(job_id)`` reserveert de productie (de lease), maakt de beginstappen aan, kijkt of geslaagde stappen
++nog dezelfde invoer hebben (hervalideren: zo valt een wijziging in het Lab op) en voert daarna stap voor stap uit,
++in de volgorde van de pijplijn, tot de productie op iets wacht (een mens, invoer, een besluit), een fout de keten
++tegenhoudt of ``max_steps`` stappen zijn behandeld. Elke uitgevoerde stap is één uitvoering (``start_run`` …
++``complete_run``), afgeschermd met ``Database.fenced``: een runner die zijn reservering kwijt is, legt niets meer
++vast.
++
++Wat de runner nooit doet:
++
++- een stap uitvoeren waarvan de code nog niet bestaat: dan ``blocked`` ``internal_error`` "stap nog niet gebouwd";
++- een stap laten draaien vóórdat het storyboard de stappen per scène heeft gemaakt (``comparative_qa``, ``layout``,
++  ``book_assemble`` en ``await_review`` wachten daarop; zonder die regel zou "alle ``scene_art`` klaar" bij nul
++  scènes al waar zijn);
++- een geweigerde vraag opnieuw sturen (dat beslist de gateway en daarna een mens);
++- zelf SQL schrijven: alles gaat via ``kinderboek.core.Backend``.
++
++Een stap met precies dezelfde invoer als bij haar laatste geslaagde uitvoering wordt hergebruikt: geen handler,
++geen aanroep, de afhankelijke stappen blijven zoals ze zijn (§6.1 punt 5.6). ``await_review`` en ``release``
++worden nooit hergebruikt: hun werk is de overgang van de productie (ter beoordeling, afgerond), en die zou bij
++hergebruik verloren gaan.
++
++``python -m kinderboek.orchestrator.runner JOB_ID`` draait een productie tot een wachtstand: het achtergrondproces
++van het Lab (``api.start_background_run``).
++"""
++
++from __future__ import annotations
++
++import functools
++import importlib.util
++import json
++import os
++import re
++import socket
++import sys
++import sysconfig
++import time
++import traceback
++import unicodedata
++from collections.abc import Callable, Mapping, Sequence
++from dataclasses import dataclass
++from pathlib import Path
++from types import MappingProxyType
++from typing import Any
++
++from kinderboek.core.backend import Backend
++from kinderboek.core.db import Fence, is_sqlite_integer, utc_now
++from kinderboek.core.errors import ConflictError, KinderboekError, ValidationError
++from kinderboek.core.production import (
++    DEFAULT_LEASE_SECONDS,
++    MAX_LEASE_SECONDS,
++    JobConfigVersion,
++    JobRecord,
++    StepRecord,
++    StepRunRecord,
++)
++from kinderboek.core.taxonomy import (
++    ENGINE_ACTOR_PREFIX,
++    JOB_STATUS_REASONS,
++    JOB_STATUSES,
++    NEEDS_HUMAN_CAUSES,
++    PROMPT_REFERENCE_ROLES,
++    STEP_KEYS,
++)
++from kinderboek.engine.context import (
++    Gateway,
++    GatewayError,
++    JobConfig,
++    StepContext,
++    StepDefinition,
++    StepResult,
++    input_fingerprint,
++    scope_kind,
++)
++from kinderboek.engine.standards import StandardSet, load_set
++from kinderboek.orchestrator import pipeline
++from kinderboek.services.settings import KEY_ENVS, read_environment
++from kinderboek.services.types import scrub_secrets
++
++#: De fabriek van de gateway voor één uitvoering (standaard ``engine.gateway.make_gateway``, pakket EF).
++GatewayFactory = Callable[[Backend, JobRecord, JobConfigVersion, StepRecord, StepRunRecord], Gateway]
++
++#: De langste time-out van een aanroep per dienst, in seconden (§6.6); een nepdienst heeft er geen.
++PROVIDER_TIMEOUT_SECONDS: Mapping[str, int] = MappingProxyType({"mock": 0, "anthropic": 600, "google": 300})
++#: De reservering duurt minstens de langste time-out plus deze marge (§6.1 punt 2).
++LEASE_MARGIN_SECONDS = 120
++#: Waar de standaardfabriek van de gateway staat (pakket EF).
++GATEWAY_HANDLER = "kinderboek.engine.gateway:make_gateway"
++
++#: In deze standen doet de runner niets: de productie is klaar of wacht op iets anders dan een runner.
++WAITING_STATUSES: tuple[str, ...] = ("completed", "cancelled", "needs_input", "blocked", "awaiting_human_review")
++#: Deze stappen worden nooit hergebruikt: hun werk is de overgang van de productie.
++NEVER_REUSED: tuple[str, ...] = ("await_review", "release")
++#: Deze stappen draaien pas als het storyboard is gelukt en de stappen per scène bestaan (SR4-m2).
++AFTER_SCENE_STEPS: tuple[str, ...] = ("comparative_qa", "layout", "book_assemble", "await_review")
++
++_MAX_NAME_LENGTH = 200
++_MAX_MESSAGE_LENGTH = 2000
++_MAX_TRACEBACK_LENGTH = 4000
++_ROLE_ORDER = tuple(PROMPT_REFERENCE_ROLES)
++_SITE_PACKAGES_RE = re.compile(r"""[^\s"'<>]*[/\\](?:site|dist)-packages[/\\]""")
++_REPOSITORY = Path(__file__).resolve().parents[3]
++
++
++@dataclass(frozen=True)
++class RunReport:
++    """Wat één ``Runner.run`` deed: de stand van de productie daarna en wat er is uitgevoerd."""
++
++    job_id: int
++    status: str
++    status_reason: str
++    steps_run: int
++    steps_reused: int
++    calls_made: int
++    calls_reused: int
++    message: str
++
++
++@dataclass
++class _Counts:
++    """Tellers van één ``run`` (voor het ``RunReport``)."""
++
++    steps_run: int = 0
++    steps_reused: int = 0
++    calls_made: int = 0
++    calls_reused: int = 0
++
++
++class _CountingGateway:
++    """Geeft elke aanroep door aan de gateway van de uitvoering en telt nieuwe en hergebruikte antwoorden."""
++
++    def __init__(self, inner: Gateway, counts: _Counts) -> None:
++        self._inner = inner
++        self._counts = counts
++
++    def text(self, request: Any, *, role: str, purpose: str, sequence: int = 0) -> Any:
++        return self._count(self._inner.text(request, role=role, purpose=purpose, sequence=sequence))
++
++    def image(self, request: Any, *, role: str, purpose: str, sequence: int = 0) -> Any:
++        return self._count(self._inner.image(request, role=role, purpose=purpose, sequence=sequence))
++
++    def vision(self, request: Any, *, role: str, purpose: str, sequence: int = 0) -> Any:
++        return self._count(self._inner.vision(request, role=role, purpose=purpose, sequence=sequence))
++
++    def _count(self, result: Any) -> Any:
++        if getattr(result, "reused", False) is True:
++            self._counts.calls_reused += 1
++        else:
++            self._counts.calls_made += 1
++        return result
++
++    def __getattr__(self, name: str) -> Any:
++        if name.startswith("_"):
++            raise AttributeError(name)
++        return getattr(self._inner, name)
++
++
++class _NoGateway:
++    """De gateway tijdens ``inputs()``: dan leest een stap alleen; een aanroep is een fout in de stap."""
++
++    def _refuse(self, *args: Any, **kwargs: Any) -> Any:
++        raise ValidationError("Een stap roept in inputs() geen dienst aan; dat kan alleen in run().")
++
++    text = image = vision = _refuse
++
++
++_NO_GATEWAY = _NoGateway()
++
++
++class Runner:
++    """Voert één productie uit tot een wachtstand (ontwerp §6.1). Eén runner tegelijk per productie (de lease)."""
++
++    def __init__(
++        self,
++        backend: Backend,
++        *,
++        name: str | None = None,
++        lease_seconds: int = 900,
++        env: Mapping[str, str] | None = None,
++        gateway_factory: GatewayFactory | None = None,
++        sleep: Callable[[float], None] = time.sleep,
++        now: Callable[[], str] | None = None,
++    ) -> None:
++        if not isinstance(backend, Backend):
++            raise ValidationError("De runner werkt met de backend van het systeem (kinderboek.core.Backend).")
++        if env is not None and not isinstance(env, Mapping):
++            raise ValidationError("De omgeving (env) is een overzicht van namen en waarden.")
++        if gateway_factory is not None and not callable(gateway_factory):
++            raise ValidationError("De fabriek van de gateway (gateway_factory) is een functie.")
++        if not callable(sleep):
++            raise ValidationError("sleep is een functie (wachten tussen herhalingen).")
++        if now is not None and not callable(now):
++            raise ValidationError("now is een functie die het tijdstip geeft (2026-12-20T09:30:00.000Z).")
++        self._backend = backend
++        self.name = runner_name(name)
++        self.lease_seconds = _lease_seconds(lease_seconds)
++        self._env = read_environment(env)  # zonder env: de echte omgeving; nooit een .env-bestand
++        self._factory = gateway_factory
++        self._sleep = sleep
++        self._now: Callable[[], str] = now if now is not None else utc_now
++        self._pins: Mapping[str, Mapping[str, str]] | None = None
++        self._standards: StandardSet | None = None
++
++    # ------------------------------------------------------------------ ingang
++
++    def run(self, job_id: int, *, max_steps: int | None = None) -> RunReport:
++        """Voer de productie uit tot een wachtstand, een fout of ``max_steps`` behandelde stappen (§6.1).
++
++        ``ValidationError`` (en dan is er niets veranderd) als de reservering korter is dan de langste time-out
++        van de diensten in de instellingen plus 120 s. Een productie die klaar is, wacht, of loopt onder een
++        andere runner, blijft zoals ze is; het ``RunReport`` zegt dan waarom er niets gebeurde.
++        """
++        job_id = _job_id(job_id)
++        if max_steps is not None and (not is_sqlite_integer(max_steps) or max_steps < 1):
++            raise ValidationError(f"max_steps is leeg (geen grens) of een geheel getal vanaf 1, niet {_shown(max_steps)}.")
++        production = self._backend.production
++        counts = _Counts()
++        job = production.get_job(job_id)
++        if job.status in WAITING_STATUSES:
++            return self._report(job, counts, f"Er is niets uitgevoerd. {_state_text(job)}")
++        if job.status == "running":
++            production.recover_interrupted(job_id=job.id, now=self._now(), actor=self.name)
++            job = production.get_job(job.id)
++            if job.status == "running":
++                return self._report(
++                    job, counts, f"Productie {job.id} loopt al onder runner '{job.lease_owner}'; deze runner doet niets."
++                )
++        version = production.latest_config(job.id)
++        config, problem = _read_config(version)
++        if config is not None:
++            needed = required_lease_seconds(config)
++            if self.lease_seconds < needed:
++                raise ValidationError(
++                    f"De reservering van {self.lease_seconds} s is te kort voor productie {job.id}: de langste "
++                    f"time-out van de diensten in haar instellingen plus {LEASE_MARGIN_SECONDS} s is {needed} s. "
++                    "Er is niets veranderd."
++                )
++        leased = production.acquire_lease(job.id, self.name, seconds=self.lease_seconds, now=self._now())
++        if leased is None:
++            job = production.get_job(job.id)
++            return self._report(job, counts, f"Productie {job.id} kon niet worden gereserveerd. {_state_text(job)}")
++        try:
++            return self._run_leased(leased, config, problem, counts, max_steps)
++        except ConflictError as exc:
++            return self._conflict(leased.id, counts, exc)
++        except Exception as exc:  # een fout van de runner zelf: de productie niet op 'Bezig' laten hangen
++            return self._fail_safe(leased.id, counts, exc)
++
++    def ordered_steps(self, job: JobRecord) -> list[StepRecord]:
++        """De stappen van een productie in boekvolgorde (§6.2): de pijplijn, scènes op positie, dan de kaft,
++        referenties op rol en sleutel, beoordelingen op nummer."""
++        return order_steps(self._backend, job, self._backend.production.list_steps(job.id))
++
++    # ------------------------------------------------------------------ de lus
++
++    def _run_leased(
++        self, job: JobRecord, config: JobConfig | None, problem: str, counts: _Counts, max_steps: int | None
++    ) -> RunReport:
++        production = self._backend.production
++        if config is None:
++            return self._stop(job, counts, ("", ""), f"De instellingen van productie {job.id} zijn niet te lezen: {problem}")
++        production.ensure_steps(job.id, pipeline.initial_steps(), actor=self.name)
++        standards, problem = self._load_standards(config)
++        if standards is None:
++            return self._stop(job, counts, ("", ""), f"De standaarden van productie {job.id} zijn niet te laden: {problem}")
++        stopped = self._revalidate(job, config, production.latest_config(job.id), standards, counts)
++        if stopped is not None:
++            return stopped
++        handled = 0
++        review_offered = False
++        while True:
++            if max_steps is not None and handled >= max_steps:
++                released = production.release_lease(
++                    job.id,
++                    self.name,
++                    status="queued",
++                    detail={
++                        "step_key": "",
++                        "scope": "",
++                        "message": f"Gepauzeerd na {handled} stap(pen) (max_steps); weer in de wachtrij.",
++                    },
++                )
++                return self._report(released, counts)
++            latest = self._backend.intake.latest(job.project_id)
++            if latest is not None and latest.id != job.submission_id:
++                return self._supersede(job, latest.id, latest.intake_version, counts)
++            version = production.latest_config(job.id)
++            config, problem = _read_config(version)
++            if config is None:
++                return self._stop(job, counts, ("", ""), f"De instellingen van productie {job.id} zijn niet te lezen: {problem}")
++            standards, problem = self._load_standards(config)
++            if standards is None:
++                return self._stop(job, counts, ("", ""), f"De standaarden van productie {job.id} zijn niet te laden: {problem}")
++            steps = self.ordered_steps(job)
++            step = next_runnable(steps)
++            if step is None:
++                again = _review_to_offer_again(steps)
++                if again is not None and not review_offered:
++                    production.mark_stale(
++                        [again.id],
++                        reason="Geen wijziging gevonden: het boek gaat opnieuw ter beoordeling.",
++                        actor=self.name,
++                    )
++                    review_offered = True
++                    continue
++                return self._stop(
++                    job,
++                    counts,
++                    ("", ""),
++                    "Er is geen uitvoerbare stap, terwijl de productie niet klaar is en nergens op wacht (geen "
++                    "uitvoerbare stap). Dat wijst op een fout in de keten.",
++                )
++            production.renew_lease(job.id, self.name, seconds=self.lease_seconds, now=self._now())
++            outcome = self._handle(job, step, version, config, standards, counts)
++            if outcome is not None:
++                return outcome
++            handled += 1
++
++    def _handle(
++        self,
++        job: JobRecord,
++        step: StepRecord,
++        version: JobConfigVersion,
++        config: JobConfig,
++        standards: StandardSet,
++        counts: _Counts,
++    ) -> RunReport | None:
++        """Eén stap: hergebruiken of uitvoeren. ``None`` = de productie loopt door; anders het eindverslag."""
++        production = self._backend.production
++        pair = (step.step_key, step.scope)
++        node = pipeline_node(pair)
++        if node is None:
++            return self._stop(job, counts, pair, f"De pijplijn kent stap {_step_text(pair)} niet.")
++        try:
++            definition = pipeline.resolve(node)
++        except Exception as exc:
++            return self._stop(
++                job,
++                counts,
++                pair,
++                f"De code van stap {_step_text(pair)} ({node.handler}) laadt niet: {_error_text(exc, self._env)}",
++                traceback_text=clean_traceback(exc, env=self._env),
++            )
++        if definition is None:
++            return self._stop(job, counts, pair, f"stap nog niet gebouwd: {node.handler}")
++        try:
++            refs = list(definition.inputs(self._context(job, step, None, config, version, _NO_GATEWAY, standards)))
++            fingerprint = input_fingerprint(
++                refs, step_key=step.step_key, scope=step.scope, handler_version=definition.handler_version
++            )
++            inputs = [ref.as_list() for ref in refs]
++        except Exception as exc:
++            return self._stop(
++                job,
++                counts,
++                pair,
++                f"De invoer van stap {_step_text(pair)} kon niet worden bepaald: {_error_text(exc, self._env)}",
++                traceback_text=clean_traceback(exc, env=self._env),
++            )
++        if fingerprint == step.input_fingerprint and step.step_key not in NEVER_REUSED:
++            previous = production.find_run_by_fingerprint(step.id, fingerprint)
++            if previous is not None:
++                origin = previous.outputs.get("reused_from_run_id")
++                origin = origin if is_sqlite_integer(origin) and origin >= 1 else previous.id
++                run = production.start_run(
++                    step.id, input_fingerprint=fingerprint, inputs=inputs, job_config_id=version.id, runner=self.name
++                )
++                production.complete_run(
++                    run.id,
++                    owner=self.name,
++                    status="succeeded",
++                    outputs={**previous.outputs, "reused_from_run_id": origin},
++                    step_reason=f"Hergebruikt: dezelfde invoer als uitvoering {origin}.",
++                    actor=self.name,
++                )
++                counts.steps_reused += 1
++                return None
++        if self._factory is None and not _module_available(GATEWAY_HANDLER.partition(":")[0]):
++            return self._stop(job, counts, pair, f"gateway nog niet gebouwd: {GATEWAY_HANDLER}")
++        run = production.start_run(
++            step.id, input_fingerprint=fingerprint, inputs=inputs, job_config_id=version.id, runner=self.name
++        )
++        return self._execute(job, step, run, definition, version, config, standards, counts)
++
++    def _execute(
++        self,
++        job: JobRecord,
++        step: StepRecord,
++        run: StepRunRecord,
++        definition: StepDefinition,
++        version: JobConfigVersion,
++        config: JobConfig,
++        standards: StandardSet,
++        counts: _Counts,
++    ) -> RunReport | None:
++        """``run()`` van de stap binnen de afscherming, en daarna precies één ``complete_run`` (§6.1 punt 5.8)."""
++        production = self._backend.production
++        pair = (step.step_key, step.scope)
++        try:
++            with self._backend.db.fenced(Fence(run.id, self.name)):
++                current_job = production.get_job(job.id)
++                current_step = production.get_step(job.id, *pair)
++                gateway = _CountingGateway(self._gateway_for(current_job, version, current_step, run), counts)
++                result = definition.run(self._context(job, step, run.id, config, version, gateway, standards))
++            if not isinstance(result, StepResult):
++                raise ValidationError(
++                    f"Stap {_step_text(pair)} gaf geen StepResult terug maar {type(result).__name__}."
++                )
++        except GatewayError as exc:
++            return self._finish_gateway_error(job, step, run, exc, counts)
++        except ConflictError as exc:
++            if not self._still_running(job.id, run.id):
++                return self._conflict(job.id, counts, exc)
++            return self._finish_failed(job, step, run, exc, counts)
++        except Exception as exc:
++            return self._finish_failed(job, step, run, exc, counts)
++        return self._finish(job, step, run, result, counts)
++
++    # ------------------------------------------------------------------ afronden
++
++    def _finish(
++        self, job: JobRecord, step: StepRecord, run: StepRunRecord, result: StepResult, counts: _Counts
++    ) -> RunReport | None:
++        production = self._backend.production
++        pair = (step.step_key, step.scope)
++        message = _clean_message(result.message, self._env)
++        job_status: str | None = None
++        job_reason = ""
++        detail: dict | None = None
++        if result.status == "succeeded":
++            followers = pipeline.dependents(pair, self.ordered_steps(job))
++            stale = _unique([*result.stale, *((record.step_key, record.scope) for record in followers)])
++            if result.job_transition:
++                job_status = result.job_transition
++                detail = {
++                    **dict(result.detail),
++                    "step_key": step.step_key,
++                    "scope": step.scope,
++                    "message": message or JOB_STATUSES[job_status],
++                }
++            error_kind = ""
++        else:
++            stale = _unique(list(result.stale))
++            job_status = "needs_input" if result.status == "waiting_input" else "blocked"
++            job_reason = result.reason
++            detail = {
++                **dict(result.detail),
++                "step_key": step.step_key,
++                "scope": step.scope,
++                "message": message or JOB_STATUS_REASONS[job_status][job_reason],
++            }
++            if job_status == "needs_input" and "questions" not in detail and "questions" in result.outputs:
++                detail["questions"] = result.outputs["questions"]
++            error_kind = result.reason if result.status == "blocked" else ""
++        try:
++            production.complete_run(
++                run.id,
++                owner=self.name,
++                status=result.status,
++                outputs=dict(result.outputs),
++                error_kind=error_kind,
++                error_message=message if result.status == "blocked" else "",
++                step_reason=message,
++                new_steps=result.new_steps,
++                stale=stale,
++                skipped=result.skipped,
++                job_status=job_status,
++                job_reason=job_reason,
++                job_detail=detail,
++                actor=self.name,
++            )
++        except ValidationError as exc:
++            # De uitkomst past niet (een fout in de stap, of de database weigert de overgang): de uitvoering mislukt.
++            return self._finish_failed(job, step, run, exc, counts)
++        except ConflictError as exc:
++            return self._conflict(job.id, counts, exc)
++        counts.steps_run += 1
++        if job_status is None:
++            return None
++        return self._report(production.get_job(job.id), counts)
++
++    def _finish_gateway_error(
++        self, job: JobRecord, step: StepRecord, run: StepRunRecord, exc: GatewayError, counts: _Counts
++    ) -> RunReport:
++        """De gateway kon of mocht de aanroep niet doen: de stap en de productie zijn tegengehouden (§6.1)."""
++        production = self._backend.production
++        reason = exc.block_reason if exc.block_reason in JOB_STATUS_REASONS["blocked"] else "internal_error"
++        cause = exc.cause if isinstance(exc.cause, str) and exc.cause in NEEDS_HUMAN_CAUSES else ""
++        if reason == "needs_human_decision" and not cause:
++            reason = "internal_error"  # zonder geldige oorzaak kan geen mens kiezen; dat is een fout in de gateway
++        message = _clean_message(str(exc.message), self._env) or JOB_STATUS_REASONS["blocked"][reason]
++        detail: dict[str, Any] = {**_plain_detail(exc.detail), "step_key": step.step_key, "scope": step.scope}
++        detail["message"] = message
++        if cause:
++            detail["cause"] = cause
++        if exc.call_id is not None:
++            detail["call_id"] = exc.call_id
++        try:
++            production.complete_run(
++                run.id,
++                owner=self.name,
++                status="blocked",
++                outputs={"call_id": exc.call_id},
++                error_kind=reason,
++                error_message=message,
++                step_reason=message,
++                job_status="blocked",
++                job_reason=reason,
++                job_detail=detail,
++                actor=self.name,
++            )
++        except ValidationError as bad:
++            return self._finish_failed(job, step, run, bad, counts)
++        except ConflictError as lost:
++            return self._conflict(job.id, counts, lost)
++        counts.steps_run += 1
++        return self._report(production.get_job(job.id), counts)
++
++    def _finish_failed(
++        self, job: JobRecord, step: StepRecord, run: StepRunRecord, exc: BaseException, counts: _Counts
++    ) -> RunReport:
++        """Een fout in de stap: de uitvoering mislukt (met een opgeschoonde traceback), de productie is tegengehouden."""
++        production = self._backend.production
++        pair = (step.step_key, step.scope)
++        trace = clean_traceback(exc, env=self._env)
++        message = f"Interne fout in stap {_step_text(pair)}: {_error_text(exc, self._env)}"
++        try:
++            production.complete_run(
++                run.id,
++                owner=self.name,
++                status="failed",
++                error_kind="internal_error",
++                error_message=message,
++                error_detail=trace,
++                step_reason=message,
++                job_status="blocked",
++                job_reason="internal_error",
++                job_detail={"step_key": step.step_key, "scope": step.scope, "message": message, "traceback": trace},
++                actor=self.name,
++            )
++        except ConflictError as lost:
++            return self._conflict(job.id, counts, lost)
++        counts.steps_run += 1
++        return self._report(production.get_job(job.id), counts)
++
++    def _stop(
++        self,
++        job: JobRecord,
++        counts: _Counts,
++        pair: tuple[str, str],
++        message: str,
++        *,
++        traceback_text: str = "",
++    ) -> RunReport:
++        """Geef de reservering terug met ``blocked`` ``internal_error`` (er loopt dan geen uitvoering)."""
++        detail: dict[str, Any] = {"step_key": pair[0], "scope": pair[1], "message": _clean_message(message, self._env)}
++        if traceback_text:
++            detail["traceback"] = traceback_text
++        released = self._backend.production.release_lease(
++            job.id, self.name, status="blocked", reason="internal_error", detail=detail
++        )
++        return self._report(released, counts)
++
++    def _supersede(self, job: JobRecord, submission_id: int, intake_version: int, counts: _Counts) -> RunReport:
++        """Een nieuwere intakeversie: deze productie stopt en een nieuwe neemt het over (§6.1 punt 5.1)."""
++        production = self._backend.production
++        version = production.latest_config(job.id)
++        new = production.supersede(
++            job.id,
++            submission_id,
++            config=dict(version.config),
++            budget_micros=version.budget_micros,
++            actor=self.name,
++            owner=self.name,
++        )
++        old = production.get_job(job.id)
++        return self._report(
++            old,
++            counts,
++            f"Productie {old.id} is vervangen door productie {new.id} voor intakeversie {intake_version}; de nieuwe "
++            "productie staat in de wachtrij (een goedkeuring van betaalde aanroepen geeft een mens opnieuw).",
++        )
++
++    def _conflict(self, job_id: int, counts: _Counts, exc: ConflictError) -> RunReport:
++        """Een ``ConflictError`` buiten een stap. Is de reservering kwijt, dan schrijft deze runner niets meer;
++        heeft hij haar nog (een andere botsing), dan wordt de productie tegengehouden met de melding."""
++        production = self._backend.production
++        job = production.get_job(job_id)
++        if job.status == "running" and job.lease_owner == self.name and not _has_running_step(production, job_id):
++            return self._stop(job, counts, ("", ""), f"Onverwachte botsing: {_error_text(exc, self._env)}")
++        return self._report(
++            job,
++            counts,
++            f"Deze runner is de reservering van productie {job_id} kwijt en legt niets meer vast; wie haar nu heeft, "
++            f"gaat verder. ({_clean_message(str(exc), self._env)})",
++        )
++
++    def _fail_safe(self, job_id: int, counts: _Counts, exc: Exception) -> RunReport:
++        """Een fout van de runner zelf. Heeft hij de reservering nog en loopt er geen stap, dan gaat de productie
++        naar ``blocked`` ``internal_error`` met de traceback; anders gaat de fout gewoon door."""
++        production = self._backend.production
++        try:
++            job = production.get_job(job_id)
++            can_stop = (
++                job.status == "running" and job.lease_owner == self.name and not _has_running_step(production, job_id)
++            )
++        except KinderboekError:
++            can_stop = False
++        if not can_stop:
++            raise exc
++        try:
++            return self._stop(
++                job,
++                counts,
++                ("", ""),
++                f"Interne fout van de runner: {_error_text(exc, self._env)}",
++                traceback_text=clean_traceback(exc, env=self._env),
++            )
++        except KinderboekError:
++            raise exc
++
++    # ------------------------------------------------------------------ hulpjes
++
++    def _revalidate(
++        self, job: JobRecord, config: JobConfig, version: JobConfigVersion, standards: StandardSet, counts: _Counts
++    ) -> RunReport | None:
++        """§6.1 punt 4: een geslaagde stap met andere invoer dan bij haar laatste uitvoering wordt verouderd."""
++        changed: list[int] = []
++        for step in self.ordered_steps(job):
++            if step.status != "succeeded":
++                continue
++            pair = (step.step_key, step.scope)
++            node = pipeline_node(pair)
++            if node is None:
++                continue
++            try:
++                definition = pipeline.resolve(node)
++                if definition is None:
++                    continue
++                refs = list(definition.inputs(self._context(job, step, None, config, version, _NO_GATEWAY, standards)))
++                fingerprint = input_fingerprint(
++                    refs, step_key=step.step_key, scope=step.scope, handler_version=definition.handler_version
++                )
++            except Exception as exc:
++                return self._stop(
++                    job,
++                    counts,
++                    pair,
++                    f"De invoer van stap {_step_text(pair)} kon niet opnieuw worden bepaald: {_error_text(exc, self._env)}",
++                    traceback_text=clean_traceback(exc, env=self._env),
++                )
++            if fingerprint != step.input_fingerprint:
++                changed.append(step.id)
++        if changed:
++            self._backend.production.mark_stale(changed, reason="invoer gewijzigd", actor=self.name)
++        return None
++
++    def _load_standards(self, config: JobConfig) -> tuple[StandardSet | None, str]:
++        pins = {key: dict(pin) for key, pin in config.standards.items()}
++        if self._standards is None or pins != self._pins:
++            try:
++                self._standards = load_set(pins)
++            except KinderboekError as exc:
++                self._standards = None
++                return None, str(exc)
++            self._pins = pins
++        return self._standards, ""
++
++    def _context(
++        self,
++        job: JobRecord,
++        step: StepRecord,
++        run_id: int | None,
++        config: JobConfig,
++        version: JobConfigVersion,
++        gateway: Any,
++        standards: StandardSet,
++    ) -> StepContext:
++        return StepContext(
++            backend=self._backend,
++            job_id=job.id,
++            project_id=job.project_id,
++            step_key=step.step_key,
++            scope=step.scope,
++            run_id=run_id,
++            config=config,
++            job_config_id=version.id,
++            gateway=gateway,
++            standards=standards,
++            actor=self.name,
++            is_mock=config.mode == "mock",
++            now=self._now,
++        )
++
++    def _gateway_for(
++        self, job: JobRecord, version: JobConfigVersion, step: StepRecord | None, run: StepRunRecord
++    ) -> Gateway:
++        if self._factory is not None:
++            return self._factory(self._backend, job, version, step, run)
++        from kinderboek.engine.gateway import make_gateway  # pakket EF; lui, zodat de runner er niet van afhangt
++
++        factory = functools.partial(
++            make_gateway,
++            env=self._env,
++            actor=self.name,
++            heartbeat=functools.partial(self._heartbeat, job.id),
++            sleep=self._sleep,
++        )
++        return factory(self._backend, job, version, step, run)
++
++    def _heartbeat(self, job_id: int) -> None:
++        """Verleng de reservering terwijl een aanroep loopt (de hulpthread van de gateway, §6.6)."""
++        self._backend.production.renew_lease(job_id, self.name, seconds=self.lease_seconds, now=self._now())
++
++    def _still_running(self, job_id: int, run_id: int) -> bool:
++        production = self._backend.production
++        job = production.get_job(job_id)
++        return (
++            job.status == "running"
++            and job.lease_owner == self.name
++            and production.get_run(run_id).status == "running"
++        )
++
++    def _report(self, job: JobRecord, counts: _Counts, message: str = "") -> RunReport:
++        return RunReport(
++            job_id=job.id,
++            status=job.status,
++            status_reason=job.status_reason,
++            steps_run=counts.steps_run,
++            steps_reused=counts.steps_reused,
++            calls_made=counts.calls_made,
++            calls_reused=counts.calls_reused,
++            message=message or f"{_state_text(job)} {_count_text(counts)}",
++        )
++
++
++# ----------------------------------------------------------------------------
++# Volgorde en uitvoerbaarheid (§6.2)
++# ----------------------------------------------------------------------------
++
++
++def pipeline_node(pair: tuple[str, str]) -> pipeline.PipelineNode | None:
++    """De knoop van de pijplijn voor een (stap, scope)-paar, of ``None`` als de pijplijn het paar niet kent."""
++    try:
++        kind = scope_kind(pair[1])
++    except KinderboekError:
++        return None
++    return next((node for node in pipeline.PIPELINE if (node.step_key, node.scope_kind) == (pair[0], kind)), None)
++
++
++def order_steps(backend: Backend, job: JobRecord, steps: Sequence[StepRecord]) -> list[StepRecord]:
++    """Stappen in boekvolgorde (§6.2): eerst de volgorde van ``PIPELINE``; binnen een stap de scènes op hun
++    positie in het boek (de huidige scèneversie; gearchiveerde achteraan), dan de kaft; ``ref:`` in de volgorde
++    van ``PROMPT_REFERENCE_ROLES`` en dan op sleutel; ``review:`` op nummer."""
++    nodes = {(node.step_key, node.scope_kind): index for index, node in enumerate(pipeline.PIPELINE)}
++    kinds = {step.id: _kind_of(step.scope) for step in steps}
++    scene_rank: dict[int, int] = {}
++    if any(kind == "scene" for kind in kinds.values()):
++        scenes = backend.scenes.list(job.project_id, include_archived=True)
++        scene_rank = {scene.id: index for index, scene in enumerate(scenes)}
++    roles: dict[str, str] = {}
++    if any(kind == "ref" for kind in kinds.values()):
++        roles = _reference_roles(backend, job)
++
++    def key(step: StepRecord) -> tuple:
++        kind = kinds[step.id]
++        index = nodes.get((step.step_key, kind), len(nodes))
++        target = step.scope.partition(":")[2]
++        if kind == "scene":
++            scene_id = int(target)
++            within: tuple = (scene_rank.get(scene_id, len(scene_rank)), scene_id, "")
++        elif kind == "ref":
++            role = roles.get(target, "").upper()
++            within = (_ROLE_ORDER.index(role) if role in _ROLE_ORDER else len(_ROLE_ORDER), 0, target)
++        elif kind == "review":
++            within = (0, int(target), "")
++        else:
++            within = (0, 0, "")
++        return (index, within, step.id)
++
++    return sorted(steps, key=key)
++
++
++def next_runnable(steps: Sequence[StepRecord]) -> StepRecord | None:
++    """De eerste uitvoerbare stap in ``steps`` (in boekvolgorde): ``pending`` of ``stale``, alle afhankelijkheden
++    klaar (``pipeline.dependencies_met``) en, voor ``AFTER_SCENE_STEPS``, het storyboard gelukt met minstens één
++    stap ``scene_art`` per scène die niet is overgeslagen (SR4-m2: anders is "alle scene_art klaar" bij nul
++    scènes al waar)."""
++    for step in steps:
++        if step.status not in ("pending", "stale"):
++            continue
++        if not pipeline.dependencies_met((step.step_key, step.scope), steps):
++            continue
++        if step.step_key in AFTER_SCENE_STEPS and not scenes_planned(steps):
++            continue
++        return step
++    return None
++
++
++def scenes_planned(steps: Sequence[StepRecord]) -> bool:
++    """Heeft het storyboard de stappen per scène gemaakt? (Gelukt, met minstens één niet-overgeslagen
++    ``scene_art scene:N``.)"""
++    storyboard_done = any(step.step_key == "storyboard" and step.status == "succeeded" for step in steps)
++    return storyboard_done and any(
++        step.step_key == "scene_art" and _kind_of(step.scope) == "scene" and step.status != "skipped" for step in steps
++    )
++
++
++def required_lease_seconds(config: JobConfig) -> int:
++    """Hoe lang de reservering minstens moet duren: de langste time-out van de diensten (ook de reservemodellen)
++    in de instellingen plus 120 s; 0 als alleen nepdiensten worden gebruikt (§6.1 punt 2)."""
++    longest = 0
++    for role in config.roles.values():
++        for provider in (role.provider, role.fallback_provider):
++            if provider:
++                longest = max(longest, PROVIDER_TIMEOUT_SECONDS.get(provider, max(PROVIDER_TIMEOUT_SECONDS.values())))
++    return longest + LEASE_MARGIN_SECONDS if longest else 0
++
++
++def runner_name(value: str | None) -> str:
++    """De naam van een runner: standaard ``engine:<host>-<pid>``. Een opgegeven naam begint met ``engine:``
++    (zo lijkt werk van de runner nooit op dat van een mens), zonder besturingstekens, hooguit 200 tekens."""
++    if value is None:
++        host = "".join(char for char in socket.gethostname() if char.isprintable() and not char.isspace())
++        return f"{ENGINE_ACTOR_PREFIX}{host or 'host'}-{os.getpid()}"[:_MAX_NAME_LENGTH]
++    if not isinstance(value, str):
++        raise ValidationError(f"De naam van de runner is tekst, niet {type(value).__name__}.")
++    try:
++        value.encode("utf-8")
++    except UnicodeEncodeError:
++        raise ValidationError("De naam van de runner bevat een teken dat niet kan worden opgeslagen.") from None
++    if any(unicodedata.category(char) in ("Cc", "Cf") for char in value) or value != value.strip():
++        raise ValidationError("De naam van de runner bevat geen spaties aan begin of eind, besturingstekens of onzichtbare tekens.")
++    if not value.startswith(ENGINE_ACTOR_PREFIX) or len(value) == len(ENGINE_ACTOR_PREFIX):
++        raise ValidationError(f"De naam van een runner begint met '{ENGINE_ACTOR_PREFIX}' (de engine), bijvoorbeeld 'engine:lab-1'.")
++    if len(value) > _MAX_NAME_LENGTH:
++        raise ValidationError(f"De naam van de runner mag hooguit {_MAX_NAME_LENGTH} tekens lang zijn.")
++    return value
++
++
++# ----------------------------------------------------------------------------
++# Tracebacks en meldingen (§6.7)
++# ----------------------------------------------------------------------------
++
++
++def clean_traceback(exc: BaseException, *, env: Mapping[str, str]) -> str:
++    """De traceback van ``exc`` zonder geheimen en zonder persoonlijke paden, hooguit 4000 tekens (§6.7).
++
++    Absolute paden worden relatief aan de repository, ``site-packages/`` of ``python/`` (de standaardbibliotheek)
++    en ``~`` (de thuismap); elke waarde van een sleutel uit ``KEY_ENVS`` in ``env`` en alles wat op een sleutel
++    lijkt (``sk-ant-…``, ``AIza…``) wordt ``[sleutel verwijderd]``. Is de tekst langer, dan blijft het laatste
++    deel (daar staat de fout zelf).
++    """
++    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
++    text = _SITE_PACKAGES_RE.sub("site-packages/", text)
++    for root, replacement in _path_roots():
++        text = text.replace(root, replacement)
++    text = scrub_secrets(text, _secrets(env))
++    text = _storable(text)
++    if len(text) > _MAX_TRACEBACK_LENGTH:
++        text = "…" + text[-(_MAX_TRACEBACK_LENGTH - 1) :]
++    return text
++
++
++def _path_roots() -> list[tuple[str, str]]:
++    roots: list[tuple[str, str]] = [(str(_REPOSITORY) + os.sep, "")]
++    stdlib = sysconfig.get_paths().get("stdlib")
++    if stdlib:
++        roots.append((str(Path(stdlib)) + os.sep, "python" + os.sep))
++    home = str(Path.home())
++    if len(home) > 1:
++        roots.append((home + os.sep, "~" + os.sep))
++    return roots
++
++
++def _secrets(env: Mapping[str, str]) -> tuple[str, ...]:
++    found = []
++    for name in KEY_ENVS.values():
++        value = env.get(name) if isinstance(env, Mapping) else None
++        if isinstance(value, str) and value.strip():
++            found.append(value)
++            found.append(value.strip())
++    return tuple(found)
++
++
++def _error_text(exc: BaseException, env: Mapping[str, str]) -> str:
++    """``Soort: melding`` van een fout, zonder geheimen, opslagbaar en kort genoeg voor een melding."""
++    text = str(exc)
++    shown = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
++    return _clean_message(shown, env)
++
++
++def _clean_message(text: str, env: Mapping[str, str]) -> str:
++    text = _storable(scrub_secrets(str(text), _secrets(env))).strip()
++    if len(text) > _MAX_MESSAGE_LENGTH:
++        text = text[: _MAX_MESSAGE_LENGTH - 1] + "…"
++    return text
++
++
++def _storable(text: str) -> str:
++    """Tekst die de database precies zo kan bewaren: halve tekens en NUL-tekens als ``\\…``-code."""
++    return text.encode("utf-8", "backslashreplace").decode("utf-8").replace("\x00", "\\x00")
++
++
++def _plain_detail(detail: Any) -> dict:
++    """De toelichting van een fout van de gateway als gewone JSON; wat geen JSON is, wordt tekst."""
++    if not isinstance(detail, Mapping):
++        return {}
++    try:
++        return json.loads(json.dumps(dict(detail), allow_nan=False, default=str, ensure_ascii=True))
++    except (TypeError, ValueError, RecursionError):
++        return {}
++
++
++# ----------------------------------------------------------------------------
++# Kleine hulpfuncties
++# ----------------------------------------------------------------------------
++
++
++def _read_config(version: JobConfigVersion) -> tuple[JobConfig | None, str]:
++    try:
++        return JobConfig.from_dict(version.config), ""
++    except KinderboekError as exc:
++        return None, str(exc)
++
++
++def _reference_roles(backend: Backend, job: JobRecord) -> dict[str, str]:
++    """Per referentiesleutel de rol: uit het nieuwste referentieplan van deze productie, aangevuld met de
++    geldende referenties van het project."""
++    roles: dict[str, str] = {}
++    plans = backend.artifacts.list(job.project_id, kind="reference_plan", job_id=job.id)
++    items = plans[-1].content.get("references") if plans else None
++    for item in items if isinstance(items, list) else []:
++        if isinstance(item, Mapping) and isinstance(item.get("ref_key"), str) and isinstance(item.get("role"), str):
++            roles.setdefault(item["ref_key"].removeprefix("ref:"), item["role"])
++    for key, reference in backend.references.current_references(job.project_id).items():
++        roles.setdefault(key, reference.role)
++    return roles
++
++
++def _review_to_offer_again(steps: Sequence[StepRecord]) -> StepRecord | None:
++    """Na hervatten zonder wijziging is alles gelukt en is er niets te doen: dan gaat het boek opnieuw ter
++    beoordeling (``await_review`` verouderd) in plaats van een fout "geen uitvoerbare stap"."""
++    await_review = next((step for step in steps if (step.step_key, step.scope) == ("await_review", "")), None)
++    if await_review is None or await_review.status != "succeeded":
++        return None
++    if any(step.status not in ("succeeded", "skipped") for step in steps):
++        return None
++    return await_review
++
++
++def _module_available(name: str) -> bool:
++    """Bestaat module ``name`` (al geladen, of te vinden)? Zonder haar te laden: dat doet ``_gateway_for`` pas
++    in de afscherming van een uitvoering."""
++    if name in sys.modules:
++        return sys.modules[name] is not None
++    try:
++        return importlib.util.find_spec(name) is not None
++    except (ImportError, ValueError):
++        return False
++
++
++def _has_running_step(production: Any, job_id: int) -> bool:
++    return any(step.status == "running" for step in production.list_steps(job_id))
++
++
++def _kind_of(scope: str) -> str:
++    try:
++        return scope_kind(scope)
++    except KinderboekError:
++        return "?"
++
++
++def _unique(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
++    seen: list[tuple[str, str]] = []
++    for pair in pairs:
++        if tuple(pair) not in seen:
++            seen.append(tuple(pair))
++    return seen
++
++
++def _step_text(pair: tuple[str, str]) -> str:
++    label = STEP_KEYS.get(pair[0], pair[0])
++    return f"'{label}' ({pair[0]} {pair[1]})" if pair[1] else f"'{label}' ({pair[0]})"
++
++
++def _state_text(job: JobRecord) -> str:
++    """De stand van een productie in één zin, met de reden en de melding uit ``status_detail``."""
++    text = f"Productie {job.id}: {JOB_STATUSES.get(job.status, job.status).lower()}"
++    reason = JOB_STATUS_REASONS.get(job.status, {}).get(job.status_reason, "")
++    if reason:
++        text += f" ({reason.lower()})"
++    message = job.status_detail.get("message") if isinstance(job.status_detail, Mapping) else None
++    if isinstance(message, str) and message:
++        text += f": {message}"
++    return text.rstrip(".") + "."
++
++
++def _count_text(counts: _Counts) -> str:
++    return (
++        f"{counts.steps_run} stap(pen) uitgevoerd, {counts.steps_reused} hergebruikt; "
++        f"{counts.calls_made} aanroep(en) gedaan, {counts.calls_reused} antwoord(en) hergebruikt."
++    )
++
++
++def _job_id(value: Any) -> int:
++    if not is_sqlite_integer(value) or value < 1:
++        raise ValidationError(f"Geef de productie op met haar nummer (een geheel getal vanaf 1), niet {_shown(value)}.")
++    return int(value)
++
++
++def _lease_seconds(value: Any) -> int:
++    if not is_sqlite_integer(value) or not 1 <= value <= MAX_LEASE_SECONDS:
++        raise ValidationError(
++            f"De reservering duurt een geheel aantal seconden, van 1 tot en met {MAX_LEASE_SECONDS} "
++            f"(standaard {DEFAULT_LEASE_SECONDS}); niet {_shown(value)}."
++        )
++    return int(value)
++
++
++def _shown(value: Any) -> str:
++    text = repr(value)
++    text = text if len(text) <= 60 else text[:59] + "…"
++    return text.encode("utf-8", "backslashreplace").decode("utf-8")
++
++
++# ----------------------------------------------------------------------------
++# Opdrachtregel: python -m kinderboek.orchestrator.runner JOB_ID
++# ----------------------------------------------------------------------------
++
++_USAGE = "Gebruik: python -m kinderboek.orchestrator.runner PRODUCTIENUMMER"
++
++
++def main(argv: Sequence[str] | None = None) -> int:
++    """Draai productie ``JOB_ID`` tot een wachtstand (``api.run_job``) met de datamap van ``KINDERBOEK_DATA_DIR``.
++
++    Geeft 0 als de runner zijn werk deed (ook als de productie daarna wacht of is tegengehouden; de stand staat
++    in de database), 1 bij een fout die de runner meldt, 2 bij een verkeerde aanroep.
++    """
++    args = list(sys.argv[1:] if argv is None else argv)
++    if len(args) != 1 or not args[0].isascii() or not args[0].isdigit() or int(args[0]) < 1:
++        print(_USAGE, file=sys.stderr)
++        return 2
++    from kinderboek.orchestrator import api  # lui: api importeert deze module
++
++    try:
++        report = api.run_job(Backend(), int(args[0]))
++    except KinderboekError as exc:
++        print(f"De runner kon productie {args[0]} niet uitvoeren: {exc}", file=sys.stderr)
++        return 1
++    print(report.message)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/orchestrator_fakes.py b/tests/orchestrator_fakes.py
+new file mode 100644
+index 0000000..be8dc61
+--- /dev/null
++++ b/tests/orchestrator_fakes.py
+@@ -0,0 +1,415 @@
++"""Nep voor de tests van de orchestrator (pakket O1): stappen, een gateway, een grootboek en een klok.
++
++Alles hier is herkenbaar nep. De nepstappen leggen documenten vast met ``"NEP"`` in de inhoud (basis
++``simulated`` in een proefproductie, of ``deterministic``), de nep-gateway antwoordt met tekst ``"[NEP] ..."`` en
++maakt nooit een verbinding, en de beelden in het boek zijn effen proefbeelden (``engine_helpers.make_book``).
++Wat hier werkt, is de runner (de volgorde, hergebruik, verouderen, fouten, de lease) en niet de kwaliteit van een
++verhaal of beeld: die stappen bestaan in deze ronde nog niet.
++
++INTEGRATIE: vervang deze nep door de echte stappen van de keten zodra die er zijn (``kinderboek.engine.intake``,
++``personalization``, ``storybrief``, ``storybible``, ``story``, ``manuscript``, ``storyboard``, ``references``,
++``promptcompiler``, ``illustration``, ``bookflow``, ``feedback``; pakketten E-IN, E-STORY1/2, E-BRIEF, E-VIS1, E-REF,
++E-ART, E-BOOK en E-FB van ronde 5 en 6). ``FakeWorld.install`` vervangt alleen ``pipeline.resolve`` in de test
++(``monkeypatch``); de echte pijplijn, de echte backend en de echte runner blijven.
++"""
++
++from __future__ import annotations
++
++from collections.abc import Callable, Mapping
++from dataclasses import dataclass
++from datetime import datetime, timedelta, timezone
++from typing import Any
++
++from engine_helpers import make_book
++
++from kinderboek import engine
++from kinderboek.core import Backend
++from kinderboek.core.canonical import sha256_json, sha256_text
++from kinderboek.core.production import JobRecord
++from kinderboek.engine.book import ENGINE_VERSION
++from kinderboek.engine.context import InputRef, JobConfig, StepContext, StepDefinition, StepResult, scope_kind
++from kinderboek.engine.standards import default_pins
++from kinderboek.orchestrator import pipeline
++from kinderboek.profiles import load_profile
++from kinderboek.services.types import GatewayResult, ProviderResponse
++
++#: Een fictieve medewerker, een fictieve beoordelaar en twee runners (de engine).
++HUMAN = "Tester (fictief)"
++REVIEWER = "Beoordelaar (fictief)"
++RUNNER = "engine:test-runner-1"
++OTHER_RUNNER = "engine:test-runner-2"
++
++#: Welk document een nepstap vastlegt (soort, basis in een proefproductie). Nep: de inhoud is "NEP".
++FAKE_ARTIFACTS: dict[tuple[str, str], tuple[str, str]] = {
++    ("intake_validate", ""): ("intake_normalized", "deterministic"),
++    ("personalization", ""): ("personalization_analysis", "deterministic"),
++    ("story_brief", ""): ("story_brief", "deterministic"),
++    ("story_concept", ""): ("story_concept", "simulated"),
++    ("manuscript", ""): ("manuscript", "simulated"),
++    ("manuscript_lock", ""): ("manuscript_lock", "deterministic"),
++    ("storyboard", ""): ("storyboard", "simulated"),
++    ("prompt_compile", "scene"): ("prompt_manifest", "deterministic"),
++    ("prompt_compile", "cover"): ("prompt_manifest", "deterministic"),
++    ("comparative_qa", ""): ("comparative_qa_report", "simulated"),
++    ("layout", ""): ("page_plan", "deterministic"),
++    ("book_assemble", ""): ("book_qa_report", "deterministic"),
++}
++#: Deze nepstappen doen één aanroep via de gateway (rol, soort aanroep).
++FAKE_CALLS: dict[str, tuple[str, str]] = {
++    "story_concept": ("writer", "text"),
++    "manuscript": ("writer", "text"),
++    "comparative_qa": ("vision", "vision"),
++}
++#: Het referentieplan van de nepstap ``references ''``: bewust niet in de volgorde van de rollen.
++FAKE_REFERENCES = (
++    {"ref_key": "MILA", "role": "character", "entity_id": None, "views": ["voorkant"], "reason": "NEP"},
++    {"ref_key": "TUIN", "role": "location", "entity_id": None, "views": ["overzicht"], "reason": "NEP"},
++    {"ref_key": "STIJL", "role": "style_master", "entity_id": None, "views": [], "reason": "NEP"},
++)
++#: Deze stappen lezen de uitvoer van hun voorgangers niet als invoer (zoals in het ontwerp: vaste ids).
++_NO_CHAINED_INPUT = ("feedback", "release")
++
++
++# ----------------------------------------------------------------------------
++# Producties maken (via de echte services)
++# ----------------------------------------------------------------------------
++
++
++def default_config(mode: str = "mock") -> dict:
++    """De standaardinstellingen zoals ``submit_questionnaire`` ze maakt (proef: alleen nepdiensten)."""
++    return JobConfig.default(mode, standards=default_pins(), engine_version=ENGINE_VERSION).to_dict()
++
++
++def make_job(
++    backend: Backend,
++    profile: str = "sophie",
++    *,
++    external_id: str | None = None,
++    mode: str = "mock",
++    config: dict | None = None,
++    budget: int = 0,
++) -> JobRecord:
++    """Een productie in de wachtrij voor een van de zes fictieve testprofielen, via de echte intake (C2) en
++    ``ProductionService.create_job`` (C1); zonder de ingangen van ``api.py``."""
++    submission = load_profile(profile).submission
++    receipt = backend.intake.receive(
++        source="test",
++        external_id=external_id or submission["external_id"],
++        intake_version=submission["intake_version"],
++        contract_version="1.1",
++        payload=submission["payload"],
++        title=f"Boek voor {profile} (fictief)",
++        actor=HUMAN,
++    )
++    return backend.production.create_job(
++        receipt.submission.project_id,
++        receipt.submission.id,
++        mode=mode,
++        config=config if config is not None else default_config(mode),
++        budget_micros=budget,
++        actor=HUMAN,
++    )
++
++
++def newer_version(backend: Backend, job: JobRecord, note: str = "aangepast") -> int:
++    """Een nieuwere intakeversie van de inzending van ``job`` (een ouder past iets aan); geeft de inzending."""
++    latest = backend.intake.latest(job.project_id)
++    payload = dict(latest.payload)
++    answers = dict(payload["answers"])
++    name = dict(answers["child_name"])
++    name["source_text"] = f"{name.get('source_text', '')} ({note})"
++    answers["child_name"] = name
++    payload["answers"] = answers
++    receipt = backend.intake.receive(
++        source=latest.source,
++        external_id=latest.external_id,
++        intake_version=latest.intake_version + 1,
++        contract_version=latest.contract_version,
++        payload=payload,
++        title="ongebruikt",
++        actor=HUMAN,
++    )
++    return receipt.submission.id
++
++
++# ----------------------------------------------------------------------------
++# De klok
++# ----------------------------------------------------------------------------
++
++
++class Clock:
++    """Een klok die alleen verzet als de test dat zegt (voor het verlopen van een reservering)."""
++
++    def __init__(self, start: str = "2026-12-20T09:00:00.000Z") -> None:
++        self.moment = datetime.strptime(start, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
++
++    def __call__(self) -> str:
++        return self.moment.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
++
++    def advance(self, seconds: float) -> None:
++        self.moment += timedelta(seconds=seconds)
++
++
++# ----------------------------------------------------------------------------
++# De nep-gateway en het nep-grootboek
++# ----------------------------------------------------------------------------
++
++
++class FakeGateway:
++    """Nep-gateway: elke vraag (soort, rol, doel, volgnummer) krijgt één keer een nieuw antwoord; dezelfde vraag
++    nog eens is "hergebruikt" (zoals het grootboek doet). Geen verbinding, geen kosten.
++
++    INTEGRATIE: vervang deze nep door ``kinderboek.engine.gateway.make_gateway`` (pakket EF, §4.8); de runner
++    gebruikt die als ``gateway_factory`` ``None`` is.
++    """
++
++    def __init__(self) -> None:
++        self.calls: list[dict] = []
++        self.made: list[tuple[int, str, str, int]] = []  # (job_id, step_key, scope, run_id) per fabrieksaanroep
++        self.fail: dict[str, BaseException] = {}  # doel -> fout die de volgende aanroep met dat doel geeft
++        self._answers: dict[tuple, int] = {}
++
++    def factory(self, backend: Backend, job: Any, config_version: Any, step: Any, run: Any) -> FakeGateway:
++        self.made.append((job.id, step.step_key, step.scope, run.id))
++        return self
++
++    def text(self, request: Any, *, role: str, purpose: str, sequence: int = 0) -> GatewayResult:
++        return self._answer("text", role, purpose, sequence)
++
++    def image(self, request: Any, *, role: str, purpose: str, sequence: int = 0) -> GatewayResult:
++        return self._answer("image", role, purpose, sequence)
++
++    def vision(self, request: Any, *, role: str, purpose: str, sequence: int = 0) -> GatewayResult:
++        return self._answer("vision", role, purpose, sequence)
++
++    def _answer(self, kind: str, role: str, purpose: str, sequence: int) -> GatewayResult:
++        if purpose in self.fail:
++            raise self.fail.pop(purpose)
++        key = (kind, role, purpose, sequence)
++        reused = key in self._answers
++        if not reused:
++            self._answers[key] = len(self._answers) + 1
++        self.calls.append({"kind": kind, "role": role, "purpose": purpose, "sequence": sequence, "reused": reused})
++        model = f"mock-nep-{role}"
++        return GatewayResult(
++            response=ProviderResponse(outcome="ok", served_model=model, text=f"[NEP] antwoord op {purpose}"),
++            call_id=self._answers[key],
++            reused=reused,
++            is_mock=True,
++            requested_model=model,
++            served_model=model,
++            fallback_used=False,
++            attempt_no=1,
++        )
++
++
++@dataclass(frozen=True)
++class FakeCostSummary:
++    """De vorm van ``CostSummary`` (§4.2, pakket EF)."""
++
++    counted_micros: int
++    open_estimate_micros: int = 0
++    calls: int = 0
++    mock_calls: int = 0
++    live_calls: int = 0
++    unknown_outcome_calls: int = 0
++
++
++class FakeLedger:
++    """Nep-grootboek met vaste kosten per stap.
++
++    INTEGRATIE: vervang deze nep door ``kinderboek.core.ledger.LedgerService`` (pakket EF); zet hem in een test met
++    ``backend.__dict__["ledger"] = FakeLedger(...)`` (nooit een nepmodule ``kinderboek.core.ledger``).
++    """
++
++    def __init__(self, costs: Mapping[tuple[str, str], int] | None = None) -> None:
++        self.costs = dict(costs or {})
++        self.asked: list[tuple[int, str, str]] = []
++
++    def step_costs(self, job_id: int, step_key: str, scope: str = "") -> FakeCostSummary:
++        self.asked.append((job_id, step_key, scope))
++        return FakeCostSummary(counted_micros=self.costs.get((step_key, scope), 0))
++
++
++# ----------------------------------------------------------------------------
++# De nepstappen
++# ----------------------------------------------------------------------------
++
++Behaviour = Callable[[StepContext], StepResult]
++
++
++class FakeWorld:
++    """Nepstappen voor de hele keten: ``resolve`` geeft per knoop van de pijplijn een ``StepDefinition``.
++
++    - ``values[(step_key, scope)]``: extra invoer die een test kan veranderen (een andere vingerafdruk);
++    - ``on(step_key, scope_kind, behaviour)``: een eigen ``run()`` voor die knoop (bijv. een fout, een vraag);
++    - ``missing``: knopen die "nog niet gebouwd" zijn (``resolve`` geeft ``None``);
++    - ``calls``: elke echte ``run()`` als (step_key, scope), in volgorde; ``input_calls`` idem voor ``inputs()``.
++
++    INTEGRATIE: vervang deze nep door de echte StepDefinition-constanten (zie de moduletekst).
++    """
++
++    def __init__(self, backend: Backend) -> None:
++        self.backend = backend
++        self.values: dict[tuple[str, str], str] = {}
++        self.behaviour: dict[tuple[str, str], Behaviour] = {}
++        self.inputs_hook: dict[tuple[str, str], Callable[[StepContext], list[InputRef]]] = {}
++        self.missing: set[tuple[str, str]] = set()
++        self.versions: dict[tuple[str, str], str] = {}
++        self.calls: list[tuple[str, str]] = []
++        self.input_calls: list[tuple[str, str]] = []
++        self.feedback_stale: tuple[tuple[str, str], ...] = ()
++
++    # --- aansluiten
++
++    def install(self, monkeypatch: Any) -> FakeWorld:
++        """Laat de runner deze nepstappen gebruiken (alleen in deze test)."""
++        monkeypatch.setattr(pipeline, "resolve", self.resolve)
++        return self
++
++    def resolve(self, node: pipeline.PipelineNode) -> StepDefinition | None:
++        key = (node.step_key, node.scope_kind)
++        if key in self.missing:
++            return None
++        return StepDefinition(
++            step_key=node.step_key,
++            scope_kinds=(node.scope_kind,),
++            handler_version=self.versions.get(key, "nep-1"),
++            inputs=self._inputs,
++            run=self._run,
++        )
++
++    def on(self, step_key: str, kind: str, behaviour: Behaviour) -> None:
++        self.behaviour[(step_key, kind)] = behaviour
++
++    def runs_of(self, step_key: str, scope: str = "") -> int:
++        return self.calls.count((step_key, scope))
++
++    def value(self, step_key: str, scope: str = "") -> str:
++        return self.values.get((step_key, scope), "nep-waarde")
++
++    # --- inputs() en run()
++
++    def _inputs(self, ctx: StepContext) -> list[InputRef]:
++        pair = (ctx.step_key, ctx.scope)
++        self.input_calls.append(pair)
++        hook = self.inputs_hook.get((ctx.step_key, scope_kind(ctx.scope)))
++        if hook is not None:
++            return hook(ctx)
++        refs = [InputRef("nep", f"{ctx.step_key}|{ctx.scope}", None, sha256_text(self.value(*pair)))]
++        if ctx.step_key == "story_bible":  # leest de Story Bible: een wijziging in het Lab verandert de invoer
++            entities = [
++                [entity.id, entity.name, entity.data]
++                for entity in self.backend.bible.list_entities(ctx.project_id, include_archived=True)
++            ]
++            refs.append(InputRef("entities", "story_bible", None, sha256_json(entities)))
++        if ctx.step_key in _NO_CHAINED_INPUT:
++            return refs
++        steps = self.backend.production.list_steps(ctx.job_id)
++        ordered = sorted(steps, key=lambda step: step.id)
++        for dependency in pipeline.dependencies(pair, ordered):
++            if ctx.step_key == "prompt_compile" and dependency.step_key == "scene_art":
++                continue  # alleen volgorde, geen invoer (§6.2)
++            outputs = {key: value for key, value in dependency.outputs.items() if key != "reused_from_run_id"}
++            refs.append(
++                InputRef("stap", f"{dependency.step_key}|{dependency.scope}", None, sha256_json(outputs))
++            )
++        return refs
++
++    def _run(self, ctx: StepContext) -> StepResult:
++        self.calls.append((ctx.step_key, ctx.scope))
++        behaviour = self.behaviour.get((ctx.step_key, scope_kind(ctx.scope)))
++        if behaviour is not None:
++            return behaviour(ctx)
++        return self.default_run(ctx)
++
++    def default_run(self, ctx: StepContext) -> StepResult:
++        """Wat de nepstap normaal doet: een nepdocument, soms een aanroep, en de effecten van de keten."""
++        kind = scope_kind(ctx.scope)
++        outputs: dict[str, Any] = {"nep": True, "value": self.value(ctx.step_key, ctx.scope)}
++        if ctx.step_key in FAKE_CALLS:
++            role, call = FAKE_CALLS[ctx.step_key]
++            answer = getattr(ctx.gateway, call)({"NEP": "nepvraag"}, role=role, purpose=f"nep-{ctx.step_key}")
++            outputs["call_id"] = answer.call_id
++        artifact = FAKE_ARTIFACTS.get((ctx.step_key, kind))
++        if artifact is not None:
++            name, basis = artifact
++            if basis == "simulated" and not ctx.is_mock:
++                basis = "model_judgement"
++            saved = ctx.save_artifact(
++                name, {"NEP": "nepinhoud van een test", "step": ctx.step_key, "value": outputs["value"]}, basis=basis
++            )
++            outputs["artifact_id"] = saved.id
++        new_steps: list[tuple[str, str]] = []
++        transition = ""
++        if ctx.step_key == "storyboard":
++            new_steps = self._storyboard(ctx)
++        elif (ctx.step_key, kind) == ("references", ""):
++            plan = ctx.save_artifact(
++                "reference_plan",
++                {"NEP": "nepreferentieplan", "references": list(FAKE_REFERENCES), "masters": {}},
++                basis="deterministic",
++            )
++            outputs["artifact_id"] = plan.id
++            new_steps = [("references", f"ref:{item['ref_key']}") for item in FAKE_REFERENCES]
++        elif ctx.step_key == "scene_art":
++            outputs["selected_image_id"] = self._image_for(ctx)
++        elif ctx.step_key == "await_review":
++            export = engine.export_output(ctx.backend, ctx.project_id, "review", is_mock=True, actor=ctx.actor, job_id=ctx.job_id)
++            package = ctx.save_artifact(
++                "review_package",
++                {"NEP": "nepreviewpakket", "job_id": ctx.job_id, "fingerprint": export.fingerprint,
++                 "review_export_id": export.id},
++                basis="deterministic",
++            )
++            outputs.update(review_export_id=export.id, review_package_id=package.id)
++            transition = "awaiting_human_review"
++        elif ctx.step_key == "feedback":
++            return StepResult("succeeded", outputs=outputs, stale=self.feedback_stale)
++        elif ctx.step_key == "release":
++            export = engine.export_output(
++                ctx.backend, ctx.project_id, "released", is_mock=True, actor=ctx.actor, job_id=ctx.job_id
++            )
++            outputs["released_export_id"] = export.id
++            transition = "completed"
++        return StepResult("succeeded", outputs=outputs, new_steps=tuple(new_steps), job_transition=transition)
++
++    def _storyboard(self, ctx: StepContext) -> list[tuple[str, str]]:
++        """Een klein boek met twee scènes (proefbeelden) en de stappen per scène en voor de kaft."""
++        if not self.backend.scenes.list(ctx.project_id):
++            make_book(self.backend, self.backend.projects.get(ctx.project_id), ("spread", "spread"), confirm=False)
++        steps: list[tuple[str, str]] = []
++        for scene in self.backend.scenes.list(ctx.project_id):
++            steps += [("prompt_compile", f"scene:{scene.id}"), ("scene_art", f"scene:{scene.id}")]
++        return steps + [("prompt_compile", "cover"), ("scene_art", "cover")]
++
++    def _image_for(self, ctx: StepContext) -> int:
++        images = self.backend.images.list(ctx.project_id)
++        if ctx.scope == "cover":
++            found = [image.id for image in images if image.scene_id is None]
++        else:
++            found = [image.id for image in images if image.scene_id == int(ctx.scope.removeprefix("scene:"))]
++        return found[0] if found else 1
++
++
++# ----------------------------------------------------------------------------
++# Kleine hulpjes voor tests
++# ----------------------------------------------------------------------------
++
++
++def events(backend: Backend, action: str | None = None) -> list[dict]:
++    """De regels in het logboek (alle projecten), de oudste eerst; optioneel van één soort."""
++    import json
++
++    query, params = "SELECT * FROM events", []
++    if action is not None:
++        query += " WHERE action = ?"
++        params.append(action)
++    with backend.db.read() as conn:
++        rows = conn.execute(query + " ORDER BY id", params).fetchall()
++    return [dict(row) | {"details": json.loads(row["details"] or "{}")} for row in rows]
++
++
++def event_count(backend: Backend) -> int:
++    with backend.db.read() as conn:
++        return int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])

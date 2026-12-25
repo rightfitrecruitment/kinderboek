@@ -1,0 +1,24 @@
+{
+ "id": "E-STORY1",
+ "title": "Vaste vorm, vergrendeling, telregel, code-controles",
+ "round": 5,
+ "depends_on": [
+  "CTX",
+  "ST",
+  "L2"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/manuscript.py",
+  "src/kinderboek/engine/editorial.py",
+  "src/kinderboek/engine/standards/data/length_profiles@0.1.json",
+  "src/kinderboek/engine/standards/data/counting_rule@1.0.json",
+  "src/kinderboek/engine/standards/data/manuscript_form@1.0.json",
+  "src/kinderboek/engine/standards/data/editorial@1.0.json",
+  "tests/test_manuscript.py",
+  "tests/test_editorial.py"
+ ],
+ "migration": "none",
+ "design_sections": "§2.3, §4.9 (E-STORY1), §5.2, §5.6, spec 02 §3-§6, §9.",
+ "delivers": "`LOCK_STEP`, `fixed_form_problems`, `spread_sha256`, `build_lock`, `verify_lock`, `count_words`, `code_checks`, `review_shape_problems`, `passes`, `revision_scope`, `changed_outside_scope`, `fit_problems`.",
+ "acceptance": "`test_editorial.py::test_count_words_sophie_a_noah_c` (spec 02 §9.5), `::test_length_signal_never_blocks`, `::test_unknown_sex_check`, `::test_family_role_check`, `::test_excluded_topic_check`, `::test_fit_problem_on_long_spread`, `::test_passes_has_no_total_score`, `::test_subtitle_with_excluded_word_is_h4`, `::test_decorative_without_criterion3_unusable`, `::test_theme_doubt_blocks_not_locked`, `::test_waived_findings_pass`, `::test_changed_outside_scope_detected`; `test_manuscript.py::test_hashes_of_six_examples` (spec 02 §9.2), `::test_lock_impact_against_previous`, `::test_lock_refuses_text_that_print_text_changes`, `::test_lock_text_equals_reviewed_version`, `::test_lock_refuses_without_passing_review`, `::test_lock_writes_only_changed_scenes`, `::test_verify_lock_detects_scene_edit`, `::test_placeholder_not_locked`."
+}
