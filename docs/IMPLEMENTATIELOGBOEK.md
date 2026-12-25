@@ -44,9 +44,11 @@ Drie bewijsniveaus, overal apart benoemd:
   pas dan committen. Ook de specificatiedocumenten worden door een tweede agent tegen de bron nagekeken.
 - Na elke ronde: alle tests, de geparkeerde stresstests en (zodra die bestaat) een volledige proefproductie
   met nagebootste modellen; daarna pushen en dit logboek bijwerken.
-- De workflowscripts van de rondes staan buiten de repository (sessiemap); wat ze opleveren staat hier.
+- De workflowscripts van de rondes staan sinds 25-12-2026 in `bouw/workflows/` (daarvoor in de sessiemap, buiten de
+  repository); wat ze opleveren staat hier.
 - Branch: `claude/relaxed-bohr-f9c2vn`. Geen geschiedenis herschrijven.
-- Tests: `.venv/bin/python -m pytest` (alles) en `.venv/bin/python -m pytest tests/adversarial` (stresstests).
+- Tests: `.venv/bin/python -m pytest` (alles) en `.venv/bin/python -m pytest tests/adversarial` (stresstests); op
+  Windows `.venv/Scripts/python.exe` in plaats van `.venv/bin/python`.
 - Specificaties uit Notion staan vastgelegd in `docs/specs/` (Notion zelf blijft de bron; alleen lezen).
 
 ## Rondes
