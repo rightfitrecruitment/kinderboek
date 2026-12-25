@@ -19,6 +19,8 @@ niet. Zie [Voortgang](#voortgang).
 
 Alle gegevens in dit project zijn fictief.
 
+> **Nieuw hier, of een nieuwe sessie?** Begin bij [`docs/START-HIER.md`](docs/START-HIER.md).
+
 ## Snel starten
 
 Nodig: Python 3.11 of nieuwer.
@@ -465,7 +467,7 @@ Dit zijn documenten, geen code: niets hiervan is *aantoonbaar werkend*.
 
 - **Vier specificaties** (`docs/specs/01` t/m `04`, samen ruim 10.000 regels): intake en
   personalisatie, verhaal en redactie, beeld met kwaliteitscontrole en opmaak, en externe diensten.
-  01 t/m 03 komen uit Notion (dat blijft de bron); 04 is gebaseerd op de officiële documentatie van de
+  01 t/m 03 komen uit Notion (de bron staat sinds 25-12-2026 letterlijk in `docs/notion/`); 04 is gebaseerd op de officiële documentatie van de
   diensten en proeven tegen een nagebootste server, zonder één model aan te roepen of iets te betalen.
   Elke specificatie is door een onafhankelijke controleur nagekeken.
 - **Ontwerp van de productie-engine** (`docs/ONTWERP-PRODUCTIE-ENGINE.md`, 5.120 regels): hoe de

@@ -4,6 +4,10 @@ Commercieel productiesysteem voor hoogwaardige, volledig gepersonaliseerde kinde
 Doel van deze fase: een werkend MVP waarmee boeken geproduceerd, beoordeeld en verbeterd kunnen worden.
 De eigenaar leert tijdens het bouwen: leg belangrijke beslissingen kort en begrijpelijk uit.
 
+**Begin elke sessie bij `docs/START-HIER.md`**: de leesvolgorde, de stand van zaken en wat er van A tot Z moet
+gebeuren. Alle projectdocumentatie uit Notion staat letterlijk in `docs/notion/` (export van 25-12-2026); Notion is
+niet meer nodig.
+
 ## Centrale architectuur
 
 Het systeem bestaat uit vijf samenhangende onderdelen. Alleen wat **nu** bestaat is gebouwd. Van het ontwerp
@@ -105,7 +109,8 @@ tests/                         pytest; elke test een eigen lege datamap; adversa
   step_helpers.py              make_context, finish_run, with_engine_errors: een stap testen zonder runner of gateway
   test_layers.py               wie mag wat importeren (ontwerp §1.2); test_interfaces.py: publieke signaturen (§4)
 docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3-4 gebouwd, 5-8 gepland), IMPLEMENTATIELOGBOEK.md,
-                               specs/ (01-03 uit Notion, dat de bron blijft; 04 externe diensten), audit-2026-12-18/
+                               specs/ (01-03 afgeleid uit Notion; 04 externe diensten), audit-2026-12-18/,
+                               START-HIER.md (begin hier), notion/ (letterlijke export van alle Notion-pagina's)
 data/                          database + bestanden (niet in git); back-ups in data/backups/
 ```
 

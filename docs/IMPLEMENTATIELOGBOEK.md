@@ -393,3 +393,15 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
 - **Nog niet gedaan:** "Review-PDF maken" en "Drukklare PDF's maken" in de nieuwe volgorde in een browser klikken
   (wel rooktests). "Beoordeling vastleggen" en "Boek vrijgeven" zijn bij de controle van L2 in een browser geklikt
   (Chrome zonder venster), met een review-PDF uit een script.
+
+### 25-12-2026 — alle documentatie uit Notion in de repository
+
+- Alle dertien Notion-pagina's van het project staan letterlijk in `docs/notion/` (index: `docs/notion/README.md`),
+  met de bijlagen van pagina 08 in `docs/notion/assets/08/`. Alleen de opmaak is omgezet; verwijzingen tussen de
+  pagina's wijzen naar de bestanden in de repository.
+- Nieuw: `docs/START-HIER.md`, het beginpunt voor iedere sessie. `CLAUDE.md` verwijst ernaar.
+- Notion is vanaf nu niet meer de bron. De regel "Notion zelf blijft de bron" hierboven en in de README beschrijft
+  de situatie tot deze datum.
+- Er is geen code gewijzigd en er zijn geen tests gedraaid.
+- Niet in Notion aanwezig en dus niet overgezet: de originele beeldbestanden (waaronder VIS-S01 en VIS-L01) en het
+  Shopify-thema.
