@@ -1,0 +1,7 @@
+# Wijzigingen in hoofdstuk 18 die ik zelf vond (toepassen samen met de bevindingen van de lezers)
+
+1. §4.9 `build_brief(analysis, *, standard, editorial, decisions)`: de merkwoorden komen uit editorial@1.1. §18.14: rij `story_brief`: ook `editorial`.
+2. §18.3: `personalization_analysis.child` = {name, age, age_profile, length{…}}: het lengteprofiel letterlijk overnemen, zodat de brief het niet opzoekt.
+3. §18.4: `story_brief.open_decisions[]` = {key, question, options[{key, label}], answer, decided_by, reason}; het antwoord is `answers = {<key>: <option key>}`; voorbeeld merk: key `brand:<woord>`, opties `keep` / `plain`.
+4. §18.4: wie past de soortnaam toe? feit houdt source_text; `facts_for_story[]` in de brief met de tekst waarmee de schrijver werkt.
+5. **Opmerking van een mens → Engelse opdracht voor de schilder.** Nu een gat: de reden bij `change` van het portret en een opmerking bij een beeld (`image_only`, `cover_image`, `portrait`) zijn Nederlands, en Nederlands mag niet in een beeldopdracht. Oplossing: één gedeelde functie van E-VIS1: `image_note(ctx, note, *, target, sequence=0) -> dict` ({slot, text} in het Engels; taak `image_note`, rol `editor`) met `mock_image_note`; gebruikt door E-REF (portret/voorwerp terug) en E-FB (`revision_plan.corrections`). §4.8 krijgt de taak erbij (18 taken), §4.9 E-VIS1 de twee namen, TABLE ook. §18.7: elke vrije tekst in een opdracht gaat langs dezelfde poort: geen Nederlandse zinnen (lijst met Nederlandse woordjes in `prompt_template@2.0`), geen stuk verhaaltekst, geen aanhalingstekens.

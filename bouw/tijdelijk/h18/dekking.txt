@@ -1,0 +1,54 @@
+### 18.18 Elke eis van Standaard V2: wie hem maakt en wat hem bewaakt
+
+De leidraad voor de samenhangscontroles van ronde 5 tot en met 7 en de bron voor `docs/DEKKINGSMATRIX.md` (ronde 8).
+Staat er ‘mens’, dan kan software het niet bewijzen; staat er ‘budget’, dan kan het pas met echte modellen.
+
+| Deel | Eis | Pakket | Bewaakt door |
+|---|---|---|---|
+| 2 | het vaste stijlblok staat letterlijk in elke beeldopdracht | V2-STD, E-VIS1 | `test_standards_v2.py::test_style_block_is_literal`, `test_promptcompiler.py::test_style_block_literal` |
+| 2 | de stijl van de Noah-platen, zonder takje, glans of zware arcering | E-VQA, PROEF | de vraag ‘stijl’ (VS01, §18.10); of de kijker het ziet: budget, mens |
+| 2 | papier, letter, drie maten, marges, regels, hooguit 165 mm hoog | V2-OPM | `test_v2_layout.py::test_line_pitch_matches_the_noah_plates`, `::test_first_sentence_is_loud`, `::test_v2_refuses_other_typography` |
+| 2 | past een tekst niet, dan wordt de tekst korter, nooit de letter kleiner | V2-OPM, E-STORY1 | `test_v2_layout.py::test_too_long_text_says_how_many_lines`, `test_editorial.py::test_fit_same_verdict_as_pdf` |
+| 2 | 24 pagina's in de vaste volgorde | V2-OPM, E-BOOK | `test_v2_layout.py::test_twenty_four_pages_in_the_fixed_order`, `test_bookflow.py::test_v2_layout_from_lock_portrait_and_plates` |
+| 2 | 10 beelden per boek: kaft, portret en 8 platen | E-REF, E-ART | `test_scenarios_full.py::test_book_rules` (T14) |
+| 2 | scherp genoeg voor druk (150 ppi) | V2-OPM, E-VQA | `test_visualqa.py::test_ratio_and_resolution_measured` en de controle voor het drukken |
+| 2 | dezelfde plaat met Google en OpenAI, daarna één vaste keuze | SV2, PROEF, EF | `test_trials.py::test_plate_same_question_for_both_services`, `test_providers_registry.py::test_illustrator_supplier_never_changes`; de keuze: mens, budget |
+| 3 | elke kamerplaat één keer gemaakt; alleen een mens geeft hem vrij | V2-KERN, LAB | `test_rooms_core.py::test_only_a_human_imports_releases_and_retires`; de platen zelf: mens |
+| 3 | code kiest kamer en kijkhoek uit de lijst | V2-BEELD, E-STORY2 | `test_rooms.py::test_choose_views_keeps_every_limit`, `test_story_cards.py::test_plates_fixed_by_choose_views` |
+| 3 | schilderen binnen het vlak, de kamer terugplakken, 0 pixels ernaast of stop | V2-BEELD, E-REF, E-VQA | `test_plates.py::test_paste_back_changes_nothing_outside_the_zone`, `test_reference_engine.py::test_changed_outside_blocks`, `test_visualqa.py::test_one_changed_pixel_outside_is_critical` |
+| 3 | hooguit 2 kamers en 3 platen zonder kamer | V2-BEELD, E-VIS1 | `test_rooms.py::test_view_problems`, `test_storyboard.py::test_book_checks_limits` |
+| 3 | de eigen dingen van het kind op vaste plekken | V2-BEELD, E-VIS1 | de `spots` van `rooms@0.1`, `test_storyboard.py::test_brief_check` |
+| 4 | eerst het portret, dan een ja van de ouder, dan pas de platen | E-REF, O1 | `test_reference_engine.py::test_portrait_waits_for_a_human_also_in_mock`, `test_decisions.py::test_nobody_approves_for_a_human` |
+| 4 | dezelfde kleren in het hele boek, alleen een pyjama erbij | E-VIS1 | `test_storyboard.py::test_outfits_once_for_whole_book` |
+| 4 | hooguit 4 figuren per plaat; hooguit 4 spullen per boek, elk met een voorbeeld | E-VIS1, E-REF | `test_storyboard.py::test_book_checks_limits`, `test_reference_engine.py::test_at_most_four_objects` |
+| 4 | één simpele handeling per persoon | E-VIS1 | `test_storyboard.py::test_brief_check` |
+| 4 | veilig slapen; geen klein speelgoed bij de baby | E-VIS1, E-VQA | `test_storyboard.py::test_safe_sleep`; vraag 15 |
+| 4 | mislukt is een nieuwe poging, nooit repareren; na 3 keer een mens of een eenvoudiger houding | E-ART, O1 | `test_illustration.py::test_new_attempt_starts_from_the_clean_plate`, `::test_rejected_picture_is_never_base_or_example`, `::test_attempt_limit_blocks`, `test_decisions.py::test_retry_with_brief_change_stales_storyboard` |
+| 5 | de 19 vragen, verplicht of niet, uiterlijk uit plaatjes | V2-STD | `test_standards_v2.py::test_contract_questions_match_the_standard`, `::test_picture_lists_have_labels_and_image_words` |
+| 5 | het minimum voor een verhaal, met één vriendelijke vraag | E-IN | `test_intake_rules.py::test_minimum_for_story_one_question` |
+| 5 | altijd dezelfde Engelse woorden voor hoe iemand eruitziet | V2-STD, E-IN | `test_personalization.py::test_image_words_never_contain_parent_text` |
+| 5 | iets gevoeligs: een mens kijkt mee; tweeling of andere leeftijd: een mens, geen automatisch boek | E-IN | `test_intake_rules.py::test_stop_mens_blocks`, `::test_proceed_only_for_iv10_and_iv14` |
+| 5 | invullen kost 5 minuten | — | mens: nog niet getest met ouders |
+| 6 | code kiest een van de 5 routes | E-IN | `test_intake_rules.py::test_route_total_function` |
+| 6 | een dikke buik alleen met het vinkje; geen belofte over de dag of hoe de baby wordt | E-BRIEF, E-VIS1 | `test_storybrief.py::test_baby_in_book_all_combinations`, `test_storyboard.py::test_no_baby_or_belly_before_birth` |
+| 6 | de 6 onderdelen zitten er altijd in | E-STORY1, E-STORY2 | `test_editorial.py::test_unknown_is_no`; de verse lezer (§18.5) |
+| 6 | de verhaalkaart van 9 regels met een bron per regel; hooguit 3 persoonlijke details | E-BRIEF, E-STORY2 | `test_storybrief.py::test_card_frame_shape`, `::test_personal_details_at_most_three_in_question_order`, `test_story_cards.py::test_card_problem` |
+| 6 | drie ideeën, een aparte lezer kiest; te veel als een eerder boek valt af | E-STORY2 | `test_story_cards.py::test_three_cards_in_one_question`, `::test_reader_does_not_hear_what_code_found`, `::test_similarity_is_code_only_and_signal_in_mock` |
+| 6, 8 | de schrijfregels, de grappen per leeftijd, geen pratende dieren, geen lesje | E-STORY2 | letterlijk in `writer_instructions@1.1`; of het lukt: budget, mens |
+| 6 | woorden en zinnen per leeftijd als richtwaarde | E-STORY1 | `test_editorial.py::test_length_signal_never_blocks` |
+| 6 | de controles op de tekst: code, feitenlezer, verse lezer met 3 lachplekken, themavervangingstest | E-STORY1, E-STORY2 | `test_story.py::test_all_checks_every_round`, `test_editorial.py::test_fewer_than_three_laughs_blocks`, `::test_theme_doubt_blocks_not_locked` |
+| 6 | een mens leest de eerste 50 boeken hardop voor | E-BOOK, LAB | `test_bookreview.py::test_human_checks_complete`; het lezen: mens |
+| 6 | alleen zwakke bladzijden herschrijven; na 2 keer kijkt een mens | E-STORY2 | `test_story.py::test_revision_changes_only_scoped_spreads`, `::test_three_versions_then_editorial_not_passed` |
+| 7 | geen oordeel is stop, ‘Aanpassen’ ook | V2-OPM | `test_v2_review_rule.py::test_no_verdict_blocks_release_and_final`, `::test_needs_changes_blocks` |
+| 7 | ‘weet niet’ is nee, bij tekst, plaat en het hele boek | E-STORY1, E-VQA, E-ART | `test_editorial.py::test_unknown_is_no`, `test_visualqa.py::test_unknown_is_no`, `test_illustration.py::test_comparative_unknown_is_no` |
+| 7 | de 18 vragen, twee keer los van elkaar, zonder te horen wat er is gerepareerd | E-VQA | `test_visualqa.py::test_all_18_questions_have_one_owner`, `::test_two_readings_all_combinations`, `::test_viewer_never_hears_about_attempts` |
+| 7 | alle platen naast elkaar | E-ART | `test_illustration.py::test_comparative_groups_of_four_overlap_one` |
+| 7 | een mens keurt precies deze versie goed | L2, E-BOOK | `test_bookflow.py::test_change_after_approval_needs_new_review` |
+| 7 | eerst de controleur testen met de bekende fouten | PROEF | `test_trials.py::test_checker_found_missed_wrongly_refused`; de uitkomst: budget |
+| 7 | een gemiste fout wordt een voorstel voor een nieuwe vraag; de eigenaar keurt de lijst goed | E-FB, LAB | `test_feedback.py::test_missed_error_becomes_candidate_question` |
+| 7 | de testreeks: 1 boek, dan 6, dan 6 keer 3, en elke fout tellen | PROEF | `test_trials.py::test_series_counts_match_by_hand`; de uitkomst: budget, mens |
+| 12 | een merk alleen als een mens dat kiest | E-BRIEF | `test_storybrief.py::test_brand_in_must_include_is_open_decision` |
+| 12 | ‘die’ of alleen de naam: extra aandacht bij de eindcontrole | E-BOOK | `test_bookreview.py::test_human_checks_complete` |
+| 12 | de nieuwe zin in Mila, bladzijde 4 | lead | `docs/specs/voorbeelden/manuscript-mila-v2.md`; versie 1 blijft bewaard |
+| 5, 6 | privacy geregeld vóór de eerste echte bestelling; het lijstje ‘wat kan een baby’ één keer laten nakijken | — | de eigenaar |
+
