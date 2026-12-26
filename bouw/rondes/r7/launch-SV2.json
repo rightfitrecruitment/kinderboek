@@ -1,0 +1,13 @@
+{
+ "package_id": "SV2",
+ "package_file": "bouw/rondes/r7/SV2.json",
+ "worktree": "<WERKMAP>/wt/r7-sv2",
+ "branch": "wt/r7-sv2",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r7/stand.txt",
+ "extra_file": "bouw/rondes/r7/extra-SV2.txt",
+ "extra_attacks_file": "bouw/rondes/r7/attacks-SV2.txt",
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}

@@ -1,0 +1,11 @@
+- Click through the whole life of a mock production in a real browser, as the owner would, without knowing the code: start, wait, a question of the parent, the portrait (first refuse with a reason, then approve), the book, a comment on plate 3 and on the talk page, approve, released. Write down every place where you do not know what to do next, every English word, every step key and every status that contradicts another part of the page.
+- Can the page do something the rules forbid: approve an older version, approve without the tick boxes, start a live production without a budget, a name or a switch, accept a critical finding as 'accepted', release without approval, order something? Try it with two browser tabs, a double click, a reload in the middle and the back button.
+- Two humans at once: one approves the portrait while the other refuses it; one cancels while the other answers.
+- Typing is not lost when the page refreshes itself; a chosen item stays chosen when labels change.
+- No key, no part of a key and no full answers of another family is ever on a page, in the URL or in the HTML source.
+- MOCK and the banner of provisional standards on every page where they belong, also in the pictures and the export button of the old book screen.
+- Sources: search the lab for SQL, for file paths, for rules (numbers such as 48, 3, 24, 0.2857) that belong to core or engine.
+- Errors: every message a screen can show comes from the services and is plain Dutch; stop the background process in the middle and look at what the page says and offers.
+- Empty and strange states: no projects, a project without a production, a production that was cancelled, blocked for each reason of §6.7, an intake with answers 'weet ik niet', a very long name and text, a room plate of the wrong ratio, a file that is not a picture.
+- The page of one production with 8 plates of 3 attempts at 4K: how long does it take to open, and how much memory?
+- Smoke tests that would still pass when a screen shows nothing are a finding.

@@ -1,24 +1,28 @@
 {
  "id": "SV2",
- "title": "Echte adapters",
+ "title": "Echte koppelingen: Claude, Google en OpenAI",
  "round": 7,
  "depends_on": [
   "SV1",
-  "EF"
+  "EF",
+  "V2-BEELD"
  ],
  "files_owned": [
   "src/kinderboek/services/claude.py",
   "src/kinderboek/services/google_image.py",
+  "src/kinderboek/services/openai_image.py",
   "src/kinderboek/services/classify.py",
-  "pyproject.toml",
+  "pyproject.toml (alleen de pakketten en de markering live)",
+  "constraints.txt",
   "tests/test_services_claude.py",
   "tests/test_services_google.py",
+  "tests/test_services_openai.py",
   "tests/test_services_classify.py",
   "tests/test_services_live.py",
   "tests/fake_transport.py"
  ],
  "migration": "none",
- "design_sections": "§4.5, §6.3, spec 04 volledig.",
- "delivers": "`ClaudeTextProvider`, `ClaudeVisionProvider`, `GoogleImageProvider`, de indeling van fouten en uitkomsten.",
- "acceptance": "(echte SDK met nep-transport, `no_network` aan) `test_services_claude.py::test_request_shape`, `::test_outcomes_refusal_truncated_unexpected`, `::test_sdk_retries_recorded`, `::test_never_fallbacks_param`, `::test_key_never_in_error`, `::test_vision_images_downscaled` (spec 04 §3.5); `test_services_google.py::test_image_config_and_inline_references`, `::test_blocked_finish_reasons`, `::test_no_image`, `::test_timeout_outcome_unknown`, `::test_refuses_to_start`; `test_services_classify.py::test_status_table` (elke status en uitzondering → soort)."
+ "design_sections": "§4.5, §6.3, §17.6, §18.9, §18.16, spec 04 volledig (hoofdstuk 10 voor OpenAI).",
+ "delivers": "`ClaudeTextProvider`, `ClaudeVisionProvider`, `GoogleImageProvider`, `OpenAIImageProvider`, `classify_anthropic_error`, `classify_google_error`, `classify_openai_error`, `anthropic_outcome`, `google_outcome`, `openai_outcome`.",
+ "acceptance": "(echte pakketten met een nep-transport, `no_network` aan) `test_services_claude.py::test_request_shape`, `::test_outcomes_refusal_truncated_unexpected`, `::test_sdk_retries_recorded`, `::test_never_fallbacks_param`, `::test_key_never_in_error`, `::test_schema_is_cleaned_in_a_copy`, `::test_vision_images_downscaled`, `::test_vision_answer_shape`, `::test_vision_instruction_versioned`; `test_services_google.py::test_request_shape`, `::test_base_and_area_map_first`, `::test_two_to_one_via_sixteen_nine_keeps_every_point_in_place`, `::test_blocked_finish_reasons`, `::test_no_image`, `::test_timeout_outcome_unknown`, `::test_one_request_only`; `test_services_openai.py::test_edit_with_base_and_mask`, `::test_mask_alpha_zero_wherever_paint_is_allowed`, `::test_reference_order_and_limit`, `::test_generate_without_pictures`, `::test_fixed_settings_store_false_moderation_auto`, `::test_policy_error_is_blocked`, `::test_one_request_only`, `::test_usage_and_served_model`; `test_services_classify.py::test_status_table[...]` (elke status en uitzondering van drie pakketten), `::test_unknown_never_goes_to_another_model`; voor alle vier: `::test_refuses_to_start[...]`, `::test_metadata_never_leaves`; `test_services_live.py::test_live_is_skipped_without_the_extra_switch`; `test_layers.py` ongewijzigd groen en een nieuw proces laadt geen van de drie pakketten."
 }

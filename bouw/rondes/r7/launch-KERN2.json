@@ -1,0 +1,13 @@
+{
+ "package_id": "KERN2",
+ "package_file": "bouw/rondes/r7/KERN2.json",
+ "worktree": "<WERKMAP>/wt/r7-kern2",
+ "branch": "wt/r7-kern2",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r7/stand.txt",
+ "extra_file": "bouw/rondes/r7/extra-KERN2.txt",
+ "extra_attacks_file": "bouw/rondes/r7/attacks-KERN2.txt",
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}
