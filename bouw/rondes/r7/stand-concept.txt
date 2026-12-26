@@ -1,0 +1,14 @@
+WHERE THE BUILD STANDS (<DATUM>, <NA RONDE 5 | NA RONDE 6>)
+- Main branch claude/relaxed-bohr-f9c2vn at <BASIS> (pushed). Merged and independently verified: rounds 1-5a, 5 <en 6>. <WAT ER NOG NIET IS>
+- THE LEADING DOCUMENTS, in this order: docs/STANDAARD-V2.md (approved by the owner on 26-12-2026), design chapter 18 (binding for this round, §18.16 for what round 7 adds), design chapter 17 (what round 5a built), the older design, the specifications docs/specs/01-04. Where an older text still says questionnaire 1.1, EB Garamond, one size of letters, one closed review in one call, story text in the picture prompt, a separate sheet per character, VIS-S01 or VIS-L01: that has lapsed.
+- What exists: see CLAUDE.md (structure and rules) and README.md ("Voortgang"). What the rounds before this one delivered that you need:
+  <PER PAKKET DE SAMENVATTING VAN RONDE 5 EN 6>
+- The packages of this round and their order. SV2 (the real adapters, tested with recorded and simulated answers only) may be built next to round 6, on the branch after round 5. PROEF (proof plate, exam of the checker, series) follows after round 6, together with LAB. T14 (scenarios, dress rehearsal, command line, demo) starts on the approved branch of SV2. KERN2 (core backlog with migration 0008) needs all of round 6. They are merged one by one in the order SV2, PROEF, LAB, T14, KERN2.
+- NO PAID CALL. Nobody in this round has a key, and nobody asks for one. Everything of the real services is tested with a fake transport under the installed packages. What only a real call can show is reported as "nog onbewezen".
+- Measured on the base in this environment (Linux, Python 3.13, SQLite 3.55): full suite <AANTAL> passed, <WAARSCHUWINGEN> warnings, about <SECONDEN> seconds (with "-n 2" about <SECONDEN2>). Parked suite (tests/adversarial): <PARKED>.
+- The END-TO-END check after this round (design §9.5, row 7): python -m kinderboek.demo_production; all scenarios of §9.6; the Lab in a real browser: start a production, follow it, look at the family portrait and approve it, judge the book, send it back with a reason, approve it, release it.
+- pytest-xdist is installed in your .venv by the lead as a help for speed (not a dependency of the project): "python -m pytest -q -n 2".
+- Attribution lines for commit messages in this session (only the verifier commits, on the package branch). End the message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox
+- "The main tree" and "the other worktrees" belong to the lead and to the other packages: never touch them. The build runs in a cloud session (Linux), not on the owner's PC; where a document says "pc", read "this session".

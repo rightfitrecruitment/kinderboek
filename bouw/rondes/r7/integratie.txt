@@ -1,0 +1,29 @@
+Round 7: the outside of the engine. The real adapters (not used yet, no key, no budget), the proof plate and the exam of the checker, the screens, the scenarios and the demo, and the backlog of the core. The design of THIS round is §18.16 and §18.17 of docs/ONTWERP-PRODUCTIE-ENGINE.md, with §4.5, §4.10, §4.11, §6.3, §6.8, §9.5 and §9.6; docs/STANDAARD-V2.md goes before everything. The common note for the builders was bouw/rondes/r7/stand.txt; what each package had to do is in bouw/rondes/r7/<ID>.json and extra-<ID>.txt.
+
+The five packages, in merge order (it may be done in two parts: SV2 on its own as soon as it is approved, the others after round 6):
+- SV2: services/claude.py, google_image.py, openai_image.py, classify.py, the packages in pyproject.toml, tests with a fake transport.
+- PROEF: orchestrator/trials.py with checker_exam@0.1: the same proof plate at two suppliers, the exam of the checker, a series of books. Outside the books, with a budget of its own.
+- LAB: the screens for a production, a new production with questionnaire 1.2, masters and room plates, improvements, the labels of a human on the findings, the prompts.
+- T14: the scenarios of §9.6, the dress rehearsal, python -m kinderboek.demo_production and python -m kinderboek.orchestrator.
+- KERN2: migration 0008 with extra guards only, taxonomy.is_engine_actor and is_visible_name, small repairs of the core.
+
+What meets here for the first time:
+- engine/providers.py imports the adapter modules of SV2 lazily: the message "adapter nog niet gebouwd" can no longer appear. Check that nothing imports the real packages at start-up and that the program still works when they are not installed (a clear Dutch message when somebody asks for a live production).
+- KERN2 makes the core stricter. A test or a screen that turns red because of it was using something that was never allowed: correct the user, not the rule. Migration 0008 must apply to a database with a complete production of round 6 in it.
+- The Lab shows what the runner does. A production runs in a separate process: the screens only read, start and decide.
+- pyproject.toml is touched by SV2 and perhaps by PROEF: install the packages again in the main virtualenv after the merge.
+
+Integration edits that are expected from you (small, uncommitted):
+1. Replace the last fakes marked "INTEGRATIE"; after this round none may be left in the repository.
+2. tests/test_interfaces.py: every package of the table PACKAGES is in ALWAYS now; the kind of warning "nog niet gebouwd" can disappear from that test when nothing is left to skip.
+3. Nothing else, unless a red suite asks for it.
+
+For the independent coherence checker, in particular:
+- MONEY AND KEYS, once more over the whole program, now that the adapters exist: without the switch exactly '1', a key in the environment, a human approver on the newest configuration, a known or capped price and a budget, no request may leave the program. Prove it with a transport that records everything, through every entrance: the Lab, the command line, the demo, trials, resume, retry, a fallback, a background run. No key, no part of a key, no picture and no text of a family in a log line, an error message, the database outside its place, or the name of a file.
+- The dress rehearsal: one complete mock production whose every question also goes through the real adapters with the fake transport. Lay the requests next to docs/specs/04-externe-diensten.md, field by field.
+- All scenarios of §9.6 exist, test what their name says and would fail when the behaviour breaks: change the product code in a copy in at least ten places and see which scenario notices.
+- The Lab in a real headless browser, at the width of a laptop and of a phone, as an owner who does not know the code: start a production for a family, follow it, open the family portrait, approve it, read the book, send plate 2 back with a reason, look at the new version, approve, release. Every message must say what to do next. Give screenshots.
+- python -m kinderboek.demo_production from an empty data folder, twice; every command of the README.
+- Migration 0008 on databases of every earlier schema with data in them; back-up and restore over the versions.
+- For every rule of Standaard V2 (design §18.18): the test or the human who is responsible exists, by name.
+- What is left for the owner: a complete and honest list of what has to be given, chosen or approved before the real test book of Noah can be made, and in what order.
