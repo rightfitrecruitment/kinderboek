@@ -7,4 +7,5 @@
 - ImprovementService: every transition of §3.7 that is not in the table is refused in code and in the database; the engine can propose and nothing else; released needs evidence and a human; a name of only invisible characters is not a human.
 - A second round of comments replaces the earlier correction for the same plate where the design says so and leaves the others; three rounds in a row stay consistent.
 - system comments (the room, the style, the way of working) change nothing in this book and say so to the human.
+- Three comments that look alike: 'papa's shirt must be blue in the whole book' (starts at storyboard, all plates again), 'papa has black hair' (needs a corrected questionnaire, nothing is painted), 'papa's face on the portrait is crooked' (only the portrait, and then what follows from it). Count the pictures of each.
 - The full loop with real steps: review, feedback, new version, approval of exactly that version.

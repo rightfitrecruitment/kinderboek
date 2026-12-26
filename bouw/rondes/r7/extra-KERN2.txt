@@ -15,6 +15,7 @@ M. Comments, docstrings, messages and labels are Dutch, for a non-developer owne
 N. Event names: use exactly the names of the design; a new event name goes in your report with its Dutch label.
 O. Do not over-build: what another package of this round or round 8 (DOC) owns is not yours.
 P. A screen, a command or an adapter never contains a rule that already exists in core or engine: it calls it. A copy of such a rule is a finding.
+Q. There are three brand masters since Standaard V2: VIS-S02 (style, a whole room), VIS-S03 (style, closer) and VIS-L02 (layout). VIS-S01 and VIS-L01 are history and are never shown as something that is still needed.
 
 NOTES FROM THE LEAD FOR KERN2 (the backlog of the core, with migration 0008):
 1. This package closes small defects that were found and written down in earlier rounds: bouw/kleine-punten.json (the ids below), docs/ADVERSARIAL-ANALYSE.md and the strict xfails "BUG: ..." in tests/adversarial. First check for each one whether it still exists (some were solved on the way): your report has a table with id, still there yes/no, what you did, which test.

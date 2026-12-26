@@ -7,6 +7,16 @@
  "stand_file": "bouw/rondes/r5/stand.txt",
  "extra_file": "bouw/rondes/r5/extra-E-VIS1.txt",
  "extra_attacks_file": "bouw/rondes/r5/attacks-E-VIS1.txt",
+ "parts": [
+  {
+   "name": "storyboard",
+   "focus": "the STORYBOARD: src/kinderboek/engine/storyboard.py and storyboard@0.2 with tests/test_storyboard.py (the plate item and brief_checks, words and outfit put in by code, clothes once for the whole book, safe sleep, no baby or belly before the birth, book_checks and the limits of the rooms, another room or person only after a comment of a human, invalidation and copied briefs, steps per scene and cover, mock_storyboard for six families and five routes)"
+  },
+  {
+   "name": "promptcompiler",
+   "focus": "the PROMPT COMPILER: src/kinderboek/engine/promptcompiler.py with prompt_template@2.0, cover_prompt@0.2 and reference_prompt@0.2 and tests/test_promptcompiler.py (no story text, title, name or brand in any prompt, the one gate for free text, image_note, the literal style block and viewpoint, references in order with the base first, the style example that fits the distance, zones and mask, the manifest with counted corrections, corrections_for, saving and reuse of prompts, live without master, plate or portrait, the demo books)"
+  }
+ ],
  "scratch": "<WERKMAP>",
  "main_tree": "<REPO>",
  "venv_python": ".venv/bin/python"

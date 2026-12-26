@@ -202,7 +202,7 @@ Canoniek JSON en hashes komen uit één plek: `core/canonical.py` (S0).
 | `review_package` | '' | deterministic | `job_id, fingerprint, review_export_id, lock_artifact_id, storyboard_artifact_id, cover{image_id, chosen_by}, findings[], accepted_findings[{result_id, label, reviewer, reason}], standards{key: {version, status}}, provisional_standards_accepted_by, engine_version, costs{}, duration_seconds, model_switches[], evidence{is_mock, labels}` | E-BOOK |
 | `feedback_analysis` | `review:N` | deterministic / simulated / model_judgement | `book_review_id, items[{index, target_type, target_id, comment, class ('book'\|'system'), route ('text'\|'brief_change'\|'image_only'\|'cover_choice'\|'cover_image'\|'layout'\|'system'), scopes[], replaces_previous}]`; elk item wordt ingedeeld, bij twijfel de zwaarste route (§5.9) | E-FB |
 | `revision_plan` | `review:N` | deterministic | `book_review_id, stale[[step_key, scope]], corrections[{scope, slot, text, replaces_previous}], brief_changes[{scope, comment}], text_changes[{scene_id\|null, comment}], layout_changes[{comment, font_size\|null}], cover_choice\|null, improvement_candidate_ids[]` | E-FB |
-| `human_decision` | '' | human | `kind, actor, reason, cause, data{}` (kolom `job_id` = de productie; nooit samengevoegd met een gelijk besluit) | `core/decisions.py` (O1) |
+| `human_decision` | '' | human | `kind, actor, reason, status_reason, cause, data{}` (kolom `job_id` = de productie; `status_reason` en `cause` = waarom de productie stilstond toen het besluit viel, leeg als zij niet stilstond; nooit samengevoegd met een gelijk besluit) | `core/decisions.py` (O1) |
 
 **Zwakste basis.** De `basis` van een document is de zwakste van zijn eigen bepalingen (`simulated` <
 `model_judgement` < `deterministic` = `human`): zit er één oordeel van een model in, dan is het geheel `simulated`
@@ -1087,7 +1087,10 @@ uit de engine te importeren.
 
 Een vision-antwoord (`data`) heeft altijd de vorm `{"results": [{"check_id", "verdict": "pass"|"fail"|
 "not_executable", "certainty": "low"|"medium"|"high", "observed": str, "region": {...}?, "reason": str?,
-"image_index": int?}]}`; de gateway weigert een andere vorm als `malformed`.
+"image_index": int?}]}`; de gateway weigert een andere vorm als `malformed`. `region` is altijd `{"x", "y", "w",
+"h"}` in procenten van het beeld met nummer `image_index` (§2.2). Geen enkele vraag noemt een eenheid: een model kan
+geen procenten schatten, dus de echte adapter vraagt beeldpunten van het beeld zoals hij het verstuurt en rekent ze om
+(spec 04 §11).
 
 `services/base.py` (SV1)
 
@@ -1419,6 +1422,7 @@ MOCK_RESPONDERS: Mapping[str, str] = {           # task -> "module:functie", lui
     "theme_test": "kinderboek.engine.story:mock_review",
     "followup_reading": "kinderboek.engine.story:mock_review",
     "storyboard": "kinderboek.engine.storyboard:mock_storyboard",
+    "image_note": "kinderboek.engine.promptcompiler:mock_image_note",
     "back_pages": "kinderboek.engine.bookflow:mock_back_pages",
     "feedback_classify": "kinderboek.engine.feedback:mock_classify",
     "image_qa": "kinderboek.engine.visualqa:mock_judge",
@@ -1481,7 +1485,8 @@ def analyse(normalized: Mapping[str, Any], *, contract: Standard, rules: Standar
 
 # engine/storybrief.py, engine/storybible.py (E-BRIEF)
 BRIEF_STEP: StepDefinition                          # ('story_brief', ('',)); open beslissing -> waiting_input brief_open_decision
-def build_brief(analysis: Mapping[str, Any], *, standard: Standard, decisions: Sequence[Mapping[str, Any]]) -> dict
+def build_brief(analysis: Mapping[str, Any], *, standard: Standard, editorial: Standard,
+                decisions: Sequence[Mapping[str, Any]]) -> dict      # editorial: brand_words, de soortnaam naast een merk
 BIBLE_STEP: StepDefinition                          # ('story_bible', ('',))
 def personalization_fields(analysis: Mapping[str, Any]) -> dict[str, str | int]   # §5.8
 def character_entities(analysis: Mapping[str, Any], brief: Mapping[str, Any]) -> list[dict]   # {"kind", "name", "data", "fact_ids"}
@@ -1490,8 +1495,17 @@ def character_entities(analysis: Mapping[str, Any], brief: Mapping[str, Any]) ->
 LOCK_STEP: StepDefinition                           # ('manuscript_lock', ('',))
 def fixed_form_problems(text: str) -> list[str]     # spec 02 §6.7 punt 1 en 5; leeg = klopt
 def spread_sha256(text: str) -> str                 # sha256_text van de vaste vorm
-def build_lock(manuscript: ArtifactRecord, review: ArtifactRecord, *,
-               previous: Mapping[str, Any] | None = None) -> dict   # zonder scene_ids (die vult LOCK_STEP); impact t.o.v. previous
+def build_lock(manuscript: ArtifactRecord, review: ArtifactRecord, *, previous: Mapping[str, Any] | None = None,
+               waived: Sequence[Mapping[str, Any]] = ()) -> dict   # zonder scene_ids (die vult LOCK_STEP); impact t.o.v. previous
+    # waived = de uitkomst van waived_findings; de vergrendeling bewaart haar (§18.5)
+def waived_findings(review: Mapping[str, Any], *, results: Sequence[QAResult], labels: Sequence[QALabel],
+                    decisions: Sequence[Mapping[str, Any]] = ()) -> list[dict]
+    # wat een mens aanvaardde of onterecht noemde: [{finding_id, label, actor, reason}]; ook 'accept' bij twijfel over het
+    # thema (decisions: de inhoud van de human_decision-documenten); voor passes, build_lock en MANUSCRIPT_STEP (E-STORY2)
+def plate_problems(plate: Mapping[str, Any], *, figures: Sequence[Mapping[str, Any]], things: Sequence[Mapping[str, Any]],
+                   rooms: Standard) -> list[dict]
+    # wie en wat er op één plaat staat (§18.5): [{"check", "detail"}], leeg = goed; ook voor de kaart (E-STORY2) en een
+    # brief_change (E-VIS1)
 def verify_lock(backend: Backend, lock: ArtifactRecord) -> list[str]            # scèneversies == vergrendelde tekst
 def count_words(text: str, rule: Standard) -> int   # de telregel (spec 02 §5.3)
 def code_checks(manuscript: Mapping[str, Any], *, brief: Mapping[str, Any], analysis: Mapping[str, Any],
@@ -1510,9 +1524,11 @@ def fit_problems(spreads: Sequence[Mapping[str, Any]]) -> list[dict]
     # VR-27: past elke spreadtekst met haar nadruk in het tekstvak van V2 (layout.measure_story; spread 1 met opening=True);
     # {"check": "text_fits" | "emphasis", "severity": "critical", "spread_no", "detail", "basis": "deterministic"}; nooit
     # inkorten of verkleinen; de melding zegt hoeveel regels korter het moet
-def tidy_quotes(text: str) -> str                   # rechte aanhalingstekens en apostrofs gekruld: ‘Kijk!’, auto’s, ’s avonds
-def phrase_problems(text: str, *, editorial: Standard) -> list[dict]
-    # {"kind": "forbidden" | "brand", "found", "instead"}; ook voor de verhaalkaart (E-STORY2) en 'Samen praten' (E-BOOK)
+def tidy_quotes(text: str, *, editorial: Standard) -> str   # rechte aanhalingstekens en apostrofs gekruld: ‘Kijk!’, auto’s,
+    # ’s avonds; welke afgekorte woorden met een apostrof beginnen, staat als lijst in editorial@1.1
+def phrase_problems(text: str, *, editorial: Standard, keep: Collection[str] = ()) -> list[dict]
+    # {"kind": "forbidden" | "brand", "found", "instead"}; ook voor de verhaalkaart (E-STORY2) en 'Samen praten' (E-BOOK);
+    # keep: merkwoorden waarvoor een mens 'keep' koos (story_brief.brands, §18.4)
 def reading_problems(task: str, answer: Mapping[str, Any], *, manuscript: Mapping[str, Any],
                      previous: Mapping[str, Any] | None = None) -> list[str]
     # is het antwoord van één lezer bruikbaar (§18.5)? NL; niet leeg = mislukte poging van die lezer, nooit van de schrijver
@@ -1545,8 +1561,10 @@ def mock_review(request: TextRequest, context: CallContext) -> dict      # kiest
 
 # engine/storyboard.py, engine/promptcompiler.py (E-VIS1)
 STORYBOARD_STEP: StepDefinition                     # ('storyboard', ('',)); maakt de stappen per scène en kaft
-def brief_checks(brief: Mapping[str, Any], *, lock: Mapping, figures: Sequence[Mapping], entities: Sequence[Entity],
-                 previous: Sequence[Mapping], rooms: Standard) -> list[dict]         # §5.3 en §18.6
+def brief_checks(brief: Mapping[str, Any], *, plate: Mapping[str, Any], lock: Mapping, figures: Sequence[Mapping],
+                 entities: Sequence[Entity], previous: Sequence[Mapping], rooms: Standard, template: Standard,
+                 editorial: Standard) -> list[dict]
+    # §5.3, §18.6 en de poort van §18.7; plate = het item van deze bladzijde uit storyboard.plates
 def book_checks(briefs: Sequence[Mapping], *, rooms: Standard, available: Collection[str] | None = None) -> list[dict]
 def used_zones(brief: Mapping[str, Any], view: RoomView) -> tuple[RoomZone, ...]     # waar op deze plaat geschilderd wordt
 def invalidation_scope(old_lock: Mapping | None, new_lock: Mapping, *, old_storyboard: Mapping | None,
@@ -1565,17 +1583,29 @@ class CompiledPrompt:
     references: tuple[ReferenceUse, ...]            # volgorde en grens van spec 03 punt 18
     settings: dict[str, str]                        # aspect_ratio, image_size, template, template_version, template_sha256
     manifest: dict                                  # inhoud prompt_manifest (§5.4)
-class PromptCompileError(ValidationError): ...      # open plaatshouder, ontbrekende canon, onbekende referentie
+class PromptCompileError(ValidationError): ...      # open plaatshouder, ontbrekende canon, onbekende referentie, vrije tekst
+def never_in_prompt(*, lock: Mapping[str, Any], figures: Sequence[Mapping], entities: Sequence[Entity],
+                    editorial: Standard) -> tuple[str, ...]
+    # wat nooit in een beeldopdracht mag staan: titel, ondertitel, de acht teksten, elke naam uit het gezin en elk merkwoord
+    # (§18.7)
+def free_text_problems(text: str, *, template: Standard, never: Sequence[str]) -> list[str]
+    # de ene poort voor vrije tekst van een model of een mens; NL, leeg = goed
 def compile_scene_prompt(*, brief: Mapping, view: RoomView, plate: Mapping[str, Any], references: Sequence[ReferenceUse],
-                         template: Standard, style: Standard, image_size: str = "4K",
+                         template: Standard, style: Standard, never: Sequence[str], image_size: str = "4K",
                          corrections: Sequence[Mapping[str, str]] = ()) -> CompiledPrompt
-    # plate: het item uit reference_plan.plates {plate_key, sha256, is_mock}; corrections: [{slot, text, question}];
-    # geen verhaaltekst en geen titel in de opdracht (§18.7)
+    # plate: het item uit reference_plan.plates {plate_key, sha256, is_mock}; corrections: [{slot, text, question}], ook als
+    # dezelfde vaker is gevraagd: de compiler zet haar één keer in de opdracht en telt in het manifest `times` (§18.7);
+    # geen verhaaltekst, titel of naam in de opdracht (§18.7): elke compile_* houdt de hele opdracht nog eens naast never
 def compile_cover_prompt(*, cover_brief: Mapping, references: Sequence[ReferenceUse], template: Standard, style: Standard,
-                         image_size: str = "4K", corrections: Sequence[Mapping[str, str]] = ()) -> CompiledPrompt
+                         never: Sequence[str], image_size: str = "4K",
+                         corrections: Sequence[Mapping[str, str]] = ()) -> CompiledPrompt
 def compile_reference_prompt(*, plan_item: Mapping, references: Sequence[ReferenceUse], template: Standard, style: Standard,
-                             view: RoomView | None = None, plate: Mapping[str, Any] | None = None, image_size: str = "4K",
+                             never: Sequence[str], view: RoomView | None = None, plate: Mapping[str, Any] | None = None, image_size: str = "4K",
                              corrections: Sequence[Mapping[str, str]] = ()) -> CompiledPrompt   # view en plate: het portret
+def image_note(ctx: StepContext, note: str, *, target: str, sequence: int = 0) -> list[dict]
+    # een opmerking van een mens (Nederlands) -> [{slot, text}] in het Engels voor de beeldopdracht (§18.7); rol storyboard,
+    # purpose en taak 'image_note'; target 'scene' | 'cover' | 'portrait' | 'object'; voor E-REF en E-FB
+def mock_image_note(request: TextRequest, context: CallContext) -> dict
 def compile_for_scene(backend: Backend, project_id: int, scene_id: int, *, standards: StandardSet | None = None) -> CompiledPrompt   # het Lab: dezelfde compiler
 def save_prompt(backend: Backend, project_id: int, compiled: CompiledPrompt, *, scene_id: int | None, model: str,
                 actor: str) -> PromptVersion        # één prompt per scope; identieke nieuwste versie = die versie
@@ -1583,9 +1613,11 @@ def save_prompt(backend: Backend, project_id: int, compiled: CompiledPrompt, *, 
 # engine/references.py (E-REF)
 PLAN_STEP: StepDefinition                           # ('references', ('',)); maakt de stappen ref:<KEY>
 REF_STEP: StepDefinition                            # ('references', ('ref',))
-def plan_references(entities: Sequence[Entity], storyboard: Mapping, *, figures: Sequence[Mapping], plates: Sequence[Mapping],
-                    standard: Standard) -> dict     # inhoud reference_plan (§18.8); elke ref_key in de vorm van ref_scope (§4.6)
-def portrait_order(figures: Sequence[Mapping]) -> list[dict]        # van links naar rechts: {"figure_id", "name"}
+def plan_references(entities: Sequence[Entity], storyboard: Mapping, *, figures: Sequence[Mapping], toy: Mapping | None,
+                    plates: Sequence[Mapping], standard: Standard) -> dict   # inhoud reference_plan (§18.8); elke ref_key in de
+    # vorm van ref_scope (§4.6)
+def portrait_order(figures: Sequence[Mapping], *, toy: Mapping | None = None) -> list[dict]
+    # van links naar rechts: {"figure_id", "name"}; heeft de knuffel een naam, dan "Lucas met Beer"
 def resolve_masters(backend: Backend, config: JobConfig, *, is_mock: bool) -> dict[str, ReferenceUse | None]   # None in live = master_missing
 @dataclass(frozen=True)
 class PlateUse:
@@ -1622,16 +1654,24 @@ class ImageCheckInput:
     used: Mapping[str, str] = field(default_factory=dict)               # vraag 6: wat het manifest gebruikte
 def printed_region(image: ImageRecord, spec: PrintSpec, *, target: str) -> tuple[float, float, float, float]   # met layout.place_image
 def deterministic_checks(inp: ImageCheckInput, *, standard: Standard, cover_standard: Standard, is_mock: bool) -> list[QAFinding]
-def vision_checks(target: str, *, standard: Standard, cover_standard: Standard, first_plate: bool = False) -> tuple[VisionCheck, ...]
+def paper_problems(data: bytes, *, standard: Standard) -> list[str]
+    # vraag 3 en 5 op één bestand: links leeg en de kleur van het papier; NL, leeg = goed. E-REF meet hiermee elke kamerplaat
+    # vóór het eerste betaalde beeld (§18.8)
+def vision_checks(target: str, *, brief: Mapping[str, Any], standard: Standard, cover_standard: Standard,
+                  previous: Mapping[str, Any] | None = None) -> tuple[VisionCheck, ...]
+    # alleen de vragen die bij deze brief horen (applies_when, §18.10); previous = de brief van de vorige plaat
+def skipped_questions(target: str, *, brief: Mapping[str, Any], standard: Standard, cover_standard: Standard,
+                      previous: Mapping[str, Any] | None = None) -> list[dict]   # [{question, reason}], voor het rapport
 def findings_from_readings(readings: Sequence[GatewayResult], checks: Sequence[VisionCheck], *, image_ids: Sequence[int],
                            scene_id: int | None, level: str, target_type: str) -> list[QAFinding]
     # één of twee lezingen van dezelfde vragen; alleen goed als elke lezing 'pass' geeft met zekerheid medium of high (§18.10)
 def judge_image(ctx: StepContext, inp: ImageCheckInput, *, story_text: str = "", references: Sequence[ImageInput] = (),
-                attempt: int = 1, first_plate: bool = False) -> list[QAFinding]
+                previous: Mapping[str, Any] | None = None, attempt: int = 1) -> list[QAFinding]
     # eerst code; na een critical van de code geen betaalde lezing, anders twee losse (sequence 1 en 2); bouwt de vraag zelf
     # (beeld, basis, voorbeelden, detailvakken, tekst en brief) en slaat niets op; voor E-REF en E-ART. attempt gaat alleen
     # in de metadata (niet in de vraag en niet in request_hash), zodat een gescripte fout per poging te richten is
-def corrections_from(findings: Sequence[QAResult], *, brief: Mapping[str, Any], checks: Standard) -> list[dict]
+def corrections_from(findings: Sequence[QAResult], *, brief: Mapping[str, Any], checks: Standard,
+                     cover_checks: Standard) -> list[dict]
     # [{slot, text, question}] (Engels), ernstigste eerst: elke blokkerende vraag één opdracht, alleen uit bevindingen
 def detail_tiles(data: bytes, *, max_side: int = 2576) -> tuple[ImageInput, ...]
     # het afgedrukte deel in vakken op volle resolutie (label "DETAIL:<rij>,<kolom>"), voor controles met
@@ -1766,6 +1806,9 @@ def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> Job
 | `review JOB --approve\|--changes --reviewer NAAM [--comment TYPE:ID:TEKST ...] --fingerprint F` | `submit_review` |
 | `outputs JOB` | `job_outputs` met paden van de PDF's |
 | `resume JOB --actor NAAM --reason TEKST` | `resume_job` |
+| `decide JOB --kind SOORT --actor NAAM --reason TEKST [--data JSON]` | `decide`; zonder `--kind` toont hij welke beslissing er wacht en met welke opdracht je die neemt (ook het gezinsportret) |
+| `budget JOB --project EURO\|--job EURO --actor NAAM --reason TEKST` | het budget van het project of van de productie, via `decide` en `backend.production` |
+| `masters list\|import\|release\|retire …` | de merkmasters (`backend.references`) en de kamerplaten (`backend.rooms`); vrijgeven vraagt altijd een naam |
 | algemeen: `--data-dir PAD` | zet `KINDERBOEK_DATA_DIR` voor deze aanroep |
 
 ### 4.11 Lab en demo (LAB, T14)
@@ -1781,7 +1824,12 @@ def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> Job
 `kinderboek.demo_production` (T14): `main(argv: Sequence[str] | None = None) -> int`; `python -m
 kinderboek.demo_production [--profile sophie] [--data-dir PAD]` maakt in een (nieuwe of opgegeven) datamap een
 volledige mockproductie tot `awaiting_human_review` en drukt job_id, de paden van de review-PDF en het manifest, en
-de waarschuwing dat alles MOCK is.
+de waarschuwing dat alles MOCK is. Bij het gezinsportret stopt hij en zegt hij hoe je verder gaat; met
+`--approve-as NAAM` gaat hij door onder die naam (de engine verzint nooit een naam).
+
+`kinderboek.orchestrator.trials` (PROEF): `main(argv: Sequence[str] | None = None) -> int`; `python -m
+kinderboek.orchestrator.trials plate|checker|series` (§18.16): de proefplaat bij twee diensten, de proef van de
+controleur en de testreeks. Live weigert hij met één lijst van wat nog ontbreekt.
 
 ### 4.12 Standaard V2 (V2-STD, V2-KERN, V2-BEELD, V2-OPM; ronde 5a)
 
@@ -2239,7 +2287,8 @@ mock, is niet bewezen (§8.4).
       stap, dus ook de nieuwste documenten), dan `start_run` en meteen `complete_run('succeeded', outputs=<die van
       die uitvoering> + {"reused_from_run_id": id})`. Geen handler, geen aanroep, de afhankelijke stappen blijven zoals
       ze zijn. Komt een oudere invoer terug (A → B → A), dan draait de stap gewoon; de gateway hergebruikt dan de
-      antwoorden uit het grootboek (zelfde sleutel en vraag), dus zonder nieuwe betaalde aanroep.
+      antwoorden uit het grootboek (zelfde sleutel en vraag), dus zonder nieuwe betaalde aanroep. Alleen een beeld
+      wordt dan wel opnieuw gemaakt: een nieuwe poging krijgt altijd een nieuw nummer (§6.3 punt 1).
    7. `run = start_run(step.id, input_fingerprint=fp, inputs=[r.as_list() for r in refs],
       job_config_id=latest_config(job_id).id, runner=name)`; `ctx.gateway = gateway_factory(backend, job,
       config_version, step, run)` (standaard `engine.gateway.make_gateway`, EF).
@@ -2338,7 +2387,7 @@ eindigt `succeeded` met `outputs = {"selected_image_id": null, "correction_reque
 geeft `stale = (("prompt_compile", X),)`. De runner neemt dan eerst `prompt_compile X` (vroeger in `PIPELINE`),
 daarna `scene_art X` opnieuw; poging k telt binnen het venster hierboven; bij k > `max_image_attempts`: `blocked`
 `visual_qa_not_passed`. Vóór elke import zoekt de stap `find_image_for_call(call_id)`: een hergebruikt antwoord uit
-het grootboek (ook bij A → B → A) geeft zo het bestaande beeld terug, met zijn status. Geeft de dienst bij een
+het grootboek (na een onderbreking) geeft zo het bestaande beeld terug, met zijn status. Geeft de dienst bij een
 andere aanroep een bestand dat al bij X hoort, dan weigert de beeldservice de import (A7); de stap eindigt `failed`
 met die melding, nooit met het oude beeld. Na het kiezen sluit `scene_art X` de open automatische issues van de mislukte pogingen
 (`QAService.resolve_superseded_issues`, eigen transactie, bij een herhaling opnieuw). `comparative_qa` en `layout`
@@ -2357,7 +2406,16 @@ heeft. `storyboard` zet de stappen van vervallen scènes op `skipped` en maakt z
 Voor elke `text`/`image`/`vision(request, role=…, purpose=…, sequence=…)` binnen één uitvoering:
 
 1. `key = idempotency_key(project_id, step_key, scope, purpose, sequence)`, `h = request_hash(request)`. Een stap
-   die dezelfde vraag bewust opnieuw stelt (een nieuwe beeldpoging), geeft een ander `sequence` (de poging).
+   die dezelfde vraag bewust opnieuw stelt, geeft een ander `sequence`:
+   - **bij een beeld** 1 plus het aantal beelden van deze scope in dit project dat al een `image_qa_report` heeft. Een
+     nieuwe poging geeft zo altijd een nieuw beeld, ook als een mens twee keer precies hetzelfde vraagt; na een
+     onderbreking is het nummer nog hetzelfde en komt het betaalde antwoord terug;
+   - **bij elke andere vraag** `ctx.sequence_base()` plus een eigen nummer onder de 100 (de versie, de ronde, de
+     lezing). De basis is 100 keer het aantal besluiten `retry` van een mens over deze stap in dit project die vielen
+     nadat de inhoud was afgekeurd (`status_reason` = `editorial_not_passed`, `visual_qa_not_passed` of
+     `book_check_failed`). Zonder die basis kreeg de stap na zo'n besluit het afgekeurde antwoord weer uit het
+     grootboek. Een `retry` na een storing telt niet mee: wat al betaald is, blijft bruikbaar. De twee lezingen van een
+     beeld (1 en 2) hebben geen basis nodig: een ander beeld is een andere vraag.
 2. Eerder geweigerd: `ledger.was_rejected(project_id, h)` → `ProviderRejected`; geen rij, geen aanroep.
 3. Hergebruik: `ledger.find_reusable(project_id, key, h, is_mock=<modus>, models=<primair en reserve>)` →
    `GatewayResult(reused=True)` met het antwoord uit het grootboek (een beeld via `response_image`, dat de hash
@@ -2503,7 +2561,7 @@ de productie- en projectstatus. Elk besluit opent voor die stap een nieuw venste
 | `approve_paid_calls` | live, niet `running`, niet afgerond; er is een projectbudget | nieuwe versie met `paid_calls_approved_by = actor`; bij `paid_calls_disabled`: `reset_step` + `queued` |
 | `set_price_cap` | `blocked` `needs_human_decision`, `cause = 'price_unknown'` | `data = {role, max_price_micros}`: nieuwe versie met `roles.<rol>.max_price_micros`; `reset_step` + `queued` (het plafond telt niet in de vingerafdruk). `test_decisions.py::test_set_price_cap_unblocks_price_unknown` (O1) |
 | `accept_provisional_standards` | live, niet afgerond | nieuwe versie met `config.provisional_standards_accepted_by = actor`; bij `cause = 'provisional_standards'` `reset_step` + `queued`. Een uitzondering op spec 02 §8.7 (D25, O-25): reviewpakket, Lab en elke review- en released-PDF dragen "Gemaakt met voorlopige standaarden", en `final` kan dan niet (N11) |
-| `retry` | `blocked` met `provider_unavailable`, `provider_needs_human`, `internal_error`, `book_check_failed`, `master_missing`, `credentials_missing`, `paid_calls_disabled`, `editorial_not_passed`, `visual_qa_not_passed` | `reset_step` van de geblokkeerde stap + `queued`, met een nieuw venster; geweigerd bij `provider_rejected` ("een geweigerde vraag wordt nooit opnieuw gestuurd; pas de invoer aan of stop") |
+| `retry` | `blocked` met `provider_unavailable`, `provider_needs_human`, `internal_error`, `book_check_failed`, `master_missing`, `credentials_missing`, `paid_calls_disabled`, `editorial_not_passed`, `visual_qa_not_passed` | `reset_step` van de geblokkeerde stap + `queued`, met een nieuw venster en, als de inhoud was afgekeurd, nieuwe vraagnummers (§6.3 punt 1); geweigerd bij `provider_rejected` ("een geweigerde vraag wordt nooit opnieuw gestuurd; pas de invoer aan of stop"). `data.step_key` en `data.scope` mogen ontbreken: het besluit legt dan de stap uit `status_detail` vast. `data.note` (mag leeg) gaat als extra opdracht mee in de volgende vraag van `story_concept`, `manuscript`, `storyboard` of `layout`; bij `scene_art` is dat `data.brief_change` (§18.9) |
 | `accept_findings` | `blocked` `editorial_not_passed` of `visual_qa_not_passed` | `data = {step_key, scope, image_id?, items: [{result_id, label}]}`, `label` = `accepted` of `false_positive`; alle blokkerende uitkomsten van die poging horen erbij; een `critical` (blocker) alleen als `false_positive` (VR-02). Per uitkomst een `qa_labels`-rij; het gekoppelde issue → `wont_fix` (accepted) of `withdrawn` (false_positive) met de reden; bij een beeld een menselijke `reviews`-rij `approved` (reviewer = actor), zodat het afgekeurde beeld gekozen mag worden (A7); `reset_step` + `queued`. De stap beoordeelt dan de laatste poging opnieuw met `passes`/`choose(waived=…)`, zonder aanroep en zonder nieuwe controle: hij leest de bestaande uitkomsten en schrijft geen nieuwe `qa_results`, `reviews` of issues voor die poging (anders is de menselijke `approved` niet meer de laatste beoordeling, A7). `test_illustration.py::test_accept_findings_selects_rejected_attempt` (E-ART), `test_scenarios_review.py::test_visual_override_then_final_not_blocked_by_issue` (T14) |
 | `resolve_open_decision` | `needs_input` `brief_open_decision`; `blocked` `needs_human_decision` met `cause` `stop_human` of `theme_doubt`; `blocked` `sensitive_content` | `data = {step_key, scope, answers}` (bij `theme_doubt`: `answers.choice` = `accept` of `revise`, plus `note`); de stap neemt het besluit als invoer; `reset_step` + `queued`. Een vraag aan de ouder (`clarification_needed`) wordt beantwoord met een nieuwe intakeversie, niet hier |
 | `choose_cover` | `awaiting_human_review` | `data.image_id` = een kaftkandidaat van dit project zonder blokkerende bevinding en zonder bezwaar van `images.rejected_file_problem` (N12); `layout` `stale`; productie `queued` |
@@ -4030,8 +4088,9 @@ blijven leesbaar; er komt geen omzetting van 1.1 naar 1.2, want dan zou het syst
 
 ### 18.3 Intake en personalisatie (E-IN)
 
-**De regels van `intake_rules@1.2`.** ‘Leeg’ = geen inhoudelijk antwoord (`not_answered`, `unknown`), tenzij het
-contract die toestand bij dat veld als antwoord noemt (`design_freely`, `nothing_noticed`).
+**De regels van `intake_rules@1.2`.** ‘Leeg’ = een toestand die in het contract `counts_as_answer: false` heeft
+(`not_answered`, `unknown`, `not_applicable`), behalve `unknown` bij een veld met `unknown_counts`. Een veld waarvan de
+voorwaarde (`ask_when`) niet geldt, is nooit leeg: het is niet gevraagd.
 
 | Regel | In 1.2 | Gevolg |
 |---|---|---|
@@ -4042,17 +4101,18 @@ contract die toestand bij dat veld als antwoord noemt (`design_freely`, `nothing
 | IV-05 | baby op komst en `child_informed` leeg | STOP-VRAAG |
 | IV-06 | `sibling_kind` leeg; of `multiple_or_other` | STOP-VRAAG; of STOP-MENS zonder ‘toch doorgaan’ |
 | IV-07 | vervalt: `usage_moment` bestaat niet meer; de regel staat er met `status: "retired"` en de reden | — |
-| IV-08 | geen persoonskaart; een kaart zonder `relation` of `called_by_child`; `relation = other` zonder `role`; een huisdier zonder `species`, of `other` zonder `role` | STOP-VRAAG |
+| IV-08 | geen persoonskaart, of geen volwassene bij de kaarten; een kaart zonder `relation` of `called_by_child`; `relation = other` zonder `role`; een huisdier zonder `species`, of `other` zonder `role` | STOP-VRAAG |
 | IV-09 | `parent_goal` leeg, of `other` zonder eigen woorden | geen vraag: het boek krijgt geen ouderdoel en het systeem vult er geen in (niet-verplicht, Standaard V2 deel 12) |
 | IV-10 | de route (hieronder) | de route, of STOP-VRAAG, of STOP-MENS |
 | IV-11 | een dubbelzinnige wens in `must_include` of `must_avoid` zonder bevestigde uitleg | STOP-VRAAG: leg de uitleg voor |
-| IV-12 | ‘merkt er niks van’ naast een ander gevoel bij `child_feelings` | MARKEER `conflict`: geen van beide is een feit |
-| IV-13 | een veld met het uiterlijk van het kind, van een persoon of van het huisdier dat het contract verplicht noemt, is leeg | STOP-VRAAG: één vraag per figuur, met alle lege velden: kies uit de plaatjes (bij het kind mag ook ‘kies maar voor ons’) |
+| IV-12 | ‘merkt er niks van’ naast een ander gevoel bij `child_feelings` | STOP-VRAAG: de antwoorden botsen (poort 1 van Standaard V2) |
+| IV-13 | een veld met het uiterlijk van het kind, van een persoon of van het huisdier dat het contract verplicht noemt, is leeg | STOP-VRAAG: één vraag per figuur, met alle lege velden: kies uit de plaatjes (bij het kind mag ook ‘kies maar voor ons’). De haarkleur telt niet bij een kaal hoofd of een hoofddoek |
 | IV-14 | gevoelige of onveilige vrije tekst | STOP-MENS (`sensitive_content`) |
 | IV-15 | geen geldige bevestiging van het overzicht | geen productie |
 | IV-16 | ander profiel of niet de nieuwste versie | weigeren |
 | IV-17 | `no_book_may_tell` samen met `around_birth`; of de baby is geboren en iemand staat op zwanger | STOP-VRAAG |
 | IV-18 | nieuw: het minimum voor een verhaal (`minimum_for_story` van het contract) | STOP-VRAAG |
+| IV-19 | nieuw: een ander veld dat het contract verplicht noemt en waar geen regel hierboven over gaat, is leeg (bijvoorbeeld de maand van de geboorte, of met wie het bijzondere moment is) | STOP-VRAAG: één vraag met alles wat nog ontbreekt |
 
 - IV-18: vraag 9 (`special_moment`), vraag 10 (`interests`) en minstens één van 11, 12 of 14. Weet het kind het nog
   niet, dan telt `parent_expected_reaction` als antwoord 14; alleen een knop bij gevoelens telt niet, want daar komt
@@ -4063,6 +4123,8 @@ contract die toestand bij dat veld als antwoord noemt (`design_freely`, `nothing
 - Welke velden verplicht zijn, leest E-IN uit het contract (`required`, `ask_when`), nooit uit een eigen lijst met
   namen. Vult een ouder bij een kaart de bril of het gezichtshaar niet in en is dat veld niet verplicht, dan kiest
   code ‘geen’ (`chosen_by: engine`); de ouder ziet het op het gezinsportret.
+- De stap zet bij elke persoonskaart `adult` (waar of niet waar). Volwassen zijn moeder, vader, oma, opa, tante, oom en
+  ‘iemand anders’; broer en zus niet. De lijst staat in `intake_rules@1.2` (voorstel).
 - ‘Zonder toch doorgaan’: voor een tweeling of een andere leeftijd maakt het systeem geen automatisch boek. Een
   besluit `resolve_open_decision` verandert daar niets aan; de melding zegt dat, en noemt de twee uitwegen (annuleren
   of een verbeterde vragenlijst). Doorgaan (`answers = {"<regel>": "proceed"}`) kan een mens alleen bij IV-10 en
@@ -4083,16 +4145,20 @@ contract die toestand bij dat veld als antwoord noemt (`design_freely`, `nothing
 Bij `no_parents_tell_first` staat in de route `parents_tell_first: true`: het boek gaat ervan uit dat het kind het
 weet bij het voorlezen, en de brief zegt dat de ouders het eerst zelf vertellen.
 
-**`personalization_analysis`** krijgt in plaats van `usage_route` en `family`:
+**`personalization_analysis`** krijgt in plaats van `usage_route` en `family` (en `child` krijgt `length` erbij: de
+richtwaarden van zijn leeftijd, letterlijk uit `length_profiles@0.2`, zodat de brief ze niet opzoekt):
 
 ```json
-{"route": {"key": "waiting", "label": "Wachten", "reason": "…", "questions": [5], "parents_tell_first": false},
+{"child": {"name": "Lucas", "age": 3, "age_profile": "age_3",
+           "length": {"words_total": [200, 320], "longest_sentence": 12, "words_per_plate": [25, 40]}},
+ "route": {"key": "waiting", "label": "Wachten", "reason": "…", "questions": [5], "parents_tell_first": false},
  "figures": [{"figure_id": "person:mama", "kind": "person", "called": "mama", "relation": "mother", "pregnant": true,
-              "fact_ids": ["…"], "relation_label": "moeder",
+              "fact_ids": ["…"], "relation_label": "moeder", "adult": true,
               "appearance": [{"field": "hair_color", "key": "brown", "label": "bruin", "chosen_by": "parent", "reason": ""}],
-              "image_words": "a woman with brown hair in a bun, light skin, no glasses"}],
+              "image_words": "a woman with brown hair in a bun, light skin, no glasses, visibly pregnant"}],
  "toy": {"thing_id": "toy", "called": "Beer", "label": "bruine beer", "fact_ids": ["…"], "image_words": "a brown cuddly bear"},
- "minimum": {"special_moment": true, "interests": true, "one_of": ["laughs_about", "catchphrase"]}}
+ "minimum": {"special_moment": true, "interests": true, "one_of": ["laughs_about", "catchphrase"]},
+ "exclusions": [{"fact_id": "F031", "kind": "hard", "text": "Niet over het ziekenhuis praten.", "words": ["ziekenhuis"]}]}
 ```
 
 - `kind` = `child`, `person`, `pet` of `baby`. De baby staat er alleen in als hij geboren is. Wie niet op vraag 7
@@ -4102,7 +4168,13 @@ weet bij het voorlezen, en de brief zegt dat de ouders het eerst zelf vertellen.
   beeldopdrachten, zodat een later pakket het contract niet nodig heeft.
 - `image_words` bouwt code uit de vaste Engelse woorden van het contract (`image_words`), in een vaste volgorde. Vrije
   tekst van een ouder komt er nooit in. De woorden voor een relatie (`a man`, `an older woman`) en voor de baby staan
-  in `personalization_rules@0.3`.
+  in `personalization_rules@0.3`. Is ‘zwanger’ aangevinkt, dan eindigen ze met de vaste woorden voor een dikke buik uit
+  dezelfde standaard (`visibly pregnant`). Dat is de enige plek waar een beeldopdracht iets over een zwangere buik zegt.
+- **Wat niet mag** (`exclusions[]`, spec 02 §7.10): per wens uit `must_avoid` de soort en de woorden. `hard` = ‘noem X
+  niet’, `measure` = ‘niet te veel X’, `tone` = ‘niet te spannend’. De vraag van IV-11 geeft per wens ook de soort en de
+  woorden; `intake_validate` legt ze vast en de analyse neemt ze over. Code neemt alleen een woord over dat letterlijk in
+  de tekst van de ouder staat, en een soort die niet klopt, telt als `hard`. Zonder woord toetst alleen de feitenlezer
+  (H4). De brief geeft ze door aan de schrijver, de lezers, het storyboard en de kaft.
 - **‘Kies maar voor ons’** kiest code, altijd op dezelfde manier: (1) hetzelfde veld van de eerste persoonskaart, als
   die keuze ook in de lijst van deze figuur staat; anders (2) `sha256(source + ":" + external_id + ":" + veld)` modulo
   de lengte van de lijst. `chosen_by` is dan `engine` en `reason` zegt waarom. Zo krijgen het portret en elke plaat
@@ -4137,10 +4209,15 @@ krijgt `card_frame`:
   kijkt; speelt niet mee. `baby_joins_in`: lacht en pakt iets vast (voorstel; een jeugdverpleegkundige kijkt het één
   keer na).
 - **Merken.** De tekst en de kaart gebruiken de soortnaam: ‘bouwblokjes’, ‘een programma op tv’. De lijst met
-  merkwoorden en hun soortnaam staat in `editorial@1.1` (`brand_words`, door mensen bijgehouden). De brief bewaart wat
-  de ouder schreef en zet de soortnaam ernaast. Staat een merkwoord letterlijk in `must_include`, dan wil de ouder het
-  misschien echt terugzien: dat is een open beslissing voor een mens (`brief_open_decision`).
-- `resolve_open_decision` blijft bestaan voor een open beslissing in de brief.
+  merkwoorden en hun soortnaam staat in `editorial@1.1` (`brand_words`, door mensen bijgehouden). Het feit bewaart wat
+  de ouder schreef; `story_brief.brands[{fact_id, word, plain, use}]` zet de soortnaam ernaast. `use` is `plain`, tenzij
+  een mens `keep` koos. Een merkwoord met `keep` is in de tekst geen bevinding. Staat een merkwoord letterlijk in
+  `must_include`, dan wil de ouder het misschien echt terugzien: dat is een open beslissing voor een mens.
+- **Een open beslissing** staat in `story_brief.open_decisions[{key, question, options[{key, label}], answer, decided_by,
+  reason}]`, bijvoorbeeld `key = "brand:<woord>"` met de keuzes `keep` en `plain`. Is er een zonder antwoord, dan eindigt de
+  stap `waiting_input` met reden `brief_open_decision` en dezelfde vragen in `status_detail`. Het antwoord is
+  `resolve_open_decision` met `answers = {"brand:<woord>": "plain"}`; een antwoord op een vraag die er niet is, weigert de
+  stap met een duidelijke melding.
 
 **De Story Bible uit 1.2** (`personalization_fields`; vervangt de tabel van §5.8):
 
@@ -4161,6 +4238,11 @@ Wat geen veld heeft (kleding, bijzonder moment, humor, zinnetje, wat helpt, wat 
 met herkomst naar de brief. Elke figuur van `figures[]` wordt een `character` (de baby alleen als hij geboren is).
 `field_destinations` in `story_brief@0.2` noemt elke sleutel van `intake_contract@1.2`.
 
+**Wat een mens wijzigt, blijft.** De stap begint bij de huidige versie van een onderdeel en vult alleen zijn eigen
+velden. Is een eigen veld het laatst door een mens veranderd (`created_by` van die versie begint niet met `engine:`), dan
+blijft die waarde staan en noemt de stap het verschil met de vragenlijst (`outputs.kept_by_human`). Niets wordt
+stilletjes teruggezet.
+
 **De kaart**, één vorm voor de schrijver, de controles, de lezer en het Lab:
 
 ```json
@@ -4172,11 +4254,15 @@ met herkomst naar de brief. Elke figuur van `figures[]` wordt een `character` (d
  "adult_comes": {"who": "person:mama", "text": "…", "sources": ["F021"]},
  "joke": {"text": "…", "spreads": [1, 4, 8], "sources": ["F015"]},
  "ending": {"image": "…", "last_sentence": "…", "sources": ["fictitious"]},
- "things": [{"thing_id": "thing:1", "name": "auto's", "words": "a set of four small wooden toy cars", "count": 4, "sources": ["F013"]}],
+ "things": [{"thing_id": "thing:1", "name": "auto's", "words": "a set of four small wooden toy cars", "count": 4, "small": true,
+             "sources": ["F013"]}],
  "personal_details": ["F013", "F015"],
  "pages": [{"spread_no": 1, "room": "living_room", "view": "whole", "distance": "far", "light": "day",
-            "who": ["child", "person:mama"], "things": ["thing:1"], "action": "…", "feeling": "…", "hook": "…"}]}
+            "who": ["child", "person:mama"], "things": ["thing:1"], "baby": "", "action": "…", "feeling": "…", "hook": "…"}]}
 ```
+
+`small` = past in de mond van een baby; de schrijver zegt het, bij twijfel `true`. `baby` = `""` (geen baby op deze
+plaat), `awake` of `asleep`.
 
 `story_concept.content` = `{cards[], code_checks[{card_no, check, severity, detail}], reader{verdicts[{card_no, joke,
 baby_role, fits_rooms, reason}], choice, reason}, chosen, plates[{spread_no, plate_key, reason}], available[],
@@ -4194,8 +4280,9 @@ similarity[{card_no, project_id, overlap}], compared_with, rounds}`. Elk oordeel
 3. `card_problems` per kaart (code): de vorm en acht bladzijden; de route van de brief; elke bron bestaat; `moment`
    rust op een antwoord van vraag 9, 10, 14 of 15; `adult_comes.who` is een volwassene van vraag 7; de grap op drie
    verschillende bladzijden; hooguit 3 persoonlijke details, 4 dingen (met de knuffel) en 4 figuren per bladzijde;
-   geen baby als figuur voor de geboorte; de kamers kunnen (`choose_views` zonder problemen); geen verboden zin; twee
-   platen achter elkaar met dezelfde kijkhoek hebben niet dezelfde handeling.
+   de kamers kunnen (`choose_views` zonder problemen), en daarna per bladzijde `plate_problems` (§18.5) met de kijkhoek
+   die code koos: zo valt een kaart af waarin de baby slaapt op een plaat zonder bedje; geen verboden zin; twee platen
+   achter elkaar met dezelfde kijkhoek hebben niet dezelfde handeling.
 4. **Lijkt het te veel op een eerder boek?** Alleen code: de woorden van de kaart (zonder namen en stopwoorden) naast
    de gekozen kaart van elk ander project van dezelfde soort (mock of live) waarvan een productie is goedgekeurd.
    Boven de drempel valt de kaart af. De drempel is een HYPOTHESE in `story_concept@1.1`. In mock is het alleen een
@@ -4212,12 +4299,23 @@ similarity[{card_no, project_id, overlap}], compared_with, rounds}`. Elk oordeel
 ### 18.5 Het manuscript (E-STORY1 en E-STORY2)
 
 - `manuscript.spreads[]` = `{spread_no, text, no_text_reason, image_requirement, emphasis[{text, kind}],
-  plate{plate_key, room, view, distance, light, who[], things[], action, hook}}`. De schrijver levert `text`,
-  `emphasis`, `who`, `things`, `action` en `hook`. `plate_key`, `room`, `view`, `distance` en `light` zet code erin,
-  uit `story_concept.plates`; de schrijver kan ze niet wijzigen. `things[]` van de gekozen kaart gaat ongewijzigd mee
-  op het hoogste niveau van het manuscript.
+  plate{plate_key, room, view, distance, light, who[], things[], baby, action, hook}}`. De schrijver levert `text`,
+  `emphasis`, `who`, `things`, `baby`, `action` en `hook`. `plate_key`, `room`, `view`, `distance` en `light` zet code
+  erin, uit `story_concept.plates`; de schrijver kan ze niet wijzigen. `things[]` van de gekozen kaart gaat ongewijzigd
+  mee op het hoogste niveau van het manuscript.
+- **Wie en wat er op een plaat staat**, toetst één functie (`plate_problems`), voor de kaart, de tekst (`code_checks`,
+  blokkerend) en een `brief_change`: elke figuur en elk ding bestaat en staat er één keer; hooguit 4 figuren; `baby` is
+  gevuld als de baby in `who` staat en anders leeg; geen baby voor de geboorte; `asleep` alleen in een kijkhoek met een
+  vlak `cot`.
 - `manuscript_lock.spreads[]` neemt `emphasis` en `plate` over en `manuscript_lock.things` de dingen. Het storyboard
-  en de opmaak lezen alleen de vergrendeling, nooit de kaart.
+  en de opmaak lezen alleen de vergrendeling, nooit de kaart. Verschilt `plate{}` van dezelfde bladzijde in de vorige
+  vergrendeling, dan telt die bladzijde in `impact.change_kinds` minstens als `action`, ook als de lezer `wording` zei:
+  dat rekent `build_lock` uit. Het storyboard vraagt die brief dan opnieuw (§5.9).
+- **Vergrendelen na een besluit van een mens.** Wat een mens aanvaardde of onterecht noemde, en `accept` bij twijfel over
+  het thema, geeft `waived_findings` als lijst. De labels en dat besluit zijn invoer van `manuscript_lock`; `passes`
+  telt die bevindingen niet meer mee en de vergrendeling bewaart de lijst in `waived[{finding_id, label, actor,
+  reason}]`. Elke rij in `qa_results` over de tekst heeft daarom `evidence.finding_id` (bij een codecontrole
+  `code:<check>:<bladzijde>`).
 - **Vorm:** altijd precies 8 verhaalplaten met tekst (`manuscript_form@1.0`: platen zonder tekst staan uit); gekrulde
   tekens zoals in Standaard V2: ‘Kijk!’, auto’s, ’s avonds. Een taalmodel schrijft vaak rechte tekens. Daarom zet
   E-STORY2 ze met `tidy_quotes` om vóórdat een versie wordt vastgelegd, dus vóór elke controle; daarna verandert er
@@ -4270,7 +4368,7 @@ geen versie).
 | Taak | Antwoord |
 |---|---|
 | `facts_reading` | `hard[{rule, verdict, spread_no, quote, why}]` met elke regel één keer: `H1` … `H5`, `N1` (beschamen), `N2` (liefde als beloning), `N3` (beloofde oplossing of medische claim); `criteria[{criterion: 5, verdict, passages[]}]`; `pl_checks[{rule, verdict, why}]`; `findings[]`; `image_requirements[{spread_no, text}]` |
-| `fresh_reading` | `about`, `child_wants`, `laugh_places[{spread_no, quote}]`, `stumbles[{spread_no, quote, why}]`, `parts[{part, verdict, spread_no, quote}]` met elk onderdeel 1 … 6 één keer; `criteria[]` voor 1, 2, 3, 4 en 6; `findings[]` |
+| `fresh_reading` | `about`, `child_wants`, `laugh_places[{spread_no, quote}]`, `stumbles[{spread_no, quote, why, severity}]`, `explaining[{spread_no, quote}]` (elke zin die uitlegt in plaats van laat zien), `parts[{part, verdict, spread_no, quote}]` met elk onderdeel 1 … 6 één keer; `criteria[]` voor 1, 2, 3, 4 en 6; `findings[]` |
 | `theme_test` | `what_changes`, `outcome`, `passages[]`, `why` (het thema en de vervanging, ‘een nieuwe hond’, zet code erbij) |
 | `followup_reading` | `previous_findings[{finding_id, outcome, why}]`, `change_kinds[{spread_no, kind, element}]` |
 
@@ -4283,15 +4381,18 @@ geen versie).
   ‘weet niet’ worden een bevinding (hieronder). Een vorige blokkerende bevinding die `partly` of `not` is, staat weer
   open met haar oude nummer. `outcome` en `revision_scope` rekent code uit.
 - **‘Weet niet’ is nee.** Een harde regel (`H1` … `H5`, `N1` … `N3`) met `no` of `unknown` is een `blocker`. Een
-  onderdeel met `no` of `unknown`, een criterium `insufficient` of `unknown`, minder dan drie lachplekken op
-  verschillende bladzijden, geen antwoord op ‘wat wil het kind’, en `decorative` of `doubt` worden een bevinding van
-  minstens `major`. `passes` kijkt alleen naar bevindingen; er is geen totaalscore.
+  onderdeel met `no` of `unknown`, een criterium `insufficient` of `unknown`, een PL-toets met `no` of `unknown`, minder
+  dan drie lachplekken op verschillende bladzijden, meer dan één zin uitleg op een bladzijde, geen antwoord op ‘wat wil
+  het kind’, en `decorative` of `doubt` worden een bevinding van minstens `major`. Een haperende zin krijgt de ernst die
+  de lezer geeft: `major` of `polish`. `passes` kijkt alleen naar bevindingen; er is geen totaalscore.
 - **Terug naar de schrijver:** alleen de bladzijden met een blokkerende bevinding; een bevinding over het hele verhaal
   (te weinig lachplekken, thema) wijst de lezer aan op de bladzijden waar het moet gebeuren, anders gaan alle
-  bladzijden terug. Na de derde versie: is er alleen nog `doubt` over het thema, dan `blocked` `needs_human_decision`
+  bladzijden terug. Na de derde versie sinds de laatste vergrendeling of het laatste besluit van een mens over deze stap
+  (wat later is): is er alleen nog `doubt` over het thema, dan `blocked` `needs_human_decision`
   met `cause = 'theme_doubt'`; anders `editorial_not_passed`.
 - `qa_results` en `findings[].subject`: de onderwerpen van §5.6, met erbij `N1` … `N3`, `laugh_places`, `child_wants`,
-  `stumble`, `part:1` … `part:6`, `forbidden_phrase`, `brand`, `names`, `text_fits` en `emphasis`.
+  `stumble`, `explaining`, `pl_check`, `part:1` … `part:6`, `forbidden_phrase`, `brand`, `names`, `plate`, `text_fits` en
+  `emphasis`.
 
 ### 18.6 Het storyboard (E-VIS1)
 
@@ -4299,16 +4400,22 @@ geen versie).
   uit de vergrendeling. Het model krijgt per bladzijde de tekst, de plaat, de vlakken (`paint_zones`) en plekken
   (`spots`) van die kijkhoek met hun sleutels, en de vorige brief.
 - `storyboard.content` krijgt erbij: `outfits[{figure_id, words, pyjama_words, sources[]}]` (Engels), `things[]` (uit
-  de vergrendeling) en `plates[{scene_id, plate_key, zones[]}]`. De kleren worden één keer bedacht en blijven daarna
+  de vergrendeling) en `plates[{scene_id, plate_key, zones[], who[], things[], baby}]`: de vergrendelde plaat plus wat een
+  mens daarna vroeg. Een brief wordt altijd aan dit item getoetst. De kleren worden één keer bedacht en blijven daarna
   gelijk; bij het kind volgen ze vraag 4 (`clothing`). Een later storyboard vraagt ze alleen opnieuw voor een nieuwe
-  figuur of na een opmerking over de kleren.
+  figuur of na een opmerking over de kleren (`about = "clothes"`, §18.8 en §18.12).
+- **Hoe iemand eruitziet en wat hij op deze plaat draagt, zet code in de brief**, nooit het model: `words` =
+  `figures[].image_words`, letterlijk; `outfit` = de Engelse woorden bij `clothing`. `book` geeft `outfits[].words`,
+  `pyjama` geeft `outfits[].pyjama_words`, en `sleeping_bag` geeft de vaste woorden uit `storyboard@0.2`; die laatste
+  geldt alleen en altijd voor een slapende baby. De kaft (`cover_brief.figures[]`) en het portret (`reference_plan`)
+  krijgen dezelfde velden. De beeldopdracht en de controle gebruiken alleen `words` en `outfit`, nooit `name`.
 - **De scènebrief** (`scene_brief@scene:N`), waar hij afwijkt van §5.3:
 
 ```json
 {"plate": {"plate_key": "LIVING-ROOM-WHOLE-DAY", "room": "living_room", "view": "whole", "distance": "far", "light": "day"},
  "time_and_location": {"entity_id": 7, "name": "Woonkamer", "time_of_day": "day"},
- "characters_and_poses": [{"figure_id": "child", "entity_id": 3, "name": "Noah", "zone": "rug", "clothing": "book",
-    "action": "…", "emotion": "…", "body_language": "…", "gaze": "…", "asleep": false}],
+ "characters_and_poses": [{"figure_id": "child", "entity_id": 3, "name": "Noah", "adult": false, "words": "…", "zone": "rug",
+    "clothing": "book", "outfit": "…", "action": "…", "emotion": "…", "body_language": "…", "gaze": "…", "asleep": false}],
  "out_of_frame": [{"figure_id": "person:papa", "reason": "…"}],
  "framing": {"distance": "far", "angle": "…", "composition": "…"},
  "props": [{"thing_id": "thing:1", "entity_id": 9, "name": "auto's", "words": "…", "count": 3, "zone": "rug", "role": "…", "origin_spread": 1}],
@@ -4320,20 +4427,24 @@ geen versie).
   vervalt. De vrije tekst (handeling, houding, blik, compositie) is Engels; `summary_nl` is Nederlands en gaat naar
   `scene_versions.illustration_brief`.
 - **`brief_checks`** (code), naast wat uit §5.3 blijft gelden: elke `zone` bestaat in deze kijkhoek; elke figuur en
-  elk ding van de vergrendelde plaat staat erop en niemand anders; hooguit 4 figuren; elk ding uit de lijst van het
-  boek; één handeling per figuur; `clothing` is `book` of `pyjama`; geen baby voor de geboorte; geen dikke buik zonder
-  vinkje; **veilig slapen:** slaapt de baby, dan op de rug, in een slaapzak, alleen, in het eigen bedje (vlak met
-  `cot`), met geen enkel ding in dat vlak; geen klein ding in het vlak van de baby.
+  elk ding van het plaat-item staat erop en niemand anders; hooguit 4 figuren; elk ding uit de lijst van het
+  boek; één handeling per figuur; `clothing` is `book` of `pyjama`, en `sleeping_bag` alleen en altijd bij een slapende
+  baby; `asleep` is gelijk aan het plaat-item; geen baby voor de geboorte; geen woord over een zwangere buik in de vrije
+  tekst (die woorden zet code). Een ding van deze plaat onder de kleren, zoals de bal van Lucas, mag: dat is spelen.
+  **Veilig slapen:** slaapt de baby, dan op de rug, in een slaapzak, alleen, in het eigen bedje (het vlak `cot`), met
+  geen enkel ding in dat vlak; geen klein ding (`small`) in het vlak van de baby, wakker of slapend.
 - **`book_checks`** (code, over alle acht): `view_problems` (hooguit 2 kamers, 3 zonder kamer, 3 keer dezelfde
   kijkhoek achter elkaar), en bij dezelfde kijkhoek achter elkaar een andere handeling; hooguit 4 dingen in het boek;
   de kleren gelijk. Dit vervangt de oude eis dat de camera altijd verschilt.
 - **Een andere kamer na een opmerking van een mens** (`brief_change`): het model mag voor die bladzijde een wens geven
   (`view_wish`); code kiest met `choose_views`, met de zeven andere platen als vaste keuze, en weigert wat de grenzen
-  breekt. De nieuwe plaat staat dan in de scènebrief en in `storyboard.plates`; de vergrendeling verandert niet.
+  breekt. Vraagt de mens om een ander gezinslid of een ander ding, dan mag het model voor die bladzijde ook `who` en
+  `things` geven, uit het gezin en de dingen van het boek; `plate_problems` keurt ze. Het nieuwe plaat-item staat in
+  `storyboard.plates`; de vergrendeling verandert niet.
 - **Entiteiten:** per gebruikte kamer één `location` (Nederlands label, `room` in de notities) en per ding één
   `object`. Er komen geen locatiebeelden per project meer.
-- **De kaft:** `cover_brief@cover` heeft de velden van spec 03 §7.3, met `figures[]`, `things[]` en `clothing` zoals
-  hierboven. Titel en ondertitel staan erin voor de opmaak en voor de controle, niet voor de beeldopdracht.
+- **De kaft:** `cover_brief@cover` heeft de velden van spec 03 §7.3, met `figures[{figure_id, adult, words, clothing,
+  outfit, …}]` en `things[]` zoals hierboven. Titel en ondertitel staan erin voor de opmaak en voor de controle, niet voor de beeldopdracht.
 - `used_zones(brief, view)` geeft de vlakken en plekken die op deze plaat gebruikt worden. Daaruit maakt `build_mask`
   het masker; de compiler en `scene_art` gebruiken allebei deze ene functie.
 
@@ -4352,9 +4463,9 @@ geen versie).
 | P01 titel, P02 bladzijdenummer, P11 verhaaltekst | **vervallen.** Titels, nummers en Nederlandse zinnen in een beeldopdracht lokken letters in beeld uit. De tekst gaat wel naar de controleur (vraag 11) |
 | P03 | de geordende voorbeelden (`reference_roles@0.2`), elk met één zin waar het voor dient |
 | P04 | leeftijd, wat de baby kan of dat hij er nog niet is |
-| P05 | wie, waar (de Engelse woorden van het vlak), één handeling, houding, blik, dingen met hun aantal, afstand en compositie |
+| P05 | wie (`words`), in welke kleren (`outfit`), waar (de Engelse woorden van het vlak), één handeling, houding, blik, dingen met hun aantal, afstand en compositie |
 | P06 | wat er anders is dan op de vorige plaat; eerste plaat: `NONE (FIRST PLATE)` |
-| P07 | wat gelijk blijft: gezichten, kleren en maten van het portret, de dingen van de vorige plaat op hun plek |
+| P07 | wat gelijk blijft: gezichten, haar, bril en maten van het portret, de kleren die hierboven staan, de dingen van de vorige plaat op hun plek |
 | P08 | de Engelse beschrijving van de kijkhoek uit `rooms@0.1` |
 | P09 ornament, P10 tekstmodus | **vervallen:** altijd geen ornament en nooit letters; dat staat al in het stijlblok |
 | P12 | wat niet mag, uit `negatives` en de vaste zinnen voor veilig slapen als de baby op de plaat staat |
@@ -4362,6 +4473,27 @@ geen versie).
 - De regel ‘de prompt bevat de vergrendelde tekst letterlijk’ uit §5.2 vervalt. Ervoor in de plaats: geen enkele zin
   van het verhaal, de titel of een naam tussen aanhalingstekens staat in een beeldopdracht
   (`test_prompt_contains_no_story_text`). De exacte tekst controleert de opmaak (§5.2, de andere rijen).
+- **Geen namen.** Een figuur heet in een beeldopdracht naar zijn vaste Engelse woorden (`the child`, `the woman with brown
+  hair in a bun`), nooit naar zijn naam. Dat lokt geen letters uit, en de naam van een kind gaat zo niet naar een
+  beelddienst.
+- **Eén poort voor alle vrije tekst** die een model of een mens aan een opdracht toevoegt (handeling, houding, blik,
+  compositie, kleren, de woorden voor een ding, een correctie, `evidence.fix` van de kijker): Engels, zonder
+  aanhalingstekens, zonder een stuk van het verhaal of de titel, zonder merk en zonder naam uit het gezin. Een tekst van
+  minder dan vier woorden (een korte titel, een naam, een merk) wordt als geheel gezocht, een langere per vier woorden
+  achter elkaar. Een naam telt als heel woord met zijn hoofdletter: “Bunny” wordt geweigerd, “a cuddly bunny” niet. De
+  woordenlijst waaraan code een Nederlandse zin herkent, staat in `prompt_template@2.0`.
+  Wat er niet door komt, is bij een brief een bevinding van `brief_checks` en bij het samenstellen een
+  `PromptCompileError`; er wordt nooit stilletjes iets weggelaten. De poort is één functie (`free_text_problems`), en
+  elke `compile_*` houdt aan het eind de hele opdracht nog eens naast `never_in_prompt`. Titel, teksten en namen leest de
+  stap alleen voor deze poort; ze staan niet in haar invoer, want ze veranderen geen opdracht (§18.14).
+- **Een correctie die terugkomt.** Vraagt een latere poging om precies dezelfde correctie, dan staat zij één keer in de
+  opdracht en telt `prompt_manifest.corrections[]` in `times` hoe vaak zij is gevraagd. Zo verschilt het manifest en komt
+  er echt een nieuwe poging; zonder die telling zou de runner `scene_art` overslaan als ‘niets veranderd’.
+- **Een opmerking van een mens** (een reden bij het portret, een opmerking bij een beeld) is Nederlands en gaat nooit
+  letterlijk naar de schilder. `image_note` vraagt de rol `storyboard` om er één tot drie korte Engelse opdrachten van te
+  maken, elk met een vak, en haalt het antwoord door dezelfde poort. De woorden van de mens blijven ernaast bewaard. In
+  mock is het antwoord één vaste Engelse zin met de eerste acht tekens van de sha256 van de opmerking: een andere
+  opmerking geeft zo een andere opdracht.
 - **Gevolg:** een andere titel of een andere formulering verandert geen enkele beeldopdracht. Het beeld blijft dan
   staan (dit beantwoordt O-22 en D26). `prompt_manifest.spread.spread_sha256` verandert wel; `scene_art` stelt daarom
   de vragen van §18.10 opnieuw met de nieuwe tekst, zonder nieuw beeld. Alleen een ‘nee’ geeft een nieuwe poging.
@@ -4373,8 +4505,9 @@ geen versie).
 - **Volgorde van de voorbeelden:** de basis is altijd beeld 1 en gaat als `base_image` mee, niet nog eens als los
   voorbeeld (ze staat in `manifest.plate`, niet in `manifest.references`). De losse voorbeelden tellen door vanaf
   beeld 2: portret, stijl, opmaak, dingen op deze plaat, vorige goede plaat. Zonder basis (kaft, voorwerp) telt het
-  eerste voorbeeld als beeld 1. Van de stijlvoorbeelden kiest code het juiste voor ver of dichtbij, zoals
-  `style_profile@0.1` zegt.
+  eerste voorbeeld als beeld 1. Er zijn twee stijlvoorbeelden, elk een eigen master: `VIS-S02` (Noah pagina 1) voor een
+  hele kamer en `VIS-S03` (Noah pagina 3) voor dichterbij. Code kiest er één met `distance` van de kijkhoek; de kaft
+  gebruikt dichterbij.
 - **De kaft** (`cover_prompt@0.2`): 1:1, zonder basisplaat, met het portret en de dingen als voorbeeld, zonder
   letters, zonder de zin over de lege linkerkant, met rust bovenin voor de titel.
 - **Portret en voorwerpen** (`reference_prompt@0.2`): zie §18.8.
@@ -4385,13 +4518,15 @@ geen versie).
 
 1. Kiest per gebruikte `plate_key` de plaat: live de vrijgegeven versie (`resolve_plate`), in mock een proefkamer die
    als referentie `MOCK-<plate_key>` (rol `location`, `is_mock = 1`) wordt bewaard. Masters in mock: `MOCK-VIS-S02`,
-   `MOCK-VIS-L02`. Ontbreekt er live een master of een plaat, dan `blocked` `master_missing` met precies welke, vóór
-   het eerste betaalde beeld.
+   `MOCK-VIS-S03`, `MOCK-VIS-L02`. Elke plaat wordt hier gemeten met `paper_problems` (vraag 3 en 5: links leeg, de kleur
+   van het papier). Die zone schildert niemand: zakt de kamerplaat daar zelf, dan zakt elke poging. Ontbreekt er live een
+   master of een plaat, of zakt een plaat, dan `blocked` `master_missing` met precies welke en waarom, vóór het eerste
+   betaalde beeld.
 2. `reference_plan.references`: eerst per ding `OBJECT-TOY` en `OBJECT-1` … `OBJECT-4` (rol `object`, 1:1, 1K), dan
    `FAMILY-PORTRAIT` (rol `character`, 2:1, de maat van de platen). Losse bladen per personage vervallen: het portret
    toont iedereen van top tot teen.
 3. `reference_plan.plates[{plate_key, sha256, is_mock, scene_ids[]}]`. Het item van het portret heeft ook `plate_key`
-   (`NONE-PAPER-DAY`), `figures[{figure_id, words, outfit}]` van links naar rechts en `names[]`. De nummers van de
+   (`NONE-PAPER-DAY`), `figures[{figure_id, adult, words, outfit}]` van links naar rechts en `names[]`. De nummers van de
    gebruikte platen en masters staan in `sources` van het document, niet in de inhoud.
 
 **Volgorde.** De runner doet de voorwerpen eerst en het portret als laatste; `ref:FAMILY-PORTRAIT` hangt af van alle
@@ -4407,6 +4542,9 @@ als een plaat (§18.9). Iedereen van top tot teen, in de kleren van `storyboard.
 het kind en het huisdier erbij. De baby alleen als hij geboren is, in de armen van de eerste persoon. Volgorde van
 links naar rechts, door code: eerste persoonskaart, de baby, het kind, tweede en derde persoonskaart, het huisdier.
 `names[]` volgt die volgorde met de aanspreeknamen; heeft de knuffel een naam, dan staat er “Lucas met Beer”.
+De engine geeft het portret nooit een status (§17.5): het blijft `candidate`, ook na een mislukte poging, want dan komt
+er een nieuwe versie. Alleen een mens zet het op `approved` of `rejected`. Een voorwerp krijgt wel `provisional` of
+`rejected` van de engine.
 
 **Wachten op een mens.** Is het portret door de controle, dan eindigt de stap `waiting_input` en wordt de productie
 `needs_input` met reden `brief_open_decision` (de sleutel blijft, want de database kent alleen deze; het label wordt
@@ -4420,27 +4558,38 @@ links naar rechts, door code: eerste persoonskaart, de baby, het kind, tweede en
 
 Het antwoord is `decide(kind="resolve_open_decision", actor=<een mens>, reason=…, data={"step_key": "references",
 "scope": "ref:FAMILY-PORTRAIT", "answers": {"choice": "approve" | "change", "reference_id": 41, "note": "…",
-"change_refs": ["OBJECT-TOY"]}})`, in één transactie (O1):
+"about": "image" | "clothes" | "looks", "change_refs": ["OBJECT-TOY"]}})`, in één transactie (O1):
 
 - `approve`: het portret **en** de genoemde voorwerpen worden `approved` door die mens (`set_reference_status_in`), de
   stap terug naar de start, de productie `queued`. De stap loopt nog één keer, ziet de goedkeuring en is klaar zonder
-  aanroep.
+  aanroep. Dat geldt alleen zolang de opdracht dezelfde is: elke versie bewaart in `generation_settings["plan_sha256"]`
+  de sha256 van haar plan-item en van de voorwerpen die zij toont. Is een van die twee veranderd (andere kleren, een
+  andere knuffel), dan telt de oude goedkeuring niet en komt er een nieuw portret.
 - `change`: een reden (`note`) is verplicht. Staan er `change_refs`, dan worden die voorwerpen `rejected` en hun
-  stappen verouderd; anders wordt het portret `rejected`. De volgende poging krijgt de reden als extra opdracht. Er
-  begint een nieuw venster van 3 pogingen.
+  stappen verouderd; anders wordt het portret `rejected`. `about` zegt waar het over gaat:
+  - `image` (als er niets staat): hoe het beeld getekend is. De volgende poging krijgt de reden als extra opdracht, in
+    het Engels (`image_note`, §18.7).
+  - `clothes`: andere kleren. Dan veroudert ook `storyboard`: dat neemt het besluit als invoer, bedenkt de kleren
+    opnieuw, en daarna volgen het plan en het portret. Zo dragen het portret en elke plaat hetzelfde.
+  - `looks`: ander haar, een andere huid of een andere bril dan in de vragenlijst staat. Dat wordt geweigerd met de
+    melding dat er een verbeterde vragenlijst nodig is; die antwoorden zijn de vaste woorden voor elke plaat.
+  Er begint een nieuw venster van 3 pogingen.
 - Geweigerd: een ander `reference_id` dan het portret dat nu ligt (iemand anders was eerder), een naam die met
-  `engine:` begint, `change` zonder reden, `change_refs` bij `approve`.
+  `engine:` begint, `change` zonder reden, `change_refs` bij `approve`, `about` bij `approve` of samen met `change_refs`.
 
 De invoer van `ref:K` bevat daarom ook de besluiten die K raken: bij het portret alle besluiten voor deze scope, de
 status van het geldende portret en de voorwerpen; bij een voorwerp alleen de besluiten waarin het bij `change_refs`
-staat. In mock geldt hetzelfde wachtmoment: een proefproductie keurt zichzelf niet goed. De tests en de demo gebruiken
-een herkenbare voorbeeldnaam.
+staat. Ook `reference_changes` voor K uit elk `revision_plan` van deze productie horen erbij (§18.12). Een versie geeft
+antwoord op zo'n verzoek als haar `generation_settings["answers_change"]` het nummer van dat document heeft; een oudere
+versie geldt dan niet meer, ook niet als een mens haar eerder goedkeurde. In mock geldt hetzelfde wachtmoment: een
+proefproductie keurt zichzelf niet goed. De tests en de demo gebruiken een herkenbare voorbeeldnaam.
 
 ### 18.9 Eén plaat maken (E-ART)
 
 1. `prompt_manifest` van X lezen; de plaat ophalen (`resolve_plate`) en het vlak nog eens opbouwen (`used_zones`,
-   `build_mask`). Kloppen de sha256 van de plaat en van het masker niet met het manifest, dan is het manifest oud:
-   `stale` voor `prompt_compile X`, geen aanroep. Daarna `base_image(plaat, maat)`.
+   `build_mask`). Is de kamerplaat een andere dan in het manifest of is zij ingetrokken, dan is het plan oud: `stale` voor
+   `references ''`, geen aanroep. Klopt alleen het masker niet, dan `stale` voor `prompt_compile X`, ook zonder aanroep.
+   Daarna `base_image(plaat, maat)`.
 2. `ImageRequest(task="scene_art", prompt, references, aspect_ratio="2:1", image_size, base_image, mask)` naar de rol
    `illustrator`.
 3. `paste_back(basis, antwoord, masker)`. Alleen het **teruggeplakte** PNG-bestand wordt een beeld van het project;
@@ -4454,13 +4603,20 @@ een herkenbare voorbeeldnaam.
    in `metadata["reading"]`, nooit in de vraag. Zakt de plaat al op een `critical` van de code (maat, vlak, versies),
    dan volgt er geen betaalde lezing. Bij een blokkerende bevinding wordt **elke** gevonden fout een extra opdracht
    (`corrections_from`, ernstigste eerst) en komt er een **nieuwe** plaat op dezelfde basis, via `prompt_compile X`
-   zoals in §6.2. Nooit verder schilderen op een afgekeurde plaat en die ook nooit als voorbeeld meesturen.
+   zoals in §6.2. Nooit verder schilderen op een afgekeurde plaat en die ook nooit als voorbeeld meesturen. Geeft een
+   mislukte poging geen enkele correctie (een onbruikbaar beeld, of alleen vragen zonder vak), dan verandert er niets aan
+   de opdracht; dan doet `scene_art` de volgende poging zelf, in dezelfde uitvoering. Het nummer van een poging
+   (`sequence`) volgt §6.3 punt 1. Eindigt het zo na drie keer, dan zegt de melding “de dienst gaf geen bruikbaar beeld”.
 6. Na 3 pogingen: `blocked` `visual_qa_not_passed`. Een mens kan dan opnieuw laten proberen, de bevinding aanvaarden,
    of een eenvoudiger houding vragen: `decide(kind="retry", data={"step_key", "scope", "brief_change": "…"})` maakt
    ook `storyboard` verouderd, en de tekst van `brief_change` gaat als opmerking voor die ene plaat mee (O1 legt het
    vast, E-VIS1 leest het).
 7. `PREVIOUS_SPREAD` is de gekozen plaat van de vorige bladzijde. Mock gebruikt `proof_plate` en het opschrift MOCK
    blijft staan.
+8. **Na een onderbreking** kijkt de stap eerst naar de rapporten (`image_qa_report`) die er voor dit manifest al liggen
+   sinds het laatste besluit van een mens. Slaagde er een, dan kiest hij dat beeld; vroeg de laatste om een correctie,
+   dan geeft hij die uitkomst opnieuw. Pas anders volgt de volgende poging. Zo kost een onderbreking nooit een tweede
+   beeld.
 
 **`comparative_qa`** legt de acht platen, de kaft en het portret naast elkaar (VS09): ziet iemand of iets er ergens
 anders uit zonder reden? Eén lezing; ‘weet niet’ is nee. Bijna-dubbel (QA-NEW04) vergelijkt twee platen met dezelfde
@@ -4474,16 +4630,16 @@ is `check_id` = `<code>.<vraag>` (`VS04.7`); in `qa_results` is `rule_id` de cod
 
 | Vraag | Code | Wie | Ernst | Vak van de correctie |
 |---|---|---|---|---|
-| 1 twee op één, groot genoeg voor druk | VS08 | code | critical onder 150 ppi of buiten 1,99–2,01; tot 300 ppi signaal | — |
+| 1 twee op één, groot genoeg voor druk | VS08 | code | buiten 1,99–2,01 critical; onder 150 ppi critical (in een proefproductie een signaal); tot 300 ppi signaal | — |
 | 2 niets veranderd buiten het vlak | VS03 | code | critical | — |
 | 3 links echt leeg | VS05 | code | reject | P12 |
 | 4 geen letters | LETTERS-01 | kijker (het project heeft geen tekstherkenning; dat staat erbij) | reject | P12 |
 | 5 kleur van het papier | VS05 | code | reject | P12 |
 | 6 tekst, kamer en voorbeelden zijn de goedgekeurde versies | QA-NEW06 | code | critical | — |
 | 7 precies de juiste mensen | VS04 | kijker | critical | P05 |
-| 8 gezicht, haar, bril en kleren als op het portret | VS02 | kijker | critical | P07 |
+| 8 gezicht, haar en bril als op het portret, de kleren zoals de brief ze voor deze plaat noemt (`outfit`) | VS02 | kijker | critical | P07 |
 | 9 armen, benen, vingers | VS02 | kijker, op volle grootte | critical | P12 |
-| 10 kind klein genoeg naast de ouder | VS02 | kijker | reject | P07 |
+| 10 kind klein genoeg naast een volwassene | VS02 | kijker; alleen als ze er allebei op staan | reject | P07 |
 | 11 het kind doet wat de tekst zegt | VS04 | kijker | reject | P05 |
 | 12 iedereen kijkt naar het juiste | VS04 | kijker | reject | P05 |
 | 13 juiste dingen, aantal en kleur | VS04 | kijker | reject | P05 |
@@ -4491,24 +4647,38 @@ is `check_id` = `<code>.<vraag>` (`VS04.7`); in `qa_results` is `rule_id` de cod
 | 15 veilig (bedje, klein speelgoed) | VS04 | kijker | critical | P12 |
 | 16 alles raakt de vloer, geen rand of naad | VS01 | kijker, op volle grootte | reject | P12 |
 | 17 geen gezicht of hand in de vouw of bij de rand | VS06 | kijker | reject | P05 |
-| 18 alles op zijn plek ten opzichte van de vorige plaat | VS03 | kijker; niet bij de eerste plaat | reject | P07 |
+| 18 alles op zijn plek ten opzichte van de vorige plaat | VS03 | kijker; alleen als de vorige plaat in dezelfde kamer is | reject | P07 |
 | zonder nummer: de stijl van de Noah-platen | VS01 | kijker | reject | P12 |
 | zonder nummer: het licht past bij dag of avond | VS07 | kijker | reject | P12 |
 
 VS09 (hele boek), VS10 (na een correctie is niets anders stukgegaan, code) en QA-NEW01, 02, 04 en 05 blijven zoals ze
 zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen ornament.
 
-- **Twee keer, los van elkaar.** De twaalf vragen voor de kijker en de twee zonder nummer gaan in twee aparte
-  aanroepen met een eigen `sequence`. De kijker krijgt het beeld, de basis, het portret, de voorbeelden, de vorige
-  plaat, de Nederlandse tekst en de scènebrief. Hij hoort nooit dat dit een nieuwe poging is, wat er gerepareerd is of
-  wat de andere lezing vond (een test zoekt daarnaar in de vraag).
+- **Twee keer, los van elkaar.** De dertien vragen voor de kijker (4 en 7 tot en met 18) en de twee zonder nummer gaan
+  samen in één aanroep. Die aanroep wordt twee keer gedaan, met een eigen `sequence` (1 en 2). De kijker krijgt het
+  beeld, de basis, het portret, de voorbeelden, de vorige plaat, de Nederlandse tekst en de scènebrief. Hij hoort nooit
+  dat dit een nieuwe poging is, wat er gerepareerd is of wat de andere lezing vond (een test zoekt daarnaar in de
+  vraag).
 - **‘Weet niet’ is nee.** Een vraag is goed als **beide** lezingen `pass` geven met zekerheid `medium` of `high`. Is
   er één `fail`, dan is het een bevinding met de ernst van de tabel. Is er één `not_executable` of één `pass` met
   zekerheid `low`, dan ook, met `evidence.unknown = true` en de tekst “De controle weet het niet zeker”.
 - **Geen `not_executable`.** Zo'n uitkomst houdt de goedkeuring van de engine tegen (`core/qa.py`), en zonder oordeel
-  komt een beeld niet in een vrijgegeven boek. Een vraag die niet van toepassing is (vraag 18 bij de eerste plaat),
-  wordt daarom niet gesteld en krijgt geen uitkomst; het rapport noemt haar in `skipped[{question, reason}]`. Kan een
-  vraag die wél hoort niet gesteld worden (een voorbeeld ontbreekt), dan is dat een fout in de keten en stopt de stap.
+  komt een beeld niet in een vrijgegeven boek. Een vraag die niet van toepassing is, wordt daarom niet gesteld en krijgt
+  geen uitkomst; het rapport noemt haar in `skipped[{question, reason}]` (`skipped_questions`). Per vraag staat in de
+  standaard wanneer zij hoort (`applies_when`), en code beslist dat uit de brief: `always`; `child_and_adult` (vraag 10);
+  `same_room_as_previous` (vraag 18: dezelfde kamer als de vorige plaat, en niet op papier). De redenen zijn vaste
+  sleutels: `first_plate`, `other_room`, `no_room`, `no_child_and_adult`. De andere vragen zijn zo gesteld dat er altijd
+  een antwoord is, ook op papier en ook zonder dingen of baby: 13 vraagt ook of er geen ander verhaalspul op staat, 15 of
+  er iets onveiligs te zien is, 16 of iedereen op de vloer of, op papier, op een eigen zachte schaduw staat. Vraag 18 gaat
+  over wat op allebei de platen te zien is; wat er maar op één staat, telt niet. Kan een vraag die wél hoort niet gesteld
+  worden (een voorbeeld ontbreekt), dan is dat een fout in de keten en stopt de stap.
+- **Vraag 6** vergelijkt wat het manifest gebruikte met wat nu geldt: de vergrendelde tekst, de kamerplaat, de masters,
+  het portret en de voorwerpen. Bij het portret zelf tellen de geldende voorwerpen met status `provisional`: een mens
+  keurt ze pas samen met het portret goed. De vorige plaat (`PREVIOUS_SPREAD`) telt niet mee, want die mag later nog
+  wisselen (§6.2).
+- **Eén fout per vraag.** `core/qa.py` voegt bevindingen nu samen per code; dan zou vraag 13 in de fout van vraag 7
+  verdwijnen. E-VQA maakt de sleutel van een fout daar `<code>.<vraag>` als `evidence.question` gevuld is (een oude
+  bevinding zonder vraag houdt haar code). Verder verandert `core/qa.py` niet.
 - **Wat de kijker teruggeeft:** `observed` is één Nederlandse zin (voor de mens) en bij `fail` is `reason` één Engelse
   zin: wat de volgende poging anders moet doen; die komt in `evidence.fix`. `corrections_from` maakt per vraag een
   correctie uit de vaste Engelse zin in de standaard plus `evidence.fix`; ontbreekt die, dan geldt alleen de vaste zin.
@@ -4516,13 +4686,15 @@ zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen or
   `critical` is de twee losse lezingen. E-REF (portret, voorwerpen) en E-ART (platen, kaft) roepen haar aan; ze bouwt
   zelf de context uit de brief en de verhaaltekst en slaat niets op. `metadata` (doel, poging, lezing) dient alleen de
   mock en het logboek: een echte adapter stuurt haar nooit mee (SV2).
-- **Per soort beeld** (`applies_to`): een plaat krijgt alles; het portret 1–7, 9, 10, 13, 15, 17, de stijl, en ‘ziet
-  iedereen eruit zoals gekozen’ (code VS02, tegen `image_words` en de kleren, met de volgorde van links naar rechts);
-  een voorwerp 4, 5, 13 en de stijl; de kaft 4, 7–10, 13–15, de stijl en `cover_checks@0.2`.
+- **Per soort beeld** (`applies_to`): een plaat krijgt alles; het portret 1–7, 9, 10, 13–17, de stijl, en ‘ziet
+  iedereen eruit zoals gekozen’ (code VS02, tegen `words` en `outfit`, met de volgorde van links naar rechts);
+  een voorwerp 4, 5, 13 en de stijl; de kaft 4, 7–10, 13–15, de stijl en `cover_checks@0.2` (met een eigen vraag voor 1
+  op 1 en groot genoeg voor druk).
 - **Drempels** (allemaal `HYPOTHESE`, gelijk aan de keurmethode van de eigenaar): papier = middelste kleur van de
   linker 6%; tekstvak niet leeg = verschil met het papier groter dan 40; veranderd = verschil groter dan 24.
-- De controleur is pas te vertrouwen als hij de bekende fouten vindt. Dat toetst T14 met de afgekeurde Noah-platen, en
-  met een echt model pas na een goedgekeurd budget.
+- De controleur is pas te vertrouwen als hij de bekende fouten vindt. Dat toetst PROEF (§18.16) met de afgekeurde
+  Noah-platen, en met een echt model pas na een goedgekeurd budget. Tot dan is `visual_checks` voorlopig en zegt het
+  reviewpakket dat (§18.11).
 
 ### 18.11 Het boek (E-BOOK)
 
@@ -4535,21 +4707,22 @@ zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen or
 | portret en namen | het goedgekeurde `FAMILY-PORTRAIT` en `names[]` van dat item in `reference_plan` |
 | 8 platen | de gekozen beelden |
 | ‘Zoek mee’ en ‘Samen praten’ | uit het vergrendelde verhaal (hieronder) |
-| colofon | de tekst uit `page_plan@0.2` (voorstel, tot de eigenaar er een geeft) |
+| colofon | de tekst uit `taxonomy.V2_BOOK_LAYOUT` (voorstel, tot de eigenaar er een geeft) |
 | kaft | het besluit van een mens, anders het voorstel van `scene_art cover` |
 
 **‘Zoek mee’ en ‘Samen praten’** (`back_pages@0.1`):
 
 1. Eén vraag aan de rol `writer` (`back_pages`) met de vergrendelde tekst, per plaat wat er volgens de scènebrief op
    staat, en de vaste dingen van de kamer. Antwoord: 7 zoekdingen (`{text, spread_no, what}`), 4 of 5 vragen en één
-   tekenopdracht.
-2. `back_page_problems` (code): elk zoekding staat op die plaat; vijf verschillende dingen van minstens drie platen;
-   vragen eindigen op een vraagteken; geen verboden zin, geen belofte, geen nieuwe feiten of namen; de lengte past.
-   Eén keer opnieuw met de redenen.
-3. Eén vraag aan de rol `vision` (`search_places`): waar staat dit op de plaat? Het antwoord heeft `region = {"x",
-   "y"}` (deel van de plaat). Alleen `pass` met zekerheid `medium` of `high`, en alleen een plek binnen de
-   geschilderde vlakken of een vaste plek van de kamer. De eerste vijf die kloppen, komen in het boek. Zijn het er
-   minder, dan één keer nieuwe zoekdingen; daarna `blocked` `book_check_failed`.
+   tekenopdracht. `what` = `{kind, ref}`: `thing` (een `thing_id`), `figure` (een `figure_id`), `clothing` (iets wat die
+   figuur draagt) of `room` (een vast ding van de kamer, de regel uit `rooms@0.1`).
+2. `back_page_problems` (code): elk zoekding staat op die plaat; vragen eindigen op een vraagteken; geen verboden zin,
+   geen belofte, geen nieuwe feiten of namen; de lengte past. Eén keer opnieuw met de redenen.
+3. Eén vraag aan de rol `vision` (`search_places`): waar staat dit op de plaat? Het antwoord heeft `region` in de
+   vaste vorm (§4.5); het midden daarvan, als deel van de plaat, wordt `x` en `y` van het zoekding. Alleen `pass` met
+   zekerheid `medium` of `high`, en alleen een midden binnen de geschilderde vlakken of op een vaste plek van de
+   kamer. De eerste vijf die kloppen en samen aan de regel voldoen (vijf verschillende `what`, van minstens drie
+   platen), komen in het boek. Zijn die er niet, dan één keer nieuwe zoekdingen; daarna `blocked` `book_check_failed`.
 4. Een opmerking van een mens over deze bladzijden (`layout_changes` met `part`) gaat als extra opdracht mee. De rest
    van het boek verandert niet.
 5. Alles wat gevraagd, afgekeurd en gekozen is, staat in het document `page_plan` (`back_pages`), met de zwakste basis
@@ -4559,7 +4732,9 @@ zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen or
 plaat `changed_outside = 0` heeft, en de exacte tekst van alle pagina's met tekst. **`await_review`**:
 `review_package` krijgt `human_checks[{key, text}]`: ‘hardop voorlezen’ (de eerste 50 boeken), ‘zoekpagina en
 praatpagina kloppen’, ‘het hele boek is precies deze versie’, en bij een kind met de aanspreekvorm ‘die’, ‘alleen de
-naam’ of anders: ‘let op hoe er over [naam] wordt gesproken’ (deel 12, antwoord 10 bij specificatie 02). Een vraag met
+naam’ of anders: ‘let op hoe er over [naam] wordt gesproken’ (deel 12, antwoord 10 bij specificatie 02). Zolang
+`visual_checks` voorlopig is, staat er ook: ‘de automatische beeldcontrole is nog niet getest met de bekende fouten; kijk
+zelf naar elke plaat’ (`checker_unproven`). Een vraag met
 ‘weet niet’ die een mens heeft aanvaard, staat er met naam en reden bij. **`release`** verandert niet.
 
 ### 18.12 Feedback (E-FB)
@@ -4568,7 +4743,13 @@ naam’ of anders: ‘let op hoe er over [naam] wordt gesproken’ (deel 12, ant
   portret of van een voorwerp, of een algemene opmerking die uitdrukkelijk zegt dat iemand in het **hele** boek
   verkeerd is. Eerste stap die opnieuw loopt: `references ref:<KEY>`; daarna het wachtmoment, en daarna alle platen,
   want die gebruiken het portret. Bij twijfel kiest het systeem deze route nooit: `image_only` of `brief_change` gaat
-  voor, want dit is de duurste weg. De melding noemt hoeveel beelden er opnieuw gemaakt worden.
+  voor, want dit is de duurste weg. De melding noemt hoeveel beelden er opnieuw gemaakt worden. De stap verandert zelf
+  geen status van een voorbeeld: het verzoek staat in `reference_changes`, en `ref:<KEY>` maakt een nieuwe versie die weer
+  op een mens wacht. Gaat de opmerking over de kleren van iemand in het hele boek (`about = "clothes"`), dan begint het bij
+  `storyboard`. Gaat zij over haar, huid of bril zoals die in de vragenlijst staan (`about = "looks"`), dan eindigt de stap
+  `waiting_input` met `clarification_needed`: dat kan alleen met een verbeterde vragenlijst.
+- Bij de routes `image_only`, `cover_image` en `portrait` maakt `image_note` (§18.7) van de opmerking de Engelse opdracht;
+  `revision_plan` bewaart beide: `text` (Engels, voor de schilder) en `comment` (de woorden van de mens).
 - `brief_change` mag een andere kamer of kijkhoek vragen (§18.6). `layout_changes[]` krijgt `part`: `search`, `talk`,
   `colophon`, `dedication` of `""`.
 - Een opmerking over de kamer zelf (“de bank hoort groen”) is van klasse `system`: de kamerplaat geldt voor alle
@@ -4582,22 +4763,23 @@ naam’ of anders: ‘let op hoe er over [naam] wordt gesproken’ (deel 12, ant
 
 | Document | Verandering |
 |---|---|
-| `intake_normalized` | erbij: `route{}` |
-| `personalization_analysis` | `route`, `figures[]`, `toy`, `minimum` in plaats van `usage_route` en `family` |
-| `story_brief` | erbij: `card_frame` |
+| `intake_normalized` | erbij: `route{}`, `exclusions[]`, en `adult` bij elke persoonskaart |
+| `personalization_analysis` | `route`, `figures[]`, `toy`, `minimum`, `exclusions[]` in plaats van `usage_route` en `family`; `child` met `length{}` |
+| `story_brief` | erbij: `card_frame`, `brands[]`, `exclusions[]` (overgenomen); `open_decisions[]` met de vorm van §18.4 |
 | `story_concept` | nieuwe vorm (§18.4) |
 | `manuscript` | per spread erbij: `emphasis[]`, `plate{}`; op het hoogste niveau `things[]` |
-| `manuscript_lock` | per spread erbij: `emphasis[]`, `plate{}`; op het hoogste niveau `things[]` |
+| `manuscript_lock` | per spread erbij: `emphasis[]`, `plate{}`; op het hoogste niveau `things[]` en `waived[{finding_id, label, actor, reason}]` |
 | `editorial_review` | erbij: `facts_reading{}`, `fresh_reading{}`; `previous_findings` en `change_kinds` komen uit `followup_reading` |
 | `storyboard` | erbij: `outfits[]`, `things[]`, `plates[]` |
 | `scene_brief`, `cover_brief` | §18.6; `differs_from` en `views` vervallen |
 | `reference_plan` | `references[{ref_key, role, kind ('object' of 'portrait'), thing_id, entity_id, words, count, aspect_ratio, image_size, reason}]`, het portret ook met `plate_key`, `figures[]` en `names[]`; erbij: `plates[]`; `views` vervalt |
-| `prompt_manifest` | erbij: `plate{}`, `style{}`; `slots` zonder P01, P02, P09, P10 en P11; `crop` is leeg bij 2:1 |
+| `prompt_manifest` | erbij: `plate{}`, `style{}`; `corrections[{slot, text, question, times}]`; `slots` zonder P01, P02, P09, P10 en P11; `crop` is leeg bij 2:1 |
 | `image_qa_report` | `corrections[{slot, text, question}]` in plaats van `correction`; erbij: `skipped[{question, reason}]`; ook voor het portret en de voorwerpen |
 | `comparative_qa_report` | `send_back[].corrections[]` in plaats van `send_back[].correction` |
 | `page_plan` | altijd 24 pagina's; erbij: `back_pages{search[], rejected[], talk{}, attempts}` |
 | `review_package` | erbij: `human_checks[]`, `portrait{image_id, approved_by, approved_at}`, `objects[{ref_key, image_id}]`, `route` |
-| `revision_plan` | `layout_changes[{part, comment}]`; `font_size` vervalt (de maten liggen vast); erbij: `reference_changes[{ref_key, comment}]` |
+| `revision_plan` | `layout_changes[{part, comment}]`; `font_size` vervalt (de maten liggen vast); `corrections[]` ook met `comment`; erbij: `reference_changes[{ref_key, about, comment, corrections[{slot, text}]}]` |
+| `human_decision` | erbij: `status_reason` (§2.3); bij `retry` mag `data.note` of `data.brief_change`, bij het portret `answers.about` (§18.8) |
 
 De regel van §5.4 blijft: een correctie hoort bij de brief waarop zij is gemaakt (`brief_sha256`); verandert de brief,
 dan vervalt zij.
@@ -4608,15 +4790,18 @@ dan vervalt zij.
 |---|---|
 | `intake_validate` | `intake_contract@1.2`, `intake_rules@1.2`; verder als §6.2 |
 | `personalization` | ook `intake_contract` en de identiteit van de inzending (voor ‘kies maar voor ons’) |
-| `story_concept` | ook `rooms`, `editorial` (verboden zinnen, merkwoorden), `roles.editor`. De beschikbare kamerplaten en de kaarten van eerdere boeken staan er **niet** in, wel in het document: een nieuwe kamerplaat of een nieuw boek maakt een lopend verhaal niet verouderd |
+| `story_brief` | ook `editorial` (merkwoorden) |
+| `story_concept` | ook `rooms`, `editorial` (verboden zinnen, merkwoorden), `roles.editor`; besluiten `retry` over deze stap. De beschikbare kamerplaten en de kaarten van eerdere boeken staan er **niet** in, wel in het document: een nieuwe kamerplaat of een nieuw boek maakt een lopend verhaal niet verouderd |
 | `manuscript` | geen drukspecificatie en geen opmaak meer: de maten van V2 liggen vast, dus de engineversie (soort `engine`) in plaats daarvan; ook `rooms` |
-| `storyboard` | ook `personalization_analysis.figures` (deel), `rooms`, `style_profile`; besluiten `retry` met `brief_change`; geen `prompt_template` |
+| `manuscript_lock` | ook de labels `false_positive`/`accepted` bij uitkomsten van `manuscript` en het besluit bij twijfel over het thema |
+| `storyboard` | ook uit `personalization_analysis` (deel): `figures`, `route`, `toy`, `exclusions` en het antwoord op vraag 4; `rooms`, `style_profile`, `editorial` (merkwoorden) en `prompt_template` (de poort voor vrije tekst); besluiten `retry` over deze stap, `retry` met `brief_change`, en `change` over kleren; `reference_changes` over kleren |
 | `references ''` | ook `rooms`, `style_profile`; live de vrijgegeven kamerplaten van de gebruikte sleutels |
-| `references ref:K` | ook `roles.vision`, `visual_checks`, `style_profile`, `rooms` (portret); de besluiten die K raken (§18.8); bij het portret de geldende voorwerpen en hun status en de status van het portret zelf |
-| `prompt_compile X` | ook `rooms`, `style_profile`, de plaat en het portret; geen titel en geen spreadtekst als inhoud, alleen `spread_sha256` voor het manifest |
+| `references ref:K` | ook `roles.vision`, `roles.storyboard` (voor `image_note`), `visual_checks`, `style_profile`, `rooms` (portret); de besluiten en `reference_changes` die K raken (§18.8); bij het portret de geldende voorwerpen en hun status en de status van het portret zelf |
+| `prompt_compile X` | ook `rooms`, `style_profile`, de plaat en het portret; geen titel en geen spreadtekst als inhoud, alleen `spread_sha256` voor het manifest. De stap leest titel, teksten, namen en merkwoorden wel voor de poort (`never_in_prompt`): die kan een opdracht weigeren, maar verandert haar nooit |
 | `scene_art X` | ook `rooms`; de spreadtekst (deel) voor vraag 11 tot en met 13 |
-| `comparative_qa` | ook het portret |
-| `layout` | ook `roles.writer`, `roles.vision`, `back_pages`, `page_plan@0.2`, het goedgekeurde portret, de scènebriefs, vraag 18 |
+| `comparative_qa` | ook het portret; besluiten `retry` over deze stap |
+| `feedback review:N` | ook `roles.storyboard` (voor `image_note`) en `prompt_template` |
+| `layout` | ook `roles.writer`, `roles.vision`, `back_pages`, `rooms`, `page_plan@0.2`, het goedgekeurde portret, de scènebriefs, vraag 18; besluiten `retry` over deze stap |
 
 ### 18.15 Mock
 
@@ -4626,13 +4811,16 @@ dan vervalt zij.
   `fresh_reading`, `theme_test` en `followup_reading`, elk in zijn eigen vorm. `mock_storyboard` kiest alleen vlakken
   uit de lijst die hij krijgt. `mock_back_pages` en `mock_places` geven dingen die in de scènebrief staan en een plek
   midden in hun vlak.
+- **Scherpte.** Een proefproductie werkt meestal met kleine beelden; vraag 1 geeft onder 150 ppi dan een signaal. De
+  controle voor het drukken houdt te kleine beelden bij `released` wel tegen: een proefproductie tot en met `released`
+  gebruikt daarom 4K.
 - `mock_judge` antwoordt beide lezingen gelijk. Nieuwe scriptbare fouten (`services/faults.py`): `vision_unsure`
   (zekerheid `low` op de controle in `detail`, E-VQA, ronde 5), `second_reading_differs` (alleen de tweede lezing
   faalt, E-VQA), `no_laughs`, `invented_fact`, `part_missing` (het onderdeel in `detail`), `weak_cards` (E-STORY2,
   ronde 6). `paint_outside_mask` komt uit ronde 5a.
 - De taken van tekstvragen: `intake_judgement`, `story_concept`, `story_choice`, `manuscript_write`,
-  `manuscript_revise`, `facts_reading`, `fresh_reading`, `theme_test`, `followup_reading`, `storyboard`, `back_pages`,
-  `feedback_classify`. Van beeldvragen: `image_qa`, `reference_qa`, `comparative_qa`, `integral_qa` en nieuw
+  `manuscript_revise`, `facts_reading`, `fresh_reading`, `theme_test`, `followup_reading`, `storyboard`, `image_note`,
+  `back_pages`, `feedback_classify`. Van beeldvragen: `image_qa`, `reference_qa`, `comparative_qa`, `integral_qa` en nieuw
   `search_places`.
 - **Bewezen met mock:** volgorde, wachten, grenzen, terugplakken, tellen, ‘weet niet is nee’, herschrijven,
   hergebruik, exacte tekst, 24 pagina's. **Niet bewezen:** of drie kaarten echt verschillen, of de lezers een zwak
@@ -4642,9 +4830,13 @@ dan vervalt zij.
 
 | Pakket | Wat Standaard V2 toevoegt |
 |---|---|
-| SV2 | drie adapters; het masker omzetten naar wat de dienst wil; 16:9 bijsnijden naar 2:1 als de dienst geen 2:1 kent; dezelfde proefplaat met Google en OpenAI, pas na een goedgekeurd budget; prijzen opnieuw nakijken (`pricing@0.3`) |
+| SV2 | drie adapters; het masker omzetten naar wat de dienst wil; 16:9 bijsnijden naar 2:1 als de dienst geen 2:1 kent; prijzen opnieuw nakijken (`pricing@0.3`) |
 | LAB | het wachtmoment met portret en voorwerpen (goedkeuren of met reden terug), kamerplaten importeren en vrijgeven, de drie kaarten met het oordeel, de bevindingen per vraag met beide lezingen, de vragen voor de mens bij de eindcontrole, nieuwe productie met vragenlijst 1.2 |
-| T14 | een volledige proefproductie voor alle zes gezinnen (met een gemaakt geval voor `baby_joins_in`); de afgekeurde Noah-platen en Noah A en B moeten afvallen en de goedgekeurde slagen, zover code dat zonder echt model kan zien |
+| T14 | een volledige proefproductie voor alle zes gezinnen (met een gemaakt geval voor `baby_joins_in`); een generale repetitie: elke vraag van een volledige proefproductie gaat zonder netwerk langs de echte adapters |
+| PROEF (nieuw) | `python -m kinderboek.orchestrator.trials`: `plate` (dezelfde proefplaat bij Google en OpenAI), `checker` (de afgekeurde Noah-platen en Noah A en B moeten afvallen, de goedgekeurde slagen, met precies dezelfde vragen als in een boek) en `series` (1, 6 of 18 boeken; elke fout, correctie, aanroep en kostenpost geteld naast de grens van deel 7). Alles buiten de boeken om, met een eigen budget; kiezen en vrijgeven doet een mens |
+| KERN2 (nieuw) | de achterstand van de kern met migratie 0008 (§9.1): alleen extra bewaking, geen bestaande rij verandert |
+
+De volgorde: SV2 en PROEF eerst, want zonder die twee kan het echte testboek Noah niet; daarna LAB, T14 en KERN2.
 
 ### 18.17 Keuzes van de lead die de eigenaar kan omdraaien
 
@@ -4660,6 +4852,76 @@ dan vervalt zij.
    geen tekstherkenning.
 9. De volgorde van de voorbeelden, de woorden voor een relatie en hoe de baby eruitziet, zijn een voorstel van de
    lead.
+10. ‘Wij vertellen het eerst zelf’ samen met ‘rond de geboorte’ blijft een boek over de geboorte. De standaard zegt bij
+    de eerste keuze ‘route Wachten’ en bij de tweede ‘ouders kiezen dit’; de uitdrukkelijke keuze voor het boek gaat hier
+    voor. Met alleen ‘wij vertellen het eerst zelf’ en ‘het wachten’ is het altijd de route Wachten.
+11. De twee stijlvoorbeelden van de standaard (een hele kamer en dichterbij) zijn twee aparte masters, `VIS-S02` en
+    `VIS-S03`. De eigenaar geeft ze allebei vrij.
+12. Vraag 18 (alles op dezelfde plek als op de vorige plaat) wordt alleen gesteld als de vorige plaat in dezelfde kamer
+    is. In een andere kamer valt er niets te vergelijken; de kamer zelf bewaakt vraag 2.
+13. Hoe iemand eruitziet (haar, huid, vacht), is verplicht voor iedereen die in beeld komt, niet alleen voor het kind.
+    Anders verzint het systeem hoe oma eruitziet. Een bril of gezichtshaar mag leeg blijven.
+14. In een proefproductie houdt een te klein beeld de controle niet tegen; bij echte beelden wel.
+15. ‘Iemand anders’ op vraag 7 telt als volwassene: een pleegouder of oppas hoort niet te worden geweigerd.
+
+### 18.18 Elke eis van Standaard V2: wie hem maakt en wat hem bewaakt
+
+De leidraad voor de samenhangscontroles van ronde 5 tot en met 7 en de bron voor `docs/DEKKINGSMATRIX.md` (ronde 8).
+Staat er ‘mens’, dan kan software het niet bewijzen; staat er ‘budget’, dan kan het pas met echte modellen.
+
+| Deel | Eis | Pakket | Bewaakt door |
+|---|---|---|---|
+| 2 | het vaste stijlblok staat letterlijk in elke beeldopdracht | V2-STD, E-VIS1 | `test_standards_v2.py::test_style_block_is_literal`, `test_promptcompiler.py::test_style_block_literal` |
+| 2 | de stijl van de Noah-platen, zonder takje, glans of zware arcering | E-VQA, PROEF | de vraag ‘stijl’ (VS01, §18.10); of de kijker het ziet: budget, mens |
+| 2 | Noah pagina 1 is het voorbeeld voor een hele kamer, pagina 3 voor dichterbij | V2-KERN, E-VIS1 | `test_promptcompiler.py::test_style_example_by_distance` |
+| 2 | papier, letter, drie maten, marges, regels, hooguit 165 mm hoog | V2-OPM | `test_v2_layout.py::test_line_pitch_matches_the_noah_plates`, `::test_first_sentence_is_loud`, `::test_v2_refuses_other_typography` |
+| 2 | past een tekst niet, dan wordt de tekst korter, nooit de letter kleiner | V2-OPM, E-STORY1 | `test_v2_layout.py::test_too_long_text_says_how_many_lines`, `test_editorial.py::test_fit_same_verdict_as_pdf` |
+| 2 | 24 pagina's in de vaste volgorde | V2-OPM, E-BOOK | `test_v2_layout.py::test_twenty_four_pages_in_the_fixed_order`, `test_bookflow.py::test_v2_layout_from_lock_portrait_and_plates` |
+| 2 | 10 beelden per boek: kaft, portret en 8 platen | E-REF, E-ART | `test_scenarios_full.py::test_book_rules` (T14) |
+| 2 | scherp genoeg voor druk (150 ppi) | V2-OPM, E-VQA | `test_visualqa.py::test_ratio_and_resolution_measured` en de controle voor het drukken |
+| 2 | dezelfde plaat met Google en OpenAI, daarna één vaste keuze | SV2, PROEF, EF | `test_trials.py::test_plate_same_question_for_both_services`, `test_providers_registry.py::test_illustrator_supplier_never_changes`; de keuze: mens, budget |
+| 3 | elke kamerplaat één keer gemaakt; alleen een mens geeft hem vrij | V2-KERN, LAB | `test_rooms_core.py::test_only_a_human_imports_releases_and_retires`; de platen zelf: mens |
+| 3 | code kiest kamer en kijkhoek uit de lijst | V2-BEELD, E-STORY2 | `test_rooms.py::test_choose_views_keeps_every_limit`, `test_story_cards.py::test_plates_fixed_by_choose_views` |
+| 3 | schilderen binnen het vlak, de kamer terugplakken, 0 pixels ernaast of stop | V2-BEELD, E-REF, E-VQA | `test_plates.py::test_paste_back_changes_nothing_outside_the_zone`, `test_reference_engine.py::test_changed_outside_blocks`, `test_visualqa.py::test_one_changed_pixel_outside_is_critical` |
+| 3 | hooguit 2 kamers en 3 platen zonder kamer | V2-BEELD, E-VIS1 | `test_rooms.py::test_view_problems`, `test_storyboard.py::test_book_checks_limits` |
+| 3 | de eigen dingen van het kind op vaste plekken | V2-BEELD, E-VIS1 | de `spots` van `rooms@0.1`, `test_storyboard.py::test_brief_check` |
+| 4 | eerst het portret, dan een ja van de ouder, dan pas de platen | E-REF, O1 | `test_reference_engine.py::test_portrait_waits_for_a_human_also_in_mock`, `test_decisions.py::test_nobody_approves_for_a_human` |
+| 4 | dezelfde kleren in het hele boek, alleen een pyjama erbij | E-VIS1 | `test_storyboard.py::test_outfits_once_for_whole_book`, `::test_code_sets_words_and_outfit` |
+| 4 | hooguit 4 figuren per plaat; hooguit 4 spullen per boek, elk met een voorbeeld | E-VIS1, E-REF | `test_storyboard.py::test_book_checks_limits`, `test_reference_engine.py::test_at_most_four_objects` |
+| 4 | één simpele handeling per persoon | E-VIS1 | `test_storyboard.py::test_brief_check` |
+| 4 | veilig slapen; geen klein speelgoed bij de baby | E-STORY1, E-VIS1, E-VQA | `test_editorial.py::test_plate_problem`, `test_storyboard.py::test_safe_sleep`; vraag 15 |
+| 4 | mislukt is een nieuwe poging, nooit repareren; na 3 keer een mens of een eenvoudiger houding | E-ART, O1 | `test_illustration.py::test_new_attempt_starts_from_the_clean_plate`, `::test_rejected_picture_is_never_base_or_example`, `::test_attempt_limit_blocks`, `test_decisions.py::test_retry_with_brief_change_stales_storyboard` |
+| 5 | de 19 vragen, verplicht of niet, uiterlijk uit plaatjes | V2-STD | `test_standards_v2.py::test_contract_questions_match_the_standard`, `::test_picture_lists_have_labels_and_image_words` |
+| 5 | het minimum voor een verhaal, met één vriendelijke vraag | E-IN | `test_intake_rules.py::test_minimum_for_story_one_question` |
+| 5, 7 | ontbreekt een verplicht antwoord of botsen antwoorden, dan komt er een vraag en geen boek | E-IN | `test_intake_rules.py::test_every_required_field_gives_a_question`, `::test_conflicting_answers_ask` |
+| 5 | wat er van de ouder niet in mag, staat er niet in | E-IN, E-STORY1, E-STORY2 | `test_intake_rules.py::test_exclusions_only_literal_words`, `test_editorial.py::test_excluded_word_blocks`; de strekking: de feitenlezer (H4) |
+| 5 | altijd dezelfde Engelse woorden voor hoe iemand eruitziet | V2-STD, E-IN | `test_personalization.py::test_image_words_never_contain_parent_text` |
+| 5 | iets gevoeligs: een mens kijkt mee; tweeling of andere leeftijd: een mens, geen automatisch boek | E-IN | `test_intake_rules.py::test_stop_mens_blocks`, `::test_proceed_only_for_iv10_and_iv14` |
+| 5 | invullen kost 5 minuten | — | mens: nog niet getest met ouders |
+| 6 | code kiest een van de 5 routes | E-IN | `test_intake_rules.py::test_route_total_function` |
+| 6 | een dikke buik alleen met het vinkje; geen belofte over de dag of hoe de baby wordt | E-BRIEF, E-VIS1 | `test_storybrief.py::test_baby_in_book_all_combinations`, `test_storyboard.py::test_no_baby_or_belly_before_birth` |
+| 6 | de 6 onderdelen zitten er altijd in | E-STORY1, E-STORY2 | `test_editorial.py::test_unknown_is_no`; de verse lezer (§18.5) |
+| 6 | de verhaalkaart van 9 regels met een bron per regel; hooguit 3 persoonlijke details | E-BRIEF, E-STORY2 | `test_storybrief.py::test_card_frame_shape`, `::test_personal_details_at_most_three_in_question_order`, `test_story_cards.py::test_card_problem` |
+| 6 | drie ideeën, een aparte lezer kiest; te veel als een eerder boek valt af | E-STORY2 | `test_story_cards.py::test_three_cards_in_one_question`, `::test_reader_does_not_hear_what_code_found`, `::test_similarity_is_code_only_and_signal_in_mock` |
+| 6, 8 | de schrijfregels, de grappen per leeftijd, geen pratende dieren, geen lesje | E-STORY2 | letterlijk in `writer_instructions@1.1`; of het lukt: budget, mens |
+| 6 | woorden en zinnen per leeftijd als richtwaarde | E-STORY1 | `test_editorial.py::test_length_signal_never_blocks` |
+| 6 | laten zien in plaats van uitleggen: hooguit één zin uitleg per bladzijde | E-STORY1, E-STORY2 | `test_editorial.py::test_two_explaining_sentences_block`; of de lezer ze vindt: budget |
+| 6 | de controles op de tekst: code, feitenlezer, verse lezer met 3 lachplekken, themavervangingstest | E-STORY1, E-STORY2 | `test_story.py::test_all_checks_every_round`, `test_editorial.py::test_fewer_than_three_laughs_blocks`, `::test_theme_doubt_blocks_not_locked` |
+| 6 | een mens leest de eerste 50 boeken hardop voor | E-BOOK, LAB | `test_bookreview.py::test_human_checks_complete`; het lezen: mens |
+| 6 | alleen zwakke bladzijden herschrijven; na 2 keer kijkt een mens | E-STORY2 | `test_story.py::test_revision_changes_only_scoped_spreads`, `::test_three_versions_then_editorial_not_passed` |
+| 7 | geen oordeel is stop, ‘Aanpassen’ ook | V2-OPM | `test_v2_review_rule.py::test_no_verdict_blocks_release_and_final`, `::test_needs_changes_blocks` |
+| 7 | ‘weet niet’ is nee, bij tekst, plaat en het hele boek | E-STORY1, E-VQA, E-ART | `test_editorial.py::test_unknown_is_no`, `test_visualqa.py::test_unknown_is_no`, `test_illustration.py::test_comparative_unknown_is_no` |
+| 7 | de 18 vragen, twee keer los van elkaar, zonder te horen wat er is gerepareerd | E-VQA | `test_visualqa.py::test_all_18_questions_have_one_owner`, `::test_two_readings_all_combinations`, `::test_viewer_never_hears_about_attempts` |
+| 7 | alle platen naast elkaar | E-ART | `test_illustration.py::test_comparative_groups_of_four_overlap_one` |
+| 7 | vraagt een mens iets opnieuw, dan komt er echt iets nieuws en niet het oude antwoord | lead, E-REF, E-ART, E-STORY2 | `test_context.py::test_sequence_base_counts_only_content_retries`, `test_reference_engine.py::test_same_note_twice_gives_new_portrait`, `test_illustration.py::test_same_correction_twice_gives_new_attempt`, `test_story.py::test_retry_asks_again` |
+| 7 | een mens keurt precies deze versie goed | L2, E-BOOK | `test_bookflow.py::test_change_after_approval_needs_new_review` |
+| 7 | eerst de controleur testen met de bekende fouten | PROEF | `test_trials.py::test_checker_found_missed_wrongly_refused`; de uitkomst: budget |
+| 7 | een gemiste fout wordt een voorstel voor een nieuwe vraag; de eigenaar keurt de lijst goed | E-FB, LAB | `test_feedback.py::test_missed_error_becomes_candidate_question` |
+| 7 | de testreeks: 1 boek, dan 6, dan 6 keer 3, en elke fout tellen | PROEF | `test_trials.py::test_series_counts_match_by_hand`; de uitkomst: budget, mens |
+| 12 | een merk alleen als een mens dat kiest | E-BRIEF | `test_storybrief.py::test_brand_in_must_include_is_open_decision` |
+| 12 | ‘die’ of alleen de naam: extra aandacht bij de eindcontrole | E-BOOK | `test_bookreview.py::test_human_checks_complete` |
+| 12 | de nieuwe zin in Mila, bladzijde 4 | lead | `docs/specs/voorbeelden/manuscript-mila-v2.md`; versie 1 blijft bewaard |
+| 5, 6 | privacy geregeld vóór de eerste echte bestelling; het lijstje ‘wat kan een baby’ één keer laten nakijken | — | de eigenaar |
 
 ## Bijlage A. De migratie `NNNN_production_engine.sql` (pakket S0)
 

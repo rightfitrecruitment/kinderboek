@@ -1,6 +1,7 @@
 - 'Never on top of a rejected picture': after a failed attempt compare the request of the next one: same base, same mask, no rejected picture among the references, all found errors as instructions, most serious first.
 - Pasting: change one pixel outside the area in a copy of the stored picture and prove that every later check sees it; the stored picture is the pasted one, never the raw answer.
-- A stale manifest (room plate replaced, zones changed) costs no paid call and sends only that scope back.
+- A stale manifest costs no paid call: another or a retired room plate goes back to references '', only another mask goes back to prompt_compile of that scope; follow both through the real runner until the plate is painted again, without a loop.
+- The same mistake twice in a row: the correction stands once in the request, times counts to 2, the picture is a new one with a new sequence. An answer that is no usable picture: the next attempt in the same run, no more than three, and the message says that the service gave no usable picture.
 - Three attempts, then blocked; retry, accept_findings and brief_change each do what §18.9 point 6 and §6.8 say; an accepted finding selects the rejected attempt without a call and without new results; a critical finding can only be waived as a false alarm.
 - New wording of a plate: zero new pictures, two new readings; only a real 'no' starts an attempt. New title: nothing for the plates. A second run: nothing at all.
 - Resume at every point of §6.5: one picture per call, no double payment, no double findings.

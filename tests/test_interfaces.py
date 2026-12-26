@@ -52,7 +52,7 @@ ROUNDS = {
     "V2-STD": "5a", "V2-KERN": "5a", "V2-BEELD": "5a", "V2-OPM": "5a",
     "EF": "5", "E-IN": "5", "E-STORY1": "5", "E-VQA": "5", "E-VIS1": "5", "O1": "5",
     "E-BRIEF": "6", "E-STORY2": "6", "E-REF": "6", "E-ART": "6", "E-BOOK": "6", "E-FB": "6",
-    "SV2": "7", "LAB": "7", "T14": "7",
+    "SV2": "7", "PROEF": "7", "LAB": "7", "T14": "7", "KERN2": "7",
 }
 
 # Gebouwd en gemerged vóór of met deze test: hun signaturen worden altijd vergeleken, ook als alles ontbreekt.
@@ -144,22 +144,25 @@ TABLE = (
     Entry("E-BRIEF", "engine.storybrief|engine.storybible", "BRIEF_STEP build_brief BIBLE_STEP "
           "personalization_fields character_entities"),
     Entry("E-STORY1", "engine.manuscript|engine.editorial", "LOCK_STEP fixed_form_problems spread_sha256 build_lock "
-          "verify_lock count_words code_checks passes review_shape_problems changed_outside_scope revision_scope "
-          "fit_problems tidy_quotes phrase_problems reading_problems assemble_review"),
+          "waived_findings plate_problems verify_lock count_words code_checks passes review_shape_problems "
+          "changed_outside_scope revision_scope fit_problems tidy_quotes phrase_problems reading_problems "
+          "assemble_review"),
     Entry("E-STORY2", "engine.story", "CONCEPT_STEP MANUSCRIPT_STEP cards_request card_problems choose_card_request "
           "writer_request facts_request fresh_request theme_request followup_request mock_concept mock_choice "
           "mock_write mock_review"),
     Entry("E-VIS1", "engine.storyboard|engine.promptcompiler", "STORYBOARD_STEP brief_checks book_checks used_zones "
           "invalidation_scope corrections_for mock_storyboard PROMPT_STEP ReferenceUse CompiledPrompt PromptCompileError "
-          "compile_scene_prompt compile_cover_prompt compile_reference_prompt compile_for_scene save_prompt"),
+          "never_in_prompt free_text_problems compile_scene_prompt compile_cover_prompt compile_reference_prompt "
+          "image_note mock_image_note compile_for_scene save_prompt"),
     Entry("E-REF", "engine.references", "PLAN_STEP REF_STEP plan_references portrait_order resolve_masters PlateUse "
           "resolve_plate PaintedImage paint_image"),
     Entry("E-ART", "engine.illustration|engine.autorevise", "ART_STEP COMPARE_STEP regression choose can_keep"),
-    Entry("E-VQA", "engine.visualqa", "ImageCheckInput printed_region deterministic_checks vision_checks "
-          "findings_from_readings judge_image corrections_from detail_tiles perceptual_hash near_duplicates "
-          "mock_judge"),
+    Entry("E-VQA", "engine.visualqa", "ImageCheckInput printed_region deterministic_checks paper_problems vision_checks "
+          "skipped_questions findings_from_readings judge_image corrections_from detail_tiles perceptual_hash "
+          "near_duplicates mock_judge"),
     Entry("E-BOOK", "engine.bookflow|engine.bookreview", "LAYOUT_STEP ASSEMBLE_STEP AWAIT_STEP RELEASE_STEP "
-          "build_layout back_pages_request back_page_problems places_request mock_back_pages mock_places book_is_mock integral_check review_package notices_for"),
+          "build_layout back_pages_request back_page_problems places_request mock_back_pages mock_places book_is_mock "
+          "integral_check review_package notices_for"),
     Entry("E-FB", "engine.feedback", "FEEDBACK_STEP analyse_feedback revision_plan mock_classify"),
     # §4.10
     Entry("CTX", "orchestrator.pipeline", "PipelineNode PIPELINE resolve initial_steps dependencies dependents"),
@@ -195,6 +198,7 @@ PROSE = (
                             "config: JobConfig | None = None, gateway: Gateway | None = None, standards: Any = None) "
                             "-> StepContext: ..."),
     ("T14", "demo_production", "def main(argv: Sequence[str] | None = None) -> int: ..."),
+    ("PROEF", "orchestrator.trials", "def main(argv: Sequence[str] | None = None) -> int: ..."),
 )
 
 # L1 (§4.4): de tekst noemt alleen de eerste parameters. Die moeten zo heten en in deze volgorde staan; wat de code
