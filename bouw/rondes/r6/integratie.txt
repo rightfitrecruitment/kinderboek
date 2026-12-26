@@ -19,6 +19,8 @@ Integration edits that are expected from you (small, uncommitted):
    b. The same start for the other five confirmed families, as far as the time allows with small pictures: each reaches awaiting_human_review or stops for the reason the design gives.
    c. A picture that is refused three times stops with visual_qa_not_passed; a human retry really paints a new picture; a retry with brief_change changes the storyboard of that plate only.
    d. What one step writes and the next step reads, both ways, for every document of §18.13.
+   e. For every feedback route: which steps ran again and how many pictures were made, next to the table in the report of E-FB. A difference is a finding.
+   f. Every way back really goes on: a plate refused in the Lab, a finding accepted, a comparison that names no plate, a comment that changes nothing, a book that was refused at the assembly. None of them ends in 'geen uitvoerbare stap' or in the same block again.
 2. Nothing else, unless a red suite asks for it.
 
 For the independent coherence checker, in particular:

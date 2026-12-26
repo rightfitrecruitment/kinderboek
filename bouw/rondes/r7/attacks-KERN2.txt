@@ -2,7 +2,7 @@
 - Every trigger of 0008 with plain SQL: INSERT, UPDATE, INSERT OR REPLACE, UPDATE OR REPLACE, UPSERT, with NULL, with other capitals, inside a transaction that later fails.
 - The services against the triggers: is there any normal action of the Lab or the engine that a new trigger refuses? Unarchive a picture, move a picture to another scene, choose a cover, reopen a finished project, take over an expired lease, restore a back-up.
 - The twin rule: copies in one project and in two projects, a rejection that was later followed by an approval, a rejection by the engine and an approval by a human and the other way around.
-- Names: the same list of odd names (invisible characters, right-to-left marks, 'ENGINE:', 'engine :', a cyrillic letter that looks like a Latin one, 10,000 characters) through every service that asks for a human; where do two services still answer differently?
+- Names: the same list of odd names (invisible characters, characters that are drawn blank such as U+3164 and U+2800, right-to-left marks, 'ENGINE:', 'engine :', a cyrillic letter that looks like a Latin one, 10,000 characters) through every service that asks for a human; where do two services still answer differently?
 - Ids: every lookup of core with 2**63, -1, 0, True, '1', 1.0, [], None, 10**5000: always the same two kinds of error, always a readable message.
 - Did a mark of a parked test disappear without the defect being gone? Undo the fix and see the test fail.
 - A full mock production before and after: same steps, same calls, same pictures, same pages.
