@@ -1751,6 +1751,8 @@ class RoomPlateService:
     def plate_bytes(self, plate: RoomPlate) -> bytes                       # nagerekend, zoals master_bytes
 
 FAMILY_PORTRAIT_KEY = "FAMILY-PORTRAIT"                                    # core/references.py: alleen een mens keurt haar goed (§17.5)
+def set_reference_status_in(conn, reference_id: int, status: str, *, decided_by: str, note: str = "") -> ProjectReference
+    # core/references.py: ReferenceService.set_reference_status op een open verbinding (§4.2), voor decide (O1, ronde 5)
 
 class Backend:
     @functools.cached_property
@@ -3704,7 +3706,7 @@ niet welke plaatjes.
   weigert ze los in de inzending.
 - `picture_lists`: per lijst de keuzes met `key`, `label` (Nederlands) en `image_words` (Engels). Een beeldopdracht
   gebruikt altijd die Engelse woorden, nooit eigen woorden. Bij `design_freely` kiest code een vaste, vastgelegde
-  keuze uit dezelfde lijst (E-REF), zodat elke plaat dezelfde woorden krijgt.
+  keuze uit dezelfde lijst (E-IN, ronde 5), zodat het portret en elke plaat dezelfde woorden krijgen.
 - Hulpknoppen van vraag 9 (`voorlezen`, `koken`, `stoeien`, `buiten spelen`, `in bad`, `naar bed`) staan als
   `help_buttons` bij het veld. Ze worden niet opgeslagen als antwoord.
 - `not_in_contract` noemt met reden wat vervalt: `favourite_color`, `favourite_food`, `baby_knowledge`, `parent_goals`,
@@ -3743,7 +3745,8 @@ oudere baby.
   aanroep vraagt dus een prijsplafond van een mens (O-12). Google `gemini-nano-banana-3` en `-2.1`: invoerprijs 1.500.000,
   ook `unverified`. Gelezen op 26-12-2026 in zoekfragmenten van de officiële pagina's; de pagina's zelf waren vanuit
   deze omgeving niet te openen. Vóór de eerste betaalde aanroep (SV2) opnieuw nakijken bij de bron.
-- `style_profile@0.1`: het Engelse stijlblok uit deel 2 (letterlijk, met zijn sha256), papier `#FDEBD4`, wat nooit in beeld mag,
+- `style_profile@0.1`: het Engelse stijlblok uit deel 2 (letterlijk, met zijn sha256; ook per zin, met voor welk soort
+  beeld en welk licht de zin geldt: de lege linkerkant geldt niet voor de kaft, ‘Warm daylight’ niet voor de avond), papier `#FDEBD4`, wat nooit in beeld mag,
   de masters `VIS-S02` en `VIS-L02`, en waar elk voorbeeld voor dient: Noah pagina 1 voor een hele kamer, pagina 3 voor dichterbij.
   Sophie in de keuken is geen stijlmaatstaf meer.
 
@@ -3759,6 +3762,9 @@ oudere baby.
   bestand is nooit twee kamerplaten en nooit ook een merkmaster.
 - **Vrijgeven** kan alleen als de plaat 2 op 1 is (verhouding 1,99 tot 2,01) en het bestand er nog precies is. Te weinig
   pixels voor druk houdt het vrijgeven niet tegen, maar staat wel in `properties` (`print_ppi`); de drukcontrole beslist.
+- **De opmaak van een V2-boek** krijgt in 0007 dezelfde projectgrens als de rest (0003 kent alleen het omslag en de
+  scènes): een gezinsportret (`portrait.image_id`) of een zoekscène (`search.items[].scene_id`) uit een ander project wordt
+  door de database geweigerd.
 - De sleutel volgt uit de drie delen: `room_plate_key("living_room", "whole", "day")` = `LIVING-ROOM-WHOLE-DAY`. De kern kent de
   lijst met kamers niet (die staat in `rooms@0.1`, engine); hij bewaakt alleen de vorm.
 - Gebeurtenissen: `room_plate.imported`, `room_plate.released`, `room_plate.retired`, met Nederlands label. De back-up neemt

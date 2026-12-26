@@ -168,7 +168,7 @@ TABLE = (
     Entry("V2-STD", "engine.standards", "choice_label image_words"),
     Entry("V2-STD", "profiles", "CONTRACT_VERSIONS"),
     Entry("V2-KERN", "core.rooms", "room_plate_key RoomPlate RoomPlateService"),
-    Entry("V2-KERN", "core.references", "FAMILY_PORTRAIT_KEY"),
+    Entry("V2-KERN", "core.references", "FAMILY_PORTRAIT_KEY set_reference_status_in"),
     Entry("V2-KERN", "core.backend", "Backend*"),
     Entry("V2-BEELD", "services.painter", "paint_on_base"),
     Entry("V2-BEELD", "engine.rooms", "RoomZone RoomView ViewWish ViewChoice ViewPlan room_views choose_views "

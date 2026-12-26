@@ -6,7 +6,7 @@
   "ronde 4"
  ],
  "files_owned": [
-  "src/kinderboek/core/taxonomy.py (alleen het deel 'Opmaak van het boek')",
+  "src/kinderboek/core/taxonomy.py (alleen de delen 'Opmaak van het boek' en 'Exports')",
   "src/kinderboek/core/books.py",
   "src/kinderboek/core/models.py (alleen als het nodig is)",
   "src/kinderboek/core/backend.py (alleen _layout_references en _layout_problems)",
@@ -37,7 +37,7 @@
   "tests/test_v2_*.py"
  ],
  "migration": "none",
- "design_sections": "§17.1, §17.2, §17.7, §17.8, §17.9, §4.12, §4.8 (opmaak en export), N3, N4, N8; Standaard V2 deel 2, 4, 9 en 12; CLAUDE.md 'Codeafspraken'.",
+ "design_sections": "§17.1, §17.2, §17.7, §17.8, §17.9, §4.12, §4.4 (opmaak en export), N3, N4, N8; Standaard V2 deel 2, 4, 9 en 12; CLAUDE.md 'Codeafspraken'.",
  "delivers": "Liberation Serif, `format: v2` in de opmaak van een boek, alle maten van deel 2 (`taxonomy.V2_*`), harde en fluisterwoorden, 24 vaste pagina's met gezinsportret, zoek mee, samen praten en colofon, `v2_layout`, `first_sentence`, `measure_story`, `page_plan@0.2`, de nieuwe drukcontroles, `review_findings` met 'geen oordeel is stop', het Lab-scherm en `python -m kinderboek.demo_v2`. ENGINE_VERSION 6.",
  "acceptance": "`test_v2_layout.py::test_old_books_keep_their_page_fingerprints` (beide vastgelegde vingerafdrukken ongewijzigd), `::test_line_pitch_matches_the_noah_plates`, `::test_first_sentence_is_loud`, `::test_emphasis_takes_the_whole_word_with_its_marks`, `::test_unknown_emphasis_blocks`, `::test_too_long_text_says_how_many_lines`, `::test_measure_story_equals_the_book`, `::test_twenty_four_pages_in_the_fixed_order`, `::test_not_square_page_scales`, `::test_v2_refuses_other_typography`, `::test_missing_parts_are_visible_and_block`, `::test_portrait_counts_as_a_printed_picture`, `::test_search_crops_are_never_enlarged`, `::test_text_box_must_be_empty`, `::test_plate_must_be_two_to_one`; `test_v2_review_rule.py::test_no_verdict_blocks_release_and_final`, `::test_needs_changes_blocks`, `::test_review_pdf_stays_possible`, `::test_core_gate_and_engine_agree`; `test_engine_master_layout.py` met Liberation Serif in de lettertypetests; `test_v2_demo.py::test_demo_book_is_complete`; rooktest van het Lab-scherm met een V2-boek. Elke pagina is ook bekeken."
 }
