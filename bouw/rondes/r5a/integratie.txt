@@ -32,6 +32,8 @@ For the independent coherence checker, in particular:
 - LOOK at every page of the V2 demo book (python -m kinderboek.demo_v2 in a temporary data folder), in spreads, and describe it: text on the paper without a box, page numbers, portrait page, search and talk page, colophon, cover. And at the screens of the Lab that show the book, the masters and the pictures.
 - There is no orchestrator run in this round: the end-to-end part of your task is the chain "profile 1.2 -> check of the shape -> intake.receive -> production with its steps -> room plan -> mask and proof plate -> import -> V2 layout -> review PDF -> review -> released", done with a probe script and the real services. Say exactly which hand-overs a later round still has to make.
 
+Speed without less testing: pytest-xdist is installed in the main .venv as a help (it is not a dependency of the project). Run every full suite as "nice -n 5 .venv/bin/python -m pytest -q -n 4": the same tests, on four processes, in about 5 minutes. If a test fails, run it once alone without -n; does it pass then, find out why (shared state between tests is a finding too) and report it. Never leave a suite out because it is slow.
+
 Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox

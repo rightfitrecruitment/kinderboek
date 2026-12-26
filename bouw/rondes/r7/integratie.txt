@@ -28,6 +28,8 @@ For the independent coherence checker, in particular:
 - For every rule of Standaard V2 (design §18.18): the test or the human who is responsible exists, by name.
 - What is left for the owner: a complete and honest list of what has to be given, chosen or approved before the real test book of Noah can be made, and in what order.
 
+Speed without less testing: pytest-xdist is installed in the main .venv as a help (it is not a dependency of the project). Run every full suite as "nice -n 5 .venv/bin/python -m pytest -q -n 4": the same tests, on four processes, in about 5 minutes. If a test fails, run it once alone without -n; does it pass then, find out why (shared state between tests is a finding too) and report it. Never leave a suite out because it is slow.
+
 Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox
