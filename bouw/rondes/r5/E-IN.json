@@ -6,18 +6,19 @@
   "CTX",
   "ST",
   "C2",
-  "SV1"
+  "SV1",
+  "V2-STD"
  ],
  "files_owned": [
   "src/kinderboek/engine/intake.py",
   "src/kinderboek/engine/personalization.py",
-  "src/kinderboek/engine/standards/data/intake_rules@1.1.json",
-  "src/kinderboek/engine/standards/data/personalization_rules@0.2.json",
+  "src/kinderboek/engine/standards/data/intake_rules@1.2.json",
+  "src/kinderboek/engine/standards/data/personalization_rules@0.3.json",
   "tests/test_intake_rules.py",
   "tests/test_personalization.py"
  ],
  "migration": "none",
- "design_sections": "§2.3, §4.9 (E-IN), §5.1, §5.8, §7, §8.2, spec 01 §3-§7.",
- "delivers": "`VALIDATE_STEP`, `IntakeFinding`, `IntakeOutcome`, `validate`, `mock_judgement`, `PERSONALIZATION_STEP`, `analyse`.",
- "acceptance": "`test_intake_rules.py::test_rule[IV-01]` … `[IV-17]` (per regel een minimaal eigen geval), `::test_judgement_rules_record_basis` (IV-11, IV-14), `::test_one_question_per_open_point`, `::test_stop_mens_blocks`, `::test_original_profiles_expected_rules`, `::test_confirmed_profiles_pass`, de gevallen van §7.5 (`::test_pl14_wrong_profile_source_refused`, `::test_pl14_current_profile_allowed`, `::test_pl14_latest_levi_correction_used`, `::test_empty_field_in_later_version_is_not_a_deletion`, `::test_reveal_yes_not_decided_asks_confirmation`); `test_personalization.py::test_pl_rules_from_standard`, `::test_fact_provenance`, `::test_unknown_never_invented`, `::test_minimal_vs_rich`, `::test_unknown_sex_neutral`, `::test_reveal_route`."
+ "design_sections": "§18.1-18.3, §18.13-18.15, §17.3, §2.3, §4.7, §4.9 (E-IN), §5.1, §7, spec 01 §3-§7 (voor zover §18.3 niets anders zegt).",
+ "delivers": "`VALIDATE_STEP`, `IntakeFinding`, `IntakeOutcome`, `Judge`, `validate`, `choose_route`, `mock_judgement`, `PERSONALIZATION_STEP`, `build_figures`, `analyse`.",
+ "acceptance": "`test_intake_rules.py::test_rule[IV-01]` … `[IV-18]` (per regel een minimaal eigen geval; IV-07 vuurt nooit), `::test_required_fields_come_from_contract`, `::test_only_contract_1_2`, `::test_route_total_function` (alle combinaties), `::test_minimum_for_story_one_question`, `::test_one_question_per_open_point`, `::test_looks_one_question_per_figure`, `::test_stop_mens_blocks`, `::test_proceed_only_for_iv10_and_iv14`, `::test_judgement_rules_record_basis`, `::test_original_profiles_expected_rules`, `::test_confirmed_profiles_pass`, `::test_pl14_wrong_profile_source_refused`, `::test_empty_field_in_later_version_is_not_a_deletion`, `::test_other_branch_answers_not_used`; `test_personalization.py::test_pl_rules_from_standard`, `::test_fact_provenance`, `::test_unknown_never_invented`, `::test_unknown_sex_neutral`, `::test_figures_and_toy`, `::test_image_words_never_contain_parent_text`, `::test_choose_for_us_is_deterministic`, `::test_baby_only_when_born`, `::test_pl11_new_condition`, `::test_routes_of_six_families_and_baby_joins_in`."
 }

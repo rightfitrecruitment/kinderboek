@@ -10,14 +10,14 @@
  "parts": [
   {
    "name": "runner",
-   "focus": "the RUNNER: src/kinderboek/orchestrator/runner.py with tests/test_orchestrator_runner.py and tests/orchestrator_fakes.py (pipeline order, reuse by fingerprint, stale propagation, revalidation, missing handler, gateway errors, clean traceback, crash and resume, lease and fence, superseded jobs, max_steps), and how it uses the production core (core/production.py, Database.fenced) and orchestrator/pipeline.py"
+   "focus": "the RUNNER: src/kinderboek/orchestrator/runner.py and the two changes in orchestrator/pipeline.py, with tests/test_orchestrator_runner.py and tests/orchestrator_fakes.py (pipeline order, objects before the portrait, no scene-dependent step before the storyboard, reuse by fingerprint, stale propagation, revalidation, missing handler, gateway errors, clean traceback, crash and resume, lease and fence, superseded jobs, max_steps, passing on the waiting detail), and how it uses the production core (core/production.py, Database.fenced)"
   },
   {
    "name": "ingangen-besluiten",
-   "focus": "the ENTRY POINTS AND DECISIONS: src/kinderboek/orchestrator/api.py with tests/test_orchestrator_api.py, and src/kinderboek/core/decisions.py with tests/test_decisions.py (submit_questionnaire with the shape check and IntakeService, duplicates and newer versions, cancel/resume, job_status, start_background_run; DecisionService.decide and submit_review: atomicity, fingerprint of the reviewed version, the allowed states per kind of design §6.8, human actor rules, accept_findings, budgets and price caps)"
+   "focus": "the ENTRY POINTS AND DECISIONS: src/kinderboek/orchestrator/api.py with tests/test_orchestrator_api.py, and src/kinderboek/core/decisions.py with tests/test_decisions.py (submit_questionnaire with the pinned contract version, the shape check and IntakeService, duplicates and newer versions, cancel/resume, job_status with the portrait question, start_background_run; DecisionService.decide and submit_review: atomicity, fingerprint of the reviewed version, the allowed states per kind of design §6.8, human actor rules, accept_findings, budgets and price caps, the family portrait of §18.8, retry with brief_change)"
   }
  ],
  "scratch": "<WERKMAP>",
  "main_tree": "<REPO>",
- "venv_python": ".venv/Scripts/python.exe"
+ "venv_python": ".venv/bin/python"
 }

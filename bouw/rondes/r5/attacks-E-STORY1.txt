@@ -1,4 +1,10 @@
-- The counting rule gives the numbers of spec 02 §9.5 for Sophie A and Noah C; the hashes of the six examples match spec 02 §9.2.
-- The lock refuses text that print_text would change, refuses without a passing review, writes only changed scenes, and verify_lock detects a later scene edit (also one made through the Lab services).
-- No total score: a blocking editorial finding cannot be outweighed; a theme doubt blocks and is not locked; waived findings pass only with a recorded human waiver.
-- fit_problems uses the real layout measurement (same as the PDF) and is tested on a non-square page; story text is never shrunk.
+- The counting rule gives the pinned numbers for Lucas, Noah, Sophie A and Noah C; the hashes of the six examples match spec 02 §9.2; no code or test calls parts 9 or 10 of the standard an approved manuscript.
+- Unknown is no: feed assemble_review a reader answer with 'unknown' at every place where the shape allows it, one at a time: each gives a blocking finding and none passes; a missing part or rule makes the answer unusable instead.
+- No total score: a blocking finding cannot be outweighed by anything; H1-H5 and N1-N3 cannot be waived as accepted, only as false_positive; waived findings pass only with a recorded human label; a theme doubt is not locked.
+- Quotes: a quotation that is not literally on the named plate (one other character, another plate, only different quote marks, a line break in between) makes the answer unusable.
+- tidy_quotes: idempotent; the text without quote characters never changes; 's Avonds, auto's, 't, a quotation that ends with a clipped word, an unclosed quotation, already curly text; fuzz it with random mixes of quotes and letters: never an exception.
+- Forbidden phrases: conjugated, with capitals, over a line break and with double spaces are found; the same letters inside another word or in another meaning are not reported (try at least ten innocent sentences).
+- Names: one letter wrong in the middle of a sentence blocks; an ordinary word with a capital at the start of a sentence never blocks; two family names that look alike do not report each other; an unknown name is only a signal.
+- The lock refuses text that print_text would change, refuses without a passing review of exactly that version, writes only changed scenes, copies emphasis, plate and things without a change, and verify_lock finds a later scene edit (also one made through the services of the Lab).
+- fit_problems gives the same verdict as the PDF: take a text that just fits and one that just does not, build both books and compare; the number of lines too long is right; the opening sentence of plate 1 is measured at its larger size; text is never shrunk.
+- assemble_review and revision_scope are deterministic and keep old finding ids; a finding about the whole story without plates sends all eight plates back; after the last version the outcome is needs_human, never passed.

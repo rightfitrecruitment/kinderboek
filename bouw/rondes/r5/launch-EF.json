@@ -9,5 +9,5 @@
  "extra_attacks_file": "bouw/rondes/r5/attacks-EF.txt",
  "scratch": "<WERKMAP>",
  "main_tree": "<REPO>",
- "venv_python": ".venv/Scripts/python.exe"
+ "venv_python": ".venv/bin/python"
 }
