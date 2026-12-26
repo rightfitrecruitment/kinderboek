@@ -10,19 +10,27 @@ zonder model, aanbieder, transportinstellingen en ``metadata``: dezelfde vraag a
 vingerafdruk (zo herkent het grootboek een eerder geweigerde vraag). ``request_summary`` is wat het grootboek over
 een vraag bewaart: alleen hashes en tellingen, nooit de beelden zelf.
 
+Een beeldvraag kan een vaste plaat meekrijgen (``base_image``) met een masker dat zegt waar het model mag schilderen
+(``mask``; ontwerp §17.6). Die twee horen bij elkaar en staan alleen in de vingerafdruk en de samenvatting als ze er
+zijn: een vraag zonder vaste plaat houdt precies de vingerafdruk die ze altijd had.
+
 Elk type controleert zijn eigen invoer bij het aanmaken (``ValueError``/``TypeError`` met een Nederlandse melding):
-een fout in een vraag hoort op te vallen voordat er iets wordt verstuurd.
+een fout in een vraag hoort op te vallen voordat er iets wordt verstuurd. Dat geldt ook voor tekst die niet te bewaren
+is (een half teken) of die nooit bedoeld kan zijn (een onzichtbaar stuurteken, een half miljoen tekens).
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+from PIL import Image
 
 # ---------------------------------------------------------------------------------------------------------------
 # Canoniek JSON en hashes (dezelfde formule als core/canonical.py)
@@ -67,10 +75,14 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 IMAGE_TASKS: tuple[str, ...] = ("scene_art", "cover_art", "reference_art", "mock_master")
 #: De soorten taak van een beoordeling van beelden (ontwerp §4.5).
 VISION_TASKS: tuple[str, ...] = ("image_qa", "comparative_qa", "integral_qa", "reference_qa")
-#: De beeldverhoudingen die de Google-API kent (spec 04 §2.3, VERIFIED). 2:1 zit er niet bij.
-ASPECT_RATIOS: tuple[str, ...] = (
+#: De beeldverhoudingen die de Google-API zelf kent (spec 04 §2.3, VERIFIED). 2:1 zit er niet bij: de adapter van
+#: Google vraagt voor een plaat van 2:1 dus 16:9 en snijdt boven en onder bij (ontwerp §17.6; de adapter is van SV2).
+GOOGLE_ASPECT_RATIOS: tuple[str, ...] = (
     "1:1", "1:4", "4:1", "1:8", "8:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
 )
+#: De beeldverhoudingen van een beeldvraag: die van Google plus 2:1, de vaste maat van een dubbele pagina (Standaard V2,
+#: ontwerp §17.6). Kent een aanbieder een verhouding niet, dan lost zijn adapter dat op, nooit de vraag.
+ASPECT_RATIOS: tuple[str, ...] = (*GOOGLE_ASPECT_RATIOS, "2:1")
 #: De formaten van een beeld (spec 04 §2.3).
 IMAGE_SIZE_NAMES: tuple[str, ...] = ("1K", "2K", "4K", "8K")
 #: Hoe hard het model mag nadenken (spec 04 §3.1); leeg = de instelling van de adapter per soort taak.
@@ -93,11 +105,47 @@ VISION_VERDICTS: tuple[str, ...] = ("pass", "fail", "not_executable")
 VISION_CERTAINTIES: tuple[str, ...] = ("low", "medium", "high")
 
 
+#: Zo lang mag één tekst in een vraag hooguit zijn (tekens). Een heel prentenboek met alle regels erbij blijft daar ver
+#: onder: is een tekst langer, dan gaat er iets mis en zou het versturen alleen geld kosten.
+MAX_REQUEST_CHARS = 500_000
+#: Zo lang mag het label van een beeld hooguit zijn (rol plus sleutel; een sleutel is hooguit 64 tekens).
+MAX_LABEL_CHARS = 200
+#: Stuurtekens die nooit bij een tekst horen. Een tab, een regeleinde en de zachte regel van een tekstverwerker mogen.
+_CONTROL = re.compile("[\x00-\x08\x0e-\x1f\x7f]")
+#: Voor een label strenger: dat is één regel, dus ook geen enkel soort regeleinde.
+_LABEL_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def _require_text(value: Any, what: str, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str):
         raise TypeError(f"{what} moet tekst zijn.")
     if not allow_empty and not value.strip():
         raise ValueError(f"{what} mag niet leeg zijn.")
+    return value
+
+
+def _check_characters(text: str, what: str) -> None:
+    """Weiger tekst die niet te bewaren is of nooit bedoeld kan zijn (``ValueError``).
+
+    Een half teken (een los surrogaat, bijvoorbeeld van een afgekapte emoji) is geen geldige UTF-8: zonder deze controle
+    loopt pas het maken van de vingerafdruk vast, met een technische fout (bevinding SV1-F3). De melding toont de tekst
+    zelf niet: die is niet af te drukken.
+    """
+    if len(text) > MAX_REQUEST_CHARS:
+        raise ValueError(f"{what} is te lang: {len(text)} tekens (hooguit {MAX_REQUEST_CHARS}).")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{what} bevat een half teken (bijvoorbeeld van een afgekapte emoji); zo'n tekst kan niet "
+                         "worden bewaard of verstuurd.") from None
+    if _CONTROL.search(text):
+        raise ValueError(f"{what} bevat een onzichtbaar stuurteken dat niet in een tekst hoort.")
+
+
+def _request_text(value: Any, what: str, *, allow_empty: bool = False) -> str:
+    """Een tekst in een vraag of een aanroep: tekst, niet leeg (tenzij dat mag) en met alleen tekens die kunnen."""
+    _require_text(value, what, allow_empty=allow_empty)
+    _check_characters(value, what)
     return value
 
 
@@ -132,6 +180,8 @@ def _metadata(value: Any) -> dict[str, str]:
     for key, item in value.items():
         if not isinstance(key, str) or not isinstance(item, str):
             raise TypeError("metadata mag alleen tekst als sleutel en als waarde bevatten.")
+        _check_characters(key, "Een sleutel in metadata")
+        _check_characters(item, "Een waarde in metadata")
         copy[key] = item
     return copy
 
@@ -161,9 +211,13 @@ class ImageInput:
             raise ValueError("Een beeld in een vraag moet bytes bevatten en mag niet leeg zijn.")
         if not isinstance(self.mime_type, str) or not self.mime_type.startswith("image/"):
             raise ValueError("Het MIME-type van een beeld moet met 'image/' beginnen.")
+        _check_characters(self.mime_type, "Het MIME-type van een beeld")
         label = _require_text(self.label, "Het label van een beeld")
-        if "\n" in label or "\r" in label:
-            raise ValueError("Het label van een beeld mag geen regeleinde bevatten.")
+        if len(label) > MAX_LABEL_CHARS:
+            raise ValueError(f"Het label van een beeld is te lang: {len(label)} tekens (hooguit {MAX_LABEL_CHARS}).")
+        if _LABEL_CONTROL.search(label):
+            raise ValueError("Het label van een beeld mag geen regeleinde of ander stuurteken bevatten.")
+        _check_characters(label, "Het label van een beeld")
         if not isinstance(self.sha256, str) or not _HEX64.fullmatch(self.sha256):
             raise ValueError("De sha256 van een beeld moet 64 kleine hexadecimale tekens zijn.")
         if sha256_bytes(self.data) != self.sha256:
@@ -186,7 +240,7 @@ class Message:
     def __post_init__(self) -> None:
         if self.role not in MESSAGE_ROLES:
             raise ValueError("De rol van een bericht moet 'user' of 'assistant' zijn.")
-        _require_text(self.text, "De tekst van een bericht", allow_empty=True)
+        _request_text(self.text, "De tekst van een bericht", allow_empty=True)
         _set(self, "images", _tuple_of(self.images, ImageInput, "De beelden van een bericht"))
         if not self.text and not self.images:
             raise ValueError("Een bericht heeft tekst of een beeld nodig.")
@@ -205,8 +259,8 @@ class TextRequest:
     metadata: Mapping[str, str] = field(default_factory=dict)  # o.a. "target", "attempt"; niet in request_hash
 
     def __post_init__(self) -> None:
-        _require_text(self.task, "De taak van een tekstvraag")
-        _require_text(self.system, "De systeemtekst", allow_empty=True)
+        _request_text(self.task, "De taak van een tekstvraag")
+        _request_text(self.system, "De systeemtekst", allow_empty=True)
         messages = _tuple_of(self.messages, Message, "De berichten van een tekstvraag")
         if not messages:
             raise ValueError("Een tekstvraag heeft minstens één bericht nodig.")
@@ -214,16 +268,69 @@ class TextRequest:
         if self.json_schema is not None:
             if not isinstance(self.json_schema, Mapping):
                 raise TypeError("json_schema moet een woordenboek zijn (of None).")
-            _set(self, "json_schema", _json_copy(dict(self.json_schema), "json_schema"))
+            schema = _json_copy(dict(self.json_schema), "json_schema")
+            _check_characters(canonical_json(schema), "json_schema")
+            _set(self, "json_schema", schema)
         _require_int(self.max_tokens, "max_tokens", minimum=1)
         if self.effort not in EFFORT_LEVELS:
             raise ValueError("effort moet leeg zijn of een van: low, medium, high, xhigh, max.")
         _set(self, "metadata", _metadata(self.metadata))
 
 
+#: Zoveel mag de vorm van de vaste plaat afwijken van de gevraagde beeldverhouding (bij 2:1 dus 1,99 tot 2,01).
+_RATIO_TOLERANCE = 0.005
+#: Zoveel beeldpunten mag een vaste plaat hooguit hebben (de grootste maat van een beeldmodel is er 67 miljoen).
+_MAX_BASE_PIXELS = 89_000_000
+_READ_ERRORS = (OSError, SyntaxError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning)
+
+
+def _picture_header(picture: ImageInput, what: str, formats: tuple[str, ...]) -> tuple[str, tuple[int, int]]:
+    """De soort pixels en de maat van een beeld, uit de kop van het bestand (de pixels zelf worden niet gelezen)."""
+    try:
+        with Image.open(io.BytesIO(picture.data), formats=formats) as opened:
+            mode, size = opened.mode, opened.size
+    except _READ_ERRORS:
+        raise ValueError(f"{what} is niet te lezen als {' of '.join(formats)}: het bestand is beschadigd, te groot of "
+                         "van een ander soort.") from None
+    if size[0] * size[1] > _MAX_BASE_PIXELS:
+        raise ValueError(f"{what} is te groot: {size[0]} x {size[1]} beeldpunten.")
+    return mode, size
+
+
+def _check_base_and_mask(base_image: Any, mask: Any, aspect_ratio: str) -> None:
+    """Een vaste plaat en haar masker horen bij elkaar, zijn even groot en hebben de gevraagde verhouding."""
+    for value, what in ((base_image, "base_image"), (mask, "mask")):
+        if value is not None and not isinstance(value, ImageInput):
+            raise TypeError(f"{what} moet een ImageInput zijn (of None).")
+    if base_image is None and mask is None:
+        return
+    if base_image is None:
+        raise ValueError("Een masker zonder vaste plaat (base_image) kan niet: er is niets om te laten staan.")
+    if mask is None:
+        raise ValueError("Een vaste plaat zonder masker (mask) kan niet: dan zou het model alles mogen overschilderen.")
+    _, size = _picture_header(base_image, "De vaste plaat (base_image)", ("PNG", "JPEG", "WEBP"))
+    if mask.mime_type != "image/png":
+        raise ValueError("Het masker (mask) moet een PNG zijn (MIME-type image/png).")
+    mode, mask_size = _picture_header(mask, "Het masker (mask)", ("PNG",))
+    if mode != "L":
+        raise ValueError("Het masker (mask) moet een PNG in gewone grijstinten zijn: wit = mag beschilderd worden.")
+    if mask_size != size:
+        raise ValueError(f"Het masker is {mask_size[0]} x {mask_size[1]} beeldpunten, de vaste plaat "
+                         f"{size[0]} x {size[1]}; ze moeten even groot zijn.")
+    wide, high = (int(part) for part in aspect_ratio.split(":"))
+    if abs(size[0] * high - size[1] * wide) > _RATIO_TOLERANCE * size[1] * wide:
+        raise ValueError(f"De vaste plaat ({size[0]} x {size[1]}) heeft niet de gevraagde beeldverhouding "
+                         f"{aspect_ratio}.")
+
+
 @dataclass(frozen=True)
 class ImageRequest:
-    """Een vraag om één illustratie. De tekst komt nooit in het beeld: die zet de opmaak er later op."""
+    """Een vraag om één illustratie. De tekst komt nooit in het beeld: die zet de opmaak er later op.
+
+    Met ``base_image`` en ``mask`` schildert het model alleen in het witte deel van het masker, op de vaste plaat
+    (ontwerp §17.6). Ze gaan altijd samen: een vergeten masker mag nooit de hele kamer laten overschilderen. De adapter
+    zet het masker om naar wat zijn aanbieder wil; ``engine/plates.py`` legt daarna alles buiten het vlak terug.
+    """
 
     task: str  # "scene_art" | "cover_art" | "reference_art" | "mock_master"
     prompt: str
@@ -231,20 +338,20 @@ class ImageRequest:
     aspect_ratio: str = "16:9"
     image_size: str = "4K"
     metadata: Mapping[str, str] = field(default_factory=dict)
+    base_image: ImageInput | None = None  # de vaste plaat die blijft staan (§17.6)
+    mask: ImageInput | None = None  # grijstinten-PNG, even groot als base_image: wit = mag beschilderd worden
 
     def __post_init__(self) -> None:
         if self.task not in IMAGE_TASKS:
             raise ValueError("De taak van een beeldvraag moet een van zijn: " + ", ".join(IMAGE_TASKS) + ".")
-        _require_text(self.prompt, "De beeldopdracht")
+        _request_text(self.prompt, "De beeldopdracht")
         _set(self, "references", _tuple_of(self.references, ImageInput, "De referentiebeelden"))
         if self.aspect_ratio not in ASPECT_RATIOS:
-            raise ValueError(
-                f"Beeldverhouding '{self.aspect_ratio}' bestaat niet bij de beeldmodellen (2:1 kan niet; zie "
-                "spec 04 §2.3)."
-            )
+            raise ValueError("Onbekende beeldverhouding. Kies uit: " + ", ".join(ASPECT_RATIOS) + ".")
         if self.image_size not in IMAGE_SIZE_NAMES:
             raise ValueError("Het beeldformaat moet een van zijn: " + ", ".join(IMAGE_SIZE_NAMES) + ".")
         _set(self, "metadata", _metadata(self.metadata))
+        _check_base_and_mask(self.base_image, self.mask, self.aspect_ratio)
 
 
 @dataclass(frozen=True)
@@ -257,9 +364,9 @@ class VisionCheck:
     severity_on_fail: str  # critical | reject | signal
 
     def __post_init__(self) -> None:
-        _require_text(self.check_id, "De code van een controle")
-        _require_text(self.version, "De versie van een controle")
-        _require_text(self.question, "De vraag van een controle")
+        _request_text(self.check_id, "De code van een controle")
+        _request_text(self.version, "De versie van een controle")
+        _request_text(self.question, "De vraag van een controle")
         if self.severity_on_fail not in VISION_SEVERITIES:
             raise ValueError("De ernst van een controle moet critical, reject of signal zijn.")
 
@@ -288,7 +395,7 @@ class VisionRequest:
         if len(set(ids)) != len(ids):
             raise ValueError("Elke controle mag maar één keer in een beoordeling staan.")
         _set(self, "checks", checks)
-        _require_text(self.context, "De context van een beoordeling", allow_empty=True)
+        _request_text(self.context, "De context van een beoordeling", allow_empty=True)
         _set(self, "metadata", _metadata(self.metadata))
 
 
@@ -386,10 +493,10 @@ class CallContext:
     request_hash: str  # request_hash(request); de mock neemt hem op in de seed (§8.3)
 
     def __post_init__(self) -> None:
-        _require_text(self.idempotency_key, "idempotency_key")
-        _require_text(self.purpose, "purpose")
+        _request_text(self.idempotency_key, "idempotency_key")
+        _request_text(self.purpose, "purpose")
         _require_int(self.attempt_no, "attempt_no", minimum=1)
-        _require_text(self.role, "role")
+        _request_text(self.role, "role")
         if not isinstance(self.request_hash, str) or not _HEX64.fullmatch(self.request_hash):
             raise ValueError("request_hash moet 64 kleine hexadecimale tekens zijn.")
 
@@ -428,6 +535,7 @@ _NOT_DONE = r"(?!\[sleutel verwijderd\])"  # een al weggehaalde sleutel niet nog
 _SECRET_PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),  # sleutels van Anthropic
     re.compile(r"AIza[0-9A-Za-z_\-]{8,}"),  # sleutels van Google
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-*]{8,}"),  # sleutels van OpenAI, ook half afgedekt met sterretjes
     re.compile(
         r"(?i)\b(x-api-key|x-goog-api-key|api[_-]?key|authorization|access[_-]?token|token|key)"
         r"([\"']?\s*[:=]\s*[\"']?)" + _NOT_DONE + r"(bearer\s+)?" + _NOT_DONE + r"[^\s&,;\"']+"
@@ -566,6 +674,15 @@ def _image_refs(images: tuple[ImageInput, ...]) -> list[dict[str, str]]:
     return [{"label": image.label, "sha256": image.sha256} for image in images]
 
 
+def _base_refs(request: ImageRequest) -> dict[str, dict[str, str]]:
+    """``base_image`` en ``mask`` voor de samenvatting en de vingerafdruk; leeg als ze er niet zijn, zodat een vraag
+    zonder vaste plaat precies dezelfde samenvatting en vingerafdruk houdt als altijd."""
+    if request.base_image is None or request.mask is None:
+        return {}
+    base, mask = _image_refs((request.base_image, request.mask))
+    return {"base_image": base, "mask": mask}
+
+
 def request_summary(request: TextRequest | ImageRequest | VisionRequest) -> dict:
     """Wat het grootboek over een vraag bewaart (ontwerp §2.2): hashes, tellingen en instellingen, geen bytes.
 
@@ -598,6 +715,7 @@ def request_summary(request: TextRequest | ImageRequest | VisionRequest) -> dict
             "references": _image_refs(request.references),
             "aspect_ratio": request.aspect_ratio,
             "image_size": request.image_size,
+            **_base_refs(request),
         }
     if isinstance(request, VisionRequest):
         return {
@@ -635,6 +753,7 @@ def request_hash(request: TextRequest | ImageRequest | VisionRequest) -> str:
             "references": _image_refs(request.references),
             "aspect_ratio": request.aspect_ratio,
             "image_size": request.image_size,
+            **_base_refs(request),
         }
     elif isinstance(request, VisionRequest):
         content = {

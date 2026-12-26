@@ -57,6 +57,7 @@ from kinderboek.services.types import (
 #: Verzonnen sleutels met de vorm van een echte (nooit een echte sleutel).
 FAKE_ANTHROPIC = "sk-ant-test0-" + "Zq" * 20
 FAKE_GOOGLE = "AIza" + "Yw" * 17 + "X"
+FAKE_OPENAI = "sk-proj-test0-" + "Kv" * 20
 
 #: Een kopie van de vorm van de standaard ``pricing@0.1`` (pakket ST), met de bedragen van spec 04 §2.4 en §3.1.
 PRICING_STANDARD = {
@@ -130,7 +131,9 @@ def test_paid_calls_only_exact_1(monkeypatch):
     # een sleutel is nooit genoeg
     keys = {"ANTHROPIC_API_KEY": FAKE_ANTHROPIC, "GEMINI_API_KEY": FAKE_GOOGLE}
     check = check_environment(keys)
-    assert check.paid_calls_enabled is False and dict(check.credentials) == {"anthropic": True, "google": True}
+    # V2-BEELD (ronde 5a): OpenAI is de derde dienst met een sleutel (ontwerp §17.6); zonder sleutel staat er False.
+    assert check.paid_calls_enabled is False
+    assert dict(check.credentials) == {"anthropic": True, "google": True, "openai": False}
     assert check_environment({**keys, PAID_CALLS_ENV: "1"}).paid_calls_enabled is True
     # ook via de echte omgeving (os.environ)
     for value, expected in (("1", True), ("true", False), (" 1", False), ("01", False), ("1\n", False)):
@@ -149,7 +152,8 @@ def test_key_format_checked_never_shown(capsys):
     env = {"ANTHROPIC_API_KEY": FAKE_ANTHROPIC, "GEMINI_API_KEY": FAKE_GOOGLE}
     assert api_key("anthropic", env) == FAKE_ANTHROPIC
     assert api_key("google", env) == FAKE_GOOGLE
-    assert KEY_ENVS == {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+    # V2-BEELD (ronde 5a): OPENAI_API_KEY erbij, letterlijk uit ontwerp §4.5; de twee andere namen veranderen nooit
+    assert KEY_ENVS == {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
 
     shown: list[str] = []
     bad_keys = [FAKE_ANTHROPIC + "\n", " " + FAKE_ANTHROPIC, FAKE_ANTHROPIC + " ", FAKE_ANTHROPIC[:20] + "é" + "Zq" * 5,
@@ -169,8 +173,12 @@ def test_key_format_checked_never_shown(capsys):
         assert check_environment(missing_env).credentials["anthropic"] is False
     with pytest.raises(ValueError, match="GEMINI_API_KEY"):
         api_key("google", {"GEMINI_API_KEY": FAKE_GOOGLE + "\n"})
-    with pytest.raises(ValueError):
-        api_key("openai", env)
+    # V2-BEELD (ronde 5a): "openai" was hier het voorbeeld van een onbekende dienst; die bestaat nu wel
+    for unknown in ("onbekend", "OpenAI", "", "mock", "\ud800"):
+        with pytest.raises(ValueError, match="Onbekende provider") as info:
+            api_key(unknown, env)
+        shown.append(str(info.value))
+        assert str(info.value).encode("utf-8")
 
     # nergens de sleutel: niet in meldingen, niet in weergaven van de omgeving of de controle
     environment = read_environment(env)
@@ -187,6 +195,75 @@ def test_key_format_checked_never_shown(capsys):
     everything = "\n".join(shown)
     for secret in (FAKE_ANTHROPIC, FAKE_GOOGLE, FAKE_ANTHROPIC[:20], "Zq" * 5, "Yw" * 5, "geheim-zonder-vorm"):
         assert secret not in everything, secret
+
+
+def test_openai_key_follows_the_same_rules(capsys):
+    """Voor de drie sleutels gelden letterlijk dezelfde regels en meldingen; alleen de naam van de variabele verschilt."""
+    good = {"anthropic": FAKE_ANTHROPIC, "google": FAKE_GOOGLE, "openai": FAKE_OPENAI}
+    assert set(good) == set(KEY_ENVS)
+    env = {KEY_ENVS[provider]: key for provider, key in good.items()}
+    assert {provider: api_key(provider, env) for provider in good} == good
+    assert dict(check_environment(env).credentials) == dict.fromkeys(good, True)
+    assert check_environment(env).warnings == () and check_environment(env).paid_calls_enabled is False
+
+    shown: list[str] = [repr(check_environment(env)), repr(read_environment(env))]
+    cases = {
+        "spatie ervoor": lambda key: " " + key, "spatie erachter": lambda key: key + " ",
+        "regeleinde": lambda key: key + "\n", "Windows-regeleinde": lambda key: key + "\r\n",
+        "tab": lambda key: key[:20] + "\t" + key[20:], "accent": lambda key: key[:20] + "é" + key[20:],
+        "onzichtbaar": lambda key: key + "\u200b", "nul": lambda key: key + "\x00", "half teken": lambda key: key + "\ud800",
+        "leeg": lambda key: "", "ontbreekt": None, "geen tekst": lambda key: 12345,
+    }
+    for name, damage in cases.items():
+        told = {}
+        for provider, key in good.items():
+            variable = KEY_ENVS[provider]
+            broken = {k: v for k, v in env.items() if k != variable}
+            if damage is not None:
+                broken[variable] = damage(key)
+            with pytest.raises(ValueError) as info:
+                api_key(provider, broken)
+            check = check_environment(broken)
+            assert dict(check.credentials) == {other: other != provider for other in good}, (name, provider)
+            assert check.refusals == ()
+            told[provider] = tuple(line.replace(variable, "SLEUTEL") for line in (str(info.value), *check.warnings))
+            assert all("SLEUTEL" in line for line in told[provider])
+            shown += [str(info.value), repr(info.value), repr(check), *check.warnings]
+        assert told["openai"] == told["anthropic"] == told["google"], name
+
+    # niets toont (een deel van) een sleutel, ook geen fout van de dienst zelf waarin hij stond
+    error = ProviderError("stop_and_ask_human", {"type": "invalid_api_key", "status": 401,
+                                                 "message": f"Incorrect API key provided: {FAKE_OPENAI}."},
+                          possibly_paid=False)
+    shown += [str(error), repr(error), json.dumps(error.error)]
+    captured = capsys.readouterr()
+    everything = "\n".join([*shown, captured.out, captured.err])
+    for secret in (*good.values(), "Kv" * 4, "Zq" * 4, "Yw" * 4, FAKE_OPENAI[:14], "12345"):
+        assert secret not in everything, secret
+
+
+def test_openai_variables_are_checked_too():
+    """De variabelen die het pakket openai 3.76.1 zelf uit de omgeving leest (nagelezen op 26-12-2026)."""
+    assert OFFICIAL_BASE_URLS["OPENAI_BASE_URL"] == "https://api.openai.com/v1"
+    # een ander adres: melden, zoals bij de twee andere diensten, zonder het adres te herhalen
+    for other in ("https://api.openai.com", "https://api.openai.com/v2", "http://127.0.0.1:9/nep-adres"):
+        check = check_environment({"OPENAI_BASE_URL": other})
+        assert check.refusals == () and len(check.warnings) == 1
+        assert "OPENAI_BASE_URL" in check.warnings[0] and "nep-adres" not in check.warnings[0]
+    # extra koppen: weigeren (ook leeg), zoals bij ANTHROPIC_CUSTOM_HEADERS; de inhoud wordt nooit herhaald
+    for value in ("X-Test: 1", "", "Authorization: Bearer geheim-123"):
+        check = check_environment({"OPENAI_CUSTOM_HEADERS": value})
+        assert len(check.refusals) == 1 and "OPENAI_CUSTOM_HEADERS" in check.refusals[0]
+        assert "geheim-123" not in repr(check) and check.warnings == ()
+    # het logboek van het pakket en wie de rekening krijgt: melden
+    for name in ("OPENAI_LOG", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
+        check = check_environment({name: "waarde-123"})
+        assert check.refusals == () and len(check.warnings) == 1
+        assert name in check.warnings[0] and "waarde-123" not in check.warnings[0]
+        assert check_environment({name: ""}).warnings == ()
+    # wat niets met beelden te maken heeft, geeft geen melding
+    quiet = check_environment({"OPENAI_ADMIN_KEY": "x", "OPENAI_WEBHOOK_SECRET": "x"})
+    assert quiet.refusals == () and quiet.warnings == ()
 
 
 def test_refusals():
