@@ -11,7 +11,7 @@
   "src/kinderboek/services/claude.py",
   "src/kinderboek/services/google_image.py",
   "src/kinderboek/services/openai_image.py",
-  "src/kinderboek/services/classify.py",
+  "src/kinderboek/services/classify.py", "src/kinderboek/services/settings.py en tests/test_services_settings.py (alleen V2-BEELD-m5: geen bytes van .env in een fout)",
   "pyproject.toml (alleen de pakketten en de markering live)",
   "constraints.txt",
   "tests/test_services_claude.py",

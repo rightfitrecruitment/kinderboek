@@ -17,7 +17,7 @@
   "src/kinderboek/engine/references.py",
   "tests/test_reference_engine.py",
   "src/kinderboek/core/references.py (alleen aanwijzing 11: eerst wie mag beslissen, dan dezelfde status)",
-  "tests/test_references.py (alleen de test daarvoor)"
+  "tests/test_references.py (alleen de test daarvoor)", "src/kinderboek/engine/plates.py en tests/test_plates.py (alleen aanwijzing 2: een PNG met een andere gammawaarde weigeren)"
  ],
  "migration": "none",
  "design_sections": "§18.1, §18.7-18.10, §18.13-18.15, §17.4-17.7, §3.5-3.6, §4.9 (E-REF), §4.11-4.12, §5.5, §6.2, §6.5, §6.8, §8.3, spec 03 §4 (voor zover hoofdstuk 18 niets anders zegt).",

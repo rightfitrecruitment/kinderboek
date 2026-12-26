@@ -4647,8 +4647,8 @@ proefproductie keurt zichzelf niet goed. De tests en de demo gebruiken een herke
    dan geeft hij die uitkomst opnieuw. Pas anders volgt de volgende poging. Zo kost een onderbreking nooit een tweede
    beeld.
 
-**`comparative_qa`** legt de acht platen, de kaft en het portret naast elkaar (VS09, vraag `compare`): ziet iemand of
-iets er ergens anders uit zonder reden? Alle tien de beelden gaan verkleind mee in één vraag; geen groepen van vier zoals
+**`comparative_qa`** legt de acht platen, de kaft en het portret naast elkaar (VS09, §18.10): ziet iemand of iets er
+ergens anders uit zonder reden? Alle tien de beelden gaan verkleind mee in één aanroep; geen groepen van vier zoals
 in §10.6, want dan liggen plaat 1 en plaat 8 nooit naast elkaar. Eén lezing; ‘weet niet’ is nee. Een blokkerende
 bevinding noemt de platen waar zij over gaat, en alleen die gaan terug. Noemt zij geen plaat, of alleen het portret, dan
 valt er niets terug te sturen: de stap stopt meteen (`blocked` `visual_qa_not_passed`) en de melding noemt de uitwegen
@@ -4686,11 +4686,18 @@ is `check_id` = `<code>.<vraag>` (`VS04.7`); in `qa_results` is `rule_id` de cod
 | zonder nummer: de stijl van de Noah-platen | VS01 | kijker | reject | P12 |
 | zonder nummer: het licht past bij dag of avond | VS07 | kijker | reject | P12 |
 
-**Twee vragen over meer beelden tegelijk** staan in dezelfde standaard, onder `book_questions`, allebei met code VS09:
-`compare` (de tien beelden naast elkaar, taak `comparative_qa`, door E-ART; ernst critical als iemand een ander mens lijkt,
-anders reject; gaat de bevinding alleen over het portret, dan altijd reject) en `book` (de dubbele bladzijden van de
-review-PDF, taak `integral_qa`, door E-BOOK: hoort elke tekst bij de plaat ernaast, en valt er iets op wat een ouder bij het
-voorlezen als fout ziet? altijd `signal`). `vision_checks` gaat alleen over één beeld en houdt haar vier doelen.
+**Drie vragen over meer beelden tegelijk** staan in dezelfde standaard, onder `book_questions`, alle drie met code VS09.
+`vision_checks` gaat alleen over één beeld en houdt haar vier doelen.
+
+- `people` en `things` horen bij het vergelijken (één aanroep, taak `comparative_qa`, door E-ART), met alle tien de
+  beelden naast elkaar. `people`: is iedereen op elke plaat en op de kaft dezelfde persoon als op het portret?
+  (`critical`). `things`: zien kleren, dingen, kleuren en tekenstijl er overal hetzelfde uit, behalve waar een brief een
+  verschil noemt? (`reject`). Elk beeld dat anders moet, krijgt een eigen uitkomst met zijn nummer (`image_index`). Een
+  uitkomst zonder nummer, of over het portret zelf, is altijd `reject`: er is dan geen plaat om terug te sturen, en een
+  mens moet haar kunnen aanvaarden (§6.8).
+- `book` hoort bij het samenstellen (taak `integral_qa`, door E-BOOK), met de dubbele bladzijden van de review-PDF:
+  hoort elke tekst bij de plaat ernaast, en valt er iets op wat een ouder bij het voorlezen als fout ziet? Altijd
+  `signal`.
 
 VS10 (na een correctie is niets anders stukgegaan, code) en QA-NEW01, 02, 04 en 05 blijven zoals ze
 zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen ornament.
