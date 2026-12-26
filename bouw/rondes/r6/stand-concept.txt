@@ -1,0 +1,21 @@
+WHERE THE BUILD STANDS (<DATUM>, after round 5 and its documentation)
+- Main branch claude/relaxed-bohr-f9c2vn at <BASIS> (pushed). Rounds 1-5 and 5a are merged. There is a runner, a gateway with mock providers and the first two steps (intake_validate, personalization); the building blocks for writing, checking, storyboard, prompts and picture checks exist as functions. What is missing is what this round builds: the steps in between and after them.
+- THE LEADING DOCUMENTS, in this order: docs/STANDAARD-V2.md (approved by the owner on 26-12-2026), design chapter 18 (binding for this round), design chapter 17 (what round 5a built), the older design, the specifications docs/specs/01-04. Where an older text still says questionnaire 1.1, EB Garamond, one size of letters, one closed review in one call, story text in the picture prompt, a separate sheet per character, VIS-S01 or VIS-L01: that has lapsed.
+- What rounds 1-4 and 5a delivered: see CLAUDE.md (structure and rules) and README.md ("Voortgang"). In short: the core with versions, guards, export gate, productions, intake, references, room plates and QA; the layout and PDF engine with the book form of Standaard V2; the fixed rooms, the paint area and the paste-back; the mock services.
+- What round 5 delivered:
+  EF: <SAMENVATTING EF>
+  E-IN: <SAMENVATTING E-IN>
+  E-STORY1: <SAMENVATTING E-STORY1>
+  E-VQA: <SAMENVATTING E-VQA>
+  E-VIS1: <SAMENVATTING E-VIS1>
+  O1: <SAMENVATTING O1>
+  Integration: <SAMENVATTING INTEGRATIE>
+- In the base commit of this round, made by the lead: 'portrait' in FEEDBACK_ROUTES (core/taxonomy.py), with the tests that pin that list. <OVERIG>
+- Five packages are built at the same time: E-BRIEF, E-STORY2, E-REF, E-BOOK and E-FB, each in its own worktree. E-ART starts later, on the approved branch of E-REF. They are merged one by one in the order E-BRIEF, E-STORY2, E-REF, E-ART, E-BOOK, E-FB. A neighbour of this round does not exist in your branch: fake it in your tests only, with exactly the shape of chapter 18 and the comment "INTEGRATIE: vervang deze nep door <module>".
+- Measured on the base in this environment (Linux, Python 3.13, SQLite 3.55): full suite <AANTAL> passed, <WAARSCHUWINGEN> warnings, about <SECONDEN> seconds (with "-n 2" about <SECONDEN2>). Parked suite (tests/adversarial): <PARKED>.
+- The END-TO-END check after this round (design §9.5, row 6, adapted to chapter 18): the first complete mock production. Sophie 'confirmed' (questionnaire 1.2) -> the production waits for the family portrait -> a human approves it -> awaiting_human_review with a review PDF of 24 pages in the book form of Standaard V2 -> submit_review(changes_requested, a text on plate 2) -> run_job -> again awaiting_human_review with a new fingerprint, only the plates that were touched painted again -> submit_review(approved) -> run_job -> completed with 'released' (painted in 4K, because the check before printing refuses small pictures). LOOK at the pages.
+- pytest-xdist is installed in your .venv by the lead as a help for speed (not a dependency of the project): "python -m pytest -q -n 2".
+- Attribution lines for commit messages in this session (only the verifier commits, on the package branch). End the message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox
+- "The main tree" and "the other worktrees" belong to the lead and to the other packages: never touch them. The build runs in a cloud session (Linux), not on the owner's PC; where a document says "pc", read "this session".
