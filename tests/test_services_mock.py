@@ -16,6 +16,7 @@ import json
 import pickle
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -26,6 +27,8 @@ from kinderboek.services.faults import (
     FAULT_KINDS,
     FAULT_SITES,
     FAULTS_METADATA_KEY,
+    PAINTER_DEFECT_FAULTS,
+    PAINTER_FORMAT_FAULTS,
     Fault,
     FaultScript,
     SimulatedCrash,
@@ -39,9 +42,11 @@ from kinderboek.services.mock import (
     paint_spec_for,
     scope_label,
 )
-from kinderboek.services.painter import IMAGE_SIZES
+from kinderboek.services.painter import IMAGE_SIZES, QUIET_ZONE_V2
 from kinderboek.services.testing import ScriptedGateway, ScriptedGatewayError, no_network
 from kinderboek.services.types import (
+    ASPECT_RATIOS,
+    GOOGLE_ASPECT_RATIOS,
     INPUT_END,
     INPUT_START,
     PROVIDER_ERROR_KINDS,
@@ -113,6 +118,50 @@ def _image_request(prompt="Een fictief kind plant een boom in de tuin.", *, task
                    aspect="16:9", metadata=None, references=()) -> ImageRequest:
     return ImageRequest(task=task, prompt=prompt, references=references, aspect_ratio=aspect, image_size=size,
                         metadata=metadata if metadata is not None else {"target": "spread:3", "attempt": "1"})
+
+
+def _file(picture: Image.Image, format="PNG", **options) -> bytes:
+    buffer = io.BytesIO()
+    picture.save(buffer, format=format, **options)
+    return buffer.getvalue()
+
+
+def _pixels(data: bytes) -> np.ndarray:
+    with Image.open(io.BytesIO(data)) as picture:
+        return np.asarray(picture).astype(int)
+
+
+def _plate(size=(1152, 576)) -> Image.Image:
+    """Een getekende vaste plaat zonder zuiver wit: dat komt in een proefbeeld alleen op de bordjes voor."""
+    width, height = size
+    picture = Image.composite(Image.new("RGB", size, (190, 170, 150)), Image.new("RGB", size, (150, 160, 140)),
+                              Image.linear_gradient("L").resize(size))
+    picture.paste((253, 235, 212), (0, 0, round(0.3 * width) + 1, height))  # links effen papier
+    return picture
+
+
+#: Het witte deel van het masker in de tests hieronder: links, boven, rechts en onder als deel van de plaat.
+ZONE = (0.40, 0.15, 0.90, 0.92)
+
+
+def _mask(size=(1152, 576), zone=ZONE, soft=9) -> Image.Image:
+    """Wit = mag beschilderd worden, met een zachte rand van een paar beeldpunten aan de binnenkant."""
+    x, y = np.arange(size[0]) + 0.5, np.arange(size[1]) + 0.5
+    inside_x = np.minimum(x - zone[0] * size[0], zone[2] * size[0] - x)
+    inside_y = np.minimum(y - zone[1] * size[1], zone[3] * size[1] - y)
+    depth = np.minimum(inside_x[None, :], inside_y[:, None])
+    return Image.fromarray((np.clip(depth / soft, 0, 1) * 255).astype(np.uint8))
+
+
+def _as_input(data: bytes, label: str, mime_type="image/png") -> ImageInput:
+    return ImageInput.from_bytes(data, mime_type=mime_type, label=label)
+
+
+def _base_request(*, size=(1152, 576), base=None, mask=None, **changes) -> ImageRequest:
+    """Een beeldvraag met een vaste plaat en een masker, zoals ronde 6 ze gaat stellen."""
+    base = _as_input(_file(_plate(size)), "ROOM_PLATE:LIVING-ROOM-WHOLE-DAY") if base is None else base
+    mask = _as_input(_file(_mask(size)), "MASK") if mask is None else mask
+    return dataclasses.replace(_image_request(aspect="2:1", size="1K"), base_image=base, mask=mask, **changes)
 
 
 def _vision_request(*, checks=("VS01", "VS05"), metadata=None, task="image_qa") -> VisionRequest:
@@ -393,6 +442,11 @@ def test_every_fault_kind():
         assert painted.outcome == "image"
         assert Image.open(io.BytesIO(painted.image)).info["mock-defect"] == defect
         covered.add(defect)
+    # nieuw in ronde 5a (V2-BEELD): over de rand schilderen kan alleen als er een vaste plaat met een masker is
+    on_base = _base_request()
+    painted = MockImageProvider(faults=script("paint_outside_mask")).generate(on_base, _context(on_base))
+    assert Image.open(io.BytesIO(painted.image)).info["mock-defect"] == "paint_outside_mask"
+    covered.add("paint_outside_mask")
 
     # de mock-vision: fail op de controle in detail
     failing = MockVisionProvider(responders=RESPONDERS, faults=script("vision_fail", detail="VS05"))
@@ -599,6 +653,301 @@ def test_scripted_gateway():
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Een vaste plaat met een masker (pakket V2-BEELD, ontwerp §17.6)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def test_request_hash_unchanged_without_base():
+    """Vastgelegd op de code van vóór ronde 5a (6acd0ba): een vraag zonder vaste plaat houdt precies haar vingerafdruk.
+
+    Verandert hier iets, dan herkent het grootboek een eerder geweigerde vraag niet meer en krijgt elk proefbeeld een
+    andere seed.
+    """
+    data = bytes.fromhex("89504e470d0a1a0a") + b"proef"
+    reference, child = _as_input(data, "STYLE_MASTER"), _as_input(data + b"2", "CHARACTER:CHILD-MAIN")
+    spread = _as_input(data, "SPREAD:3")
+    text = TextRequest(
+        task="story_concept", system="Je schrijft een prentenboek voor een fictief kind.",
+        messages=(Message("user", "Schrijf het idee.\n" + encode_input({"naam": "Mila", "leeftijd": 4}), images=(spread,)),
+                  Message("assistant", "Goed. é 🙂")),
+        json_schema={"type": "object", "properties": {"titel": {"type": "string"}}}, max_tokens=8000, effort="high",
+        metadata={"target": "spread:3", "attempt": "2"},
+    )
+    image = ImageRequest(task="scene_art", prompt="Een fictief kind plant een boom in de tuin.",
+                         references=(reference, child), aspect_ratio="16:9", image_size="4K",
+                         metadata={"target": "spread:3", "attempt": "1"})
+    vision = VisionRequest(
+        task="image_qa", images=(spread, reference),
+        checks=(VisionCheck("VS01", "1.1", "Klopt eis 1 (ë, é)?", "reject"),
+                VisionCheck("VS05", "1.1", "Is de tekstzone rustig?", "critical")),
+        context="Spread 3 van een fictief boek.", metadata={"target": "spread:3"},
+    )
+    assert {name: (request_hash(request), sha256_json(request_summary(request)))
+            for name, request in (("text", text), ("image", image), ("vision", vision))} == {
+        "text": ("e6db271243d267abb0b57782cb41078f4ecef74923f10fc8094edcf7178fcee3",
+                 "26ea2f1a30807edb65fca19e9c94e37ad2ac078236a2d21035c0bf4af0627242"),
+        "image": ("8b8f8e31db0d9e1bd431dc8b2acead2902d7f30b9ac0bb154c4acc18fcc156ef",
+                  "7b79dc6b1a4200c22f81ee974f9250345ee038b8c8365b326cb4eb43054fa956"),
+        "vision": ("c672835df9bb205606ffe7ffdcd382d34879e3140ec51247a2da8dcfc0a58b03",
+                   "ee94086775bbe7df78cb7dece0d4d1bb0175a18e078960ff078f76af2ecb1533"),
+    }
+    assert set(request_summary(image)) == {"task", "kind", "prompt_sha256", "references", "aspect_ratio", "image_size"}
+    # wie de velden wel noemt maar leeg laat, stelt dezelfde vraag
+    assert request_hash(dataclasses.replace(image, base_image=None, mask=None)) == request_hash(image)
+
+
+def test_summary_and_hash_name_the_base_and_the_mask():
+    request = _base_request()
+    without = dataclasses.replace(request, base_image=None, mask=None)
+    summary = request_summary(request)
+    assert summary == {
+        **request_summary(without),
+        "base_image": {"label": "ROOM_PLATE:LIVING-ROOM-WHOLE-DAY", "sha256": request.base_image.sha256},
+        "mask": {"label": "MASK", "sha256": request.mask.sha256},
+    }
+    canonical_json(summary)  # past in het grootboek: alleen hashes en labels, geen bytes
+    # een andere plaat, een ander masker of een andere naam is een andere vraag; metadata is dat niet
+    other_base = _as_input(_file(_plate().transpose(Image.Transpose.FLIP_TOP_BOTTOM)), request.base_image.label)
+    other_mask = _as_input(_file(_mask(zone=(0.35, 0.2, 0.8, 0.9))), "MASK")
+    renamed = dataclasses.replace(request.base_image, label="ROOM_PLATE:GARDEN-WHOLE-DAY")
+    different = [without, dataclasses.replace(request, base_image=other_base),
+                 dataclasses.replace(request, mask=other_mask), dataclasses.replace(request, base_image=renamed)]
+    assert len({request_hash(request), *(request_hash(item) for item in different)}) == 1 + len(different)
+    assert request_hash(dataclasses.replace(request, metadata={"target": "cover"})) == request_hash(request)
+    # de plaat als gewone verwijzing meesturen is iets anders dan erop schilderen
+    assert request_hash(dataclasses.replace(without, references=(request.base_image, request.mask))) != request_hash(request)
+
+
+def test_base_and_mask_belong_together():
+    good = _base_request()
+    base, mask = good.base_image, good.mask
+    with pytest.raises(ValueError, match="zonder masker.*alles mogen overschilderen"):
+        dataclasses.replace(good, mask=None)
+    with pytest.raises(ValueError, match="zonder vaste plaat"):
+        dataclasses.replace(good, base_image=None)
+    for name in ("base_image", "mask"):
+        with pytest.raises(TypeError, match=name):
+            dataclasses.replace(good, **{name: base.data})
+
+    def refused(message, *, base=base, mask=mask, **changes):
+        with pytest.raises(ValueError, match=message):
+            dataclasses.replace(good, base_image=base, mask=mask, **changes)
+
+    def picture(image, format="PNG", mime="image/png", **options):
+        return _as_input(_file(image, format, **options), "X", mime)
+
+    grey = _mask()
+    refused("even groot", mask=picture(_mask((1150, 576))))
+    refused("even groot", mask=picture(_mask((1152, 575))))
+    for wrong in (grey.convert("RGB"), grey.convert("1"), grey.convert("LA"), grey.convert("P")):
+        refused("gewone grijstinten", mask=picture(wrong))
+    refused("moet een PNG zijn", mask=picture(grey, "JPEG", "image/jpeg"))
+    refused("niet te lezen als PNG", mask=picture(grey, "JPEG", "image/png"))  # zegt PNG te zijn, maar is het niet
+    refused("niet te lezen als PNG", mask=_as_input(b"geen beeld", "MASK"))
+    refused("niet te lezen als PNG of JPEG of WEBP", base=_as_input(b"geen beeld", "ROOM_PLATE"))
+    refused("niet te lezen", base=picture(_plate(), "BMP", "image/bmp"))
+    # de verhouding: 2:1 mag van 1,99 tot 2,01, en hoort bij wat er gevraagd is
+    refused("beeldverhouding 16:9", aspect_ratio="16:9")
+    for size, fits in (((1146, 576), False), ((1147, 576), True), ((1157, 576), True), ((1158, 576), False)):
+        plate, shape = picture(_plate(size)), picture(_mask(size))
+        if fits:
+            assert dataclasses.replace(good, base_image=plate, mask=shape).base_image is plate
+        else:
+            refused("beeldverhouding 2:1", base=plate, mask=shape)
+    # een andere verhouding dan 2:1 kan ook, als alles bij elkaar past; een JPEG als plaat ook
+    cover = dataclasses.replace(good, task="cover_art", aspect_ratio="1:1",
+                                base_image=picture(_plate((640, 640)), "JPEG", "image/jpeg"), mask=picture(_mask((640, 640))))
+    assert request_summary(cover)["base_image"]["sha256"] == cover.base_image.sha256
+
+
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")  # Pillow waarschuwt zelf ook
+def test_huge_base_is_refused_without_reading_it():
+    """Alleen de kop van het bestand wordt gelezen: een plaat van miljoenen beeldpunten kost hier niets."""
+    import struct
+    import time
+    import zlib
+
+    def header_only(width, height, color_type):
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"\x00")) + chunk(b"IEND", b"")
+
+    started = time.process_time()
+    # de beeldpunten ontbreken in deze bestanden: wie ze zou lezen, kreeg hier een fout
+    request = _base_request(base=_as_input(header_only(3840, 1920, 2), "ROOM_PLATE"),
+                            mask=_as_input(header_only(3840, 1920, 0), "MASK"))
+    assert request.mask.label == "MASK"
+    for size in ((14_000, 7_000), (100_000, 50_000)):
+        with pytest.raises(ValueError, match="te groot"):
+            _base_request(base=_as_input(header_only(*size, 2), "ROOM_PLATE"), mask=request.mask)
+    assert time.process_time() - started < 1.0
+
+
+def test_painter_stays_in_the_zone_but_not_exactly():
+    """De nagebootste schilder houdt zich aan het masker zoals een echt beeldmodel dat doet: net niet precies.
+
+    Daarom bewijst elke mockproductie dat het terugplakken (``engine/plates.py``) nodig is en werkt.
+    """
+    request = _base_request()
+    context = _context(request, key="p1/scene_art/spread:3/art/0", purpose="art", role="illustrator")
+    response = MockImageProvider().generate(request, context)
+    assert (response.outcome, response.image_mime, response.cost_micros) == ("image", "image/png", 0)
+    assert MockImageProvider().generate(request, context) == response  # dezelfde vraag, precies hetzelfde beeld
+    ground, painted, mask = _pixels(request.base_image.data), _pixels(response.image), _pixels(request.mask.data)
+    assert painted.shape == (576, 1152, 3)
+    change = np.abs(painted - ground).max(axis=2)
+    outside, soft = mask == 0, (mask > 0) & (mask < 255)
+
+    # buiten het vlak: bijna overal een klein beetje anders, en een paar procent duidelijk
+    assert (change[outside] > 0).mean() > 0.95
+    assert 0.02 < (change[outside] > 24).mean() < 0.045
+    # maar nergens een figuur: geen enkel blok van 48 x 48 beeldpunten buiten het vlak is voor een groot deel veranderd
+    strong = np.where(mask == 0, change > 24, False)
+    assert max(strong[y:y + 48, x:x + 48].mean() for y in range(0, 576, 48) for x in range(0, 1152, 48)) < 0.35
+    assert change[soft].max() <= 3  # ook in de zachte rand staat niets, alleen de kleine kleurverschuiving
+
+    # binnen het vlak staan wel figuren, helemaal in het witte deel
+    white = mask == 255
+    assert (change[white] > 24).mean() > 0.15
+    # een andere poging of een andere plaat geeft een ander beeld
+    again = MockImageProvider().generate(request, dataclasses.replace(context, attempt_no=2)).image
+    assert (_pixels(again) != painted).any(axis=2)[white].mean() > 0.1
+    assert Image.open(io.BytesIO(response.image)).info["mock-seed"] == f"p1/scene_art/spread:3/art/0#{request_hash(request)}#1"
+
+
+def test_painter_scales_the_base_to_its_own_size():
+    # een echt model geeft zijn eigen maat terug, ook als de plaat groter of kleiner is dan wat er gevraagd werd
+    for size in ((2048, 1024), (640, 320)):
+        request = _base_request(size=size)
+        painted = _pixels(MockImageProvider().generate(request, _context(request)).image)
+        assert painted.shape == (576, 1152, 3)
+        expected = np.asarray(_plate(size).resize((1152, 576), Image.Resampling.LANCZOS)).astype(int)
+        corner = np.abs(painted - expected)[:80]  # boven het vlak
+        assert np.median(corner) <= 3
+
+
+def test_paint_outside_mask_fault():
+    """Het beeldmodel schildert een figuur over de rand van het vlak: na het terugplakken blijft er een halve figuur
+    over (Standaard V2, vraag 16). Zonder vaste plaat kan dat niet voorkomen."""
+    request = _base_request()
+    context = _context(request, role="illustrator")
+    faults = FaultScript([Fault("paint_outside_mask", "scene_art")])
+    ground, mask = _pixels(request.base_image.data), _pixels(request.mask.data)
+    outside = mask == 0
+    plain = np.abs(_pixels(MockImageProvider().generate(request, context).image) - ground).max(axis=2)
+    crossing_image = MockImageProvider(faults=faults).generate(request, context).image
+    crossing = np.abs(_pixels(crossing_image) - ground).max(axis=2)
+    assert (crossing[outside] > 24).mean() > 0.08 > 0.045 > (plain[outside] > 24).mean()
+    # het figuur ligt echt over de rand: aan beide kanten van één stuk van die rand is een groot blok veranderd
+    left = round(ZONE[0] * 1152)
+    rows = [y for y in range(0, 576 - 48, 12)
+            if (crossing[y:y + 48, left - 48:left - 4] > 24).mean() > 0.8 and (crossing[y:y + 48, left + 12:left + 48] > 24).mean() > 0.8]
+    assert rows, "er loopt geen figuur over de linkerrand van het vlak"
+    assert Image.open(io.BytesIO(crossing_image)).info["mock-defect"] == "paint_outside_mask"
+
+    # zonder vaste plaat: geweigerd, niet stil overgeslagen; en zonder kosten of een tweede poging
+    without = _image_request(size="1K")
+    with pytest.raises(ProviderError, match="paint_outside_mask") as caught:
+        MockImageProvider(faults=faults).generate(without, _context(without))
+    assert (caught.value.kind, caught.value.error["status"], caught.value.possibly_paid) == ("permanent", 400, False)
+    assert caught.value.error["type"] == "mock_impossible_fault" and "vaste plaat" in caught.value.error["message"]
+    # ook niet via een ander defect dat er toevallig voor staat
+    both = FaultScript([Fault("letters", "*"), Fault("paint_outside_mask", "*")])
+    with pytest.raises(ProviderError, match="paint_outside_mask"):
+        MockImageProvider(faults=both).generate(without, _context(without))
+
+
+def test_every_painter_fault_with_and_without_a_base():
+    plain, on_base = _image_request(aspect="2:1", size="1K"), _base_request()
+    ground, mask = _pixels(on_base.base_image.data), _pixels(on_base.mask.data)
+    sizes = {"wrong_aspect": IMAGE_SIZES[("4:3", "1K")], "low_resolution": (1024, 512)}  # te laag: de helft van 2K
+    quiet = slice(0, round(QUIET_ZONE_V2[2] * 1152) - 1)
+    for kind in (*PAINTER_FORMAT_FAULTS, *PAINTER_DEFECT_FAULTS):
+        provider = MockImageProvider(faults=FaultScript([Fault(kind, "*")]))
+        for request in (plain, on_base):
+            if request is plain and kind == "paint_outside_mask":
+                continue  # kan hier niet voorkomen (zie de test hierboven)
+            data = provider.generate(request, _context(request)).image
+            picture = Image.open(io.BytesIO(data))
+            assert picture.size == sizes.get(kind, (1152, 576)), kind
+            assert picture.info.get("mock-defect", "") == ("" if kind in sizes else kind)
+            assert picture.info["mock"] == "1"
+        if kind in ("busy_text_zone", "low_contrast"):
+            # het tekstvlak links is bedorven, buiten het masker: dat is wat het terugplakken moet herstellen
+            assert not mask[:, quiet].any()
+            spoiled = np.abs(_pixels(data) - ground).max(axis=2) > 24
+            assert spoiled[:, quiet].mean() > 0.35, kind
+            # en alleen die linker 30 % van Standaard V2; het stuk ernaast, tot aan het masker, blijft zoals het was
+            beside = slice(quiet.stop + 2, round(ZONE[0] * 1152))
+            assert not mask[:, beside].any() and spoiled[:, beside].mean() < 0.06, kind
+    # geen plek voor het opschrift MOCK, of niets te schilderen: een duidelijke fout, nooit een beeld zonder opschrift
+    for zone, message in (((0.40, 0.4, 0.42, 0.44), "opschrift MOCK"), ((0.5, 0.5, 0.501, 0.501), "geen wit deel")):
+        tiny = _base_request(mask=_as_input(_file(_mask(zone=zone, soft=3)), "MASK"))
+        with pytest.raises(ProviderError, match=message) as caught:
+            MockImageProvider().generate(tiny, _context(tiny))
+        assert (caught.value.kind, caught.value.error["type"]) == ("permanent", "mock_cannot_paint")
+
+
+#: Tekst die in geen enkele vraag kan, en wat de melding erover zegt.
+BAD_TEXT = {
+    "half teken": ("Mila \ud83d", "half teken"),
+    "nul": ("Mila\x00", "stuurteken"),
+    "wistoets": ("Mila\x7f", "stuurteken"),
+    "een megabyte": ("a" * 1_000_000, "te lang"),
+}
+
+
+@pytest.mark.parametrize("name", list(BAD_TEXT))
+def test_text_that_cannot_be_kept_is_refused_at_once(name):
+    """SV1-F3: een los half teken gaf pas bij de vingerafdruk een technische fout; nu weigert elk veld het meteen."""
+    bad, message = BAD_TEXT[name]
+    text, image, vision = _text_request(), _image_request(), _vision_request()
+    digest = "0" * 64
+    places = {
+        "systeemtekst": lambda: dataclasses.replace(text, system=bad),
+        "taak": lambda: dataclasses.replace(text, task=bad),
+        "bericht": lambda: Message("user", bad),
+        "antwoord": lambda: Message("assistant", bad),
+        "opdracht": lambda: dataclasses.replace(image, prompt=bad),
+        "metadata": lambda: dataclasses.replace(image, metadata={"target": bad}),
+        "sleutel in metadata": lambda: dataclasses.replace(text, metadata={bad: "1"}),
+        "metadata van een beoordeling": lambda: dataclasses.replace(vision, metadata={"target": bad}),
+        "label": lambda: _image_input(bad),
+        "soort bestand": lambda: _as_input(_png(), "X", "image/" + bad),
+        "context": lambda: dataclasses.replace(vision, context=bad),
+        "controlevraag": lambda: VisionCheck("VS01", "1.1", bad, "reject"),
+        "code van een controle": lambda: VisionCheck(bad, "1.1", "?", "reject"),
+        "versie van een controle": lambda: VisionCheck("VS01", bad, "?", "reject"),
+        "sleutel van een aanroep": lambda: CallContext(bad, "art", 1, "illustrator", digest),
+        "doel van een aanroep": lambda: CallContext("k", bad, 1, "illustrator", digest),
+        "rol van een aanroep": lambda: CallContext("k", "art", 1, bad, digest),
+    }
+    if name not in ("nul", "wistoets"):  # in JSON staat een stuurteken er als gewone tekens
+        places["schema"] = lambda: dataclasses.replace(text, json_schema={"description": bad})
+        places["sleutel in het schema"] = lambda: dataclasses.replace(text, json_schema={bad: "x"})
+    for place, build in places.items():
+        with pytest.raises(ValueError, match=message) as caught:
+            build()
+        assert type(caught.value) is ValueError, place  # niet de technische UnicodeEncodeError
+        shown = str(caught.value)
+        assert shown.encode("utf-8") and shown.isprintable() and len(shown) < 200, place  # de tekst zelf staat er niet in
+
+
+def test_ordinary_text_still_fits():
+    # witregels, tabs en regeleinden van Windows, accenten, emoji en een heel lang verhaal mogen
+    story = "Mila\tkijkt.\r\nZij zegt: ‘Één boom!’ 🌳\x0bEinde.\n" * 5_000
+    request = _text_request(system=story)
+    assert request_hash(request) and request.system == story
+    assert _image_input("CHARACTER:" + "K" * 64).label.endswith("K")
+    with pytest.raises(ValueError, match="te lang"):
+        _image_input("K" * 201)
+    for label in ("a\nb", "a\u2028b", "a\x85b", "a\tb"):
+        with pytest.raises(ValueError, match="regeleinde of ander stuurteken"):
+            _image_input(label)
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Verdere regels
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -643,8 +992,14 @@ def test_types_refuse_invalid_input():
         _text_request(metadata={"attempt": 1})
     with pytest.raises(ValueError):
         _text_request(schema={"x": float("nan")})
-    with pytest.raises(ValueError, match="2:1"):
-        _image_request(aspect="2:1")
+    # V2-BEELD (ronde 5a): hier werd "2:1" geweigerd, omdat geen beeldmodel die verhouding kende. Volgens Standaard V2 is
+    # elke dubbele pagina 2:1 en lost de adapter het bijsnijden op (ontwerp §17.6), dus nu mag het. Wat de test bewees,
+    # blijft: een verhouding die niet bestaat valt op zodra de vraag wordt gemaakt, met de keuzes erbij.
+    assert _image_request(aspect="2:1").aspect_ratio == "2:1"
+    assert ASPECT_RATIOS == (*GOOGLE_ASPECT_RATIOS, "2:1") and "2:1" not in GOOGLE_ASPECT_RATIOS
+    for aspect in ("2:2", "1:2", "", "16x9", None):
+        with pytest.raises(ValueError, match="Onbekende beeldverhouding.*16:9.*2:1"):
+            _image_request(aspect=aspect)
     with pytest.raises(ValueError):
         _image_request(size="3K")
     with pytest.raises(ValueError):
@@ -725,6 +1080,20 @@ def test_provider_error_is_clean():
     with pytest.raises(TypeError):
         ProviderError("temporary", {"status": "503"}, possibly_paid=False)
     assert len(ProviderError("permanent", {"message": "x" * 5000}, possibly_paid=False).error["message"]) == 500
+
+
+def test_openai_keys_are_scrubbed():
+    """Een sleutel van OpenAI verdwijnt uit elke melding, ook als OpenAI hem zelf half afgedekt terugstuurt."""
+    for key in ("sk-" + "a1B2" * 12, "sk-proj-" + "Q_7-" * 20, "sk-svcacct-" + "z" * 40, "sk-proj-********************9XyZ"):
+        message = scrub_secrets(f"Incorrect API key provided: {key}. You can find your API key elsewhere.")
+        assert key not in message and "sk-" not in message and "[sleutel verwijderd]" in message
+        assert message.endswith("You can find your API key elsewhere.") and scrub_secrets(message) == message
+        error = ProviderError("stop_and_ask_human", {"type": "invalid_api_key", "status": 401, "message": f"({key})"},
+                              possibly_paid=False)
+        assert key not in str(error) and key not in repr(error) and key not in json.dumps(error.error)
+    # gewone woorden waar toevallig ‘sk-’ in staat, blijven heel
+    for text in ("risk-averse-behaviour", "a desk-organizer-basket", "task-specific-words", "sk-kort"):
+        assert scrub_secrets(text) == text
 
 
 def test_vision_shape_and_vision_fail():
