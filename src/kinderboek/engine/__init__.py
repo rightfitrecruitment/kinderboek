@@ -28,10 +28,12 @@ Onderdelen:
 
 - ``printspec``  de aanleverspecificatie van de drukker (geverifieerd / uit de portal (bevestigen) / eigen keuze)
 - ``layout``     paginering en plaatsing van beeld en tekst, in millimeters; de typografie van het boek,
-                 de Master-indeling en het voorstel voor één lettergrootte voor het hele boek
-- ``typeset``    regels afbreken en tekstblokken plaatsen
-- ``fonts``      de lettertypefamilies (Andika, EB Garamond), tekst meten, kerning
-- ``imaging``    beelden bijsnijden, naar sRGB, verkleinen; meten hoe licht en rustig de zone onder de tekst is
+                 de Master-indeling en het voorstel voor één lettergrootte voor het hele boek; de vaste
+                 24 pagina's van Standaard V2 en de meting van een verhaaltekst (``measure_story``)
+- ``typeset``    regels afbreken en tekstblokken plaatsen, ook met harde en fluisterwoorden
+- ``fonts``      de lettertypefamilies (Andika, EB Garamond, Liberation Serif), tekst meten, kerning
+- ``imaging``    beelden bijsnijden, naar sRGB, verkleinen; meten hoe licht en rustig de zone onder de tekst is,
+                 en of het tekstvak van een plaat leeg papier is
 - ``checks``     de controle vóór het drukken (blokkerende fouten en waarschuwingen)
 - ``pdf``        pagina's tekenen als PDF en het resultaat nameten
 - ``preview``    PDF-pagina's als plaatjes naast elkaar leggen
@@ -42,7 +44,9 @@ from .book import (
     ENGINE_VERSION,
     BookPlan,
     ExportBlocked,
+    FormatChange,
     build_plan,
+    change_format,
     check_exact_text,
     current_settings,
     export_filename,
@@ -65,12 +69,17 @@ from .imaging import Tone, ZoneTone, measure_text_zones
 from .layout import (
     TEMPLATE_CHOICES,
     FontSizeAdvice,
+    StoryMeasure,
     TextFit,
     Typography,
     book_typography,
+    first_sentence,
     master_layout,
+    measure_story,
     propose_font_size,
     story_fits,
+    v2_fixed_sizes,
+    v2_layout,
 )
 from .pdf import page_texts
 from .printspec import DEFAULT_SPEC, PrintSpec, load_spec
@@ -126,3 +135,9 @@ __all__ += [
     "reading_pages",
     "render_reading",
 ]
+
+# De boekvorm Standaard V2: de opmaak van een boek, en meten of een verhaaltekst past (zonder boek of database).
+__all__ += ["StoryMeasure", "first_sentence", "measure_story", "v2_layout"]
+
+# Voor een scherm: een boek overzetten naar een andere boekvorm, en de vaste maten in gewone taal.
+__all__ += ["FormatChange", "change_format", "v2_fixed_sizes"]

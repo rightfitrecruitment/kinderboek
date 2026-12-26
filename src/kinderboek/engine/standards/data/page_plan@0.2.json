@@ -1,0 +1,72 @@
+{
+ "key": "page_plan",
+ "version": "0.2",
+ "status": "provisional",
+ "source": "docs/STANDAARD-V2.md deel 2 (Het boek) en deel 12; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.7 en N4; docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md §3 (Boekomvang)",
+ "data": {
+  "format": "v2",
+  "page_target": 24,
+  "page_target_basis": "docs/STANDAARD-V2.md deel 2: altijd 24 pagina's. De vorm is een besluit van de eigenaar; de indeling heeft zijn akkoord, maar is nog niet bewezen in een testboek.",
+  "below_target": "block",
+  "above_target": "block",
+  "fill_to_target": false,
+  "fill_to_printer_minimum": false,
+  "fill_rule": "Voeg geen geforceerde verhaaltekst of betekenisloze pagina’s toe om een drukformaat te vullen.",
+  "never_to_fill_pages": [
+   "extra verhaaltekst schrijven of het verhaal oprekken",
+   "een plaat dubbel gebruiken, of een uitsnede vergroten",
+   "lege pagina's toevoegen",
+   "een ding, een vraag of een naam noemen die niet uit het verhaal of het gezin komt",
+   "de letters groter of kleiner maken"
+  ],
+  "printer_minimum": {
+   "from": "kinderboek.engine.printspec.PrintSpec.min_pages",
+   "blocks": ["final"],
+   "allows": ["review", "released"]
+  },
+  "page_kinds": ["title", "portrait", "scene", "search", "talk", "drawing", "colophon"],
+  "sequence": [
+   {"kind": "title", "first_page": 1, "pages": 1, "side": "right", "from_layout": ["title", "subtitle"], "text": "titel en eventuele ondertitel"},
+   {"kind": "portrait", "first_page": 2, "pages": 2, "side": "left", "from_layout": ["portrait", "dedication"], "text": "links de opdracht en de namen, van links naar rechts zoals iedereen op het gezinsportret staat"},
+   {"kind": "scene", "first_page": 4, "pages": 16, "side": "left", "from_layout": ["scenes"], "text": "8 verhaalplaten van twee pagina's, met links de verhaaltekst, exact"},
+   {"kind": "search", "first_page": 20, "pages": 2, "side": "left", "from_layout": ["search"], "text": "Zoek mee: links 5 dingen, rechts 5 ronde uitsneden uit de verhaalplaten"},
+   {"kind": "talk", "first_page": 22, "pages": 1, "side": "left", "from_layout": ["talk"], "text": "Samen praten: vragen bij het verhaal"},
+   {"kind": "drawing", "first_page": 23, "pages": 1, "side": "right", "from_layout": ["talk"], "text": "een tekenopdracht en een kader om in te tekenen"},
+   {"kind": "colophon", "first_page": 24, "pages": 1, "side": "left", "from_layout": ["colophon"], "text": "het colofon, klein en onderaan"}
+  ],
+  "pictures": {
+   "per_book": 10,
+   "cover": 1,
+   "portrait": 1,
+   "plates": 8,
+   "search_cutouts": "geen nieuwe beelden: uitsneden uit de 8 platen, even groot als op de plaat"
+  },
+  "missing_parts": {
+   "review": "een zichtbaar vak met wat er nog moet komen",
+   "blocks": ["released", "final"],
+   "allows": ["review"],
+   "may_stay_empty": ["subtitle", "dedication", "back_text"]
+  },
+  "even_page_count": true,
+  "empty_pages": {
+   "only_for": [],
+   "reported_in": "empty_pages",
+   "silently_filled": false
+  },
+  "engine_writes_text_outside_story": true,
+  "engine_texts": {
+   "keys": ["search", "talk"],
+   "from": "het vergrendelde verhaal en de gekozen platen",
+   "decided_by": "een mens, samen met het boek"
+  },
+  "texts_outside_story": ["title", "subtitle", "dedication", "portrait", "search", "talk", "colophon", "back_text"],
+  "story_stretched_to_fill": false,
+  "difference_reported_as": "een blokkerende fout voor released en final: een boek in deze vorm heeft precies 8 verhaalplaten en 24 pagina's",
+  "open_decisions": [
+   "Welke 5 dingen er bij ‘Zoek mee’ komen en hoe ze heten, beslist de eigenaar. Voorstel: 5 dingen die ook in de verhaaltekst staan.",
+   "De woorden van de vragen bij ‘Samen praten’ en van de tekenopdracht beslist de eigenaar.",
+   "De tekst van het colofon beslist de eigenaar (ontwerp §17.9). In taxonomy.V2_BOOK_LAYOUT staat een voorstel.",
+   "De maten die de standaard niet noemt (namen, lijst, cirkels, tekenkader, colofon) zijn een voorstel in kinderboek.engine.layout."
+  ]
+ }
+}

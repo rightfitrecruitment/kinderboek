@@ -20,7 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageOps
 
 from ..core.errors import KinderboekError
 from ..core.models import ImageRecord
@@ -232,6 +232,25 @@ def measure_text_zones(pages: Sequence[Page], path_of: Callable[[ImageRecord], P
                 )
             )
     return tuple(measured)
+
+
+def share_beside_color(
+    image: Image.Image, region: tuple[float, float, float, float], color: Color, distance: int
+) -> float:
+    """Welk deel (0..1) van dit stuk van een sRGB-beeld heeft een andere kleur dan ``color``?
+
+    Een beeldpunt telt mee als een van zijn drie kanalen (0-255) meer dan ``distance`` afwijkt. Gemeten op elk beeldpunt
+    van het beeld zelf, niet op een verkleinde kopie: een dunne lijn vervaagt daarin. ``region`` in fracties (links,
+    boven, rechts, onder).
+    """
+    width, height = image.size
+    left, top = min(int(region[0] * width), width - 1), min(int(region[1] * height), height - 1)
+    right, bottom = max(left + 1, int(region[2] * width)), max(top + 1, int(region[3] * height))
+    part = image.crop((left, top, min(right, width), min(bottom, height)))
+    plain = Image.new("RGB", part.size, tuple(round(channel * 255) for channel in color))
+    red, green, blue = ImageChops.difference(part, plain).split()
+    counts = ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()
+    return sum(counts[distance + 1 :]) / (part.width * part.height)
 
 
 def region_tone(image: Image.Image, region: tuple[float, float, float, float]) -> Tone:

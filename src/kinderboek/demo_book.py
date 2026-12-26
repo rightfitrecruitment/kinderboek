@@ -3,11 +3,13 @@
 Het gewone voorbeeldproject (``kinderboek.demo``) is bedoeld om het beoordelen en vergelijken uit
 te proberen en heeft maar een paar scènes. Dit voorbeeld is een **heel boek van 24 pagina's**:
 twaalf scènes, elk met een gekozen illustratie op drukresolutie, een apart omslagbeeld en een
-opgeslagen opmaak waarin alle indelingen voorkomen.
+opgeslagen opmaak waarin alle indelingen van de vrije boekvorm voorkomen. Een boek in Standaard V2 maakt
+``kinderboek.demo_v2``.
 
 Alles is verzonnen. De "illustraties" tekent deze code zelf met Pillow: het zijn **placeholders,
 geen AI-uitvoer**, en dat staat ook in elk beeld. Ze zijn er om de techniek te kunnen controleren
-(doorlopen over twee pagina's, afloop, tekst in het beeld), niet om mooi te zijn.
+(doorlopen over twee pagina's, afloop, tekst in het beeld), niet om mooi te zijn. De goedkeuring bij elk
+beeld is ook een voorbeeld: niemand heeft ze echt beoordeeld.
 
 Net als ``kinderboek.demo`` gebruikt dit bestand alleen de publieke API van de centrale backend.
 
@@ -32,6 +34,11 @@ from .engine.layout import cover_geometry
 from .engine.printspec import DEFAULT_SPEC, PrintSpec, pixels_for
 
 DEMO_BOOK_TITLE = "Voorbeeld: Mila en de verdwenen ster (compleet boek)"
+
+#: Een boek wordt alleen vrijgegeven en gedrukt als elk beeld is goedgekeurd (Standaard V2, deel 7). In een
+#: voorbeeldboek is die goedkeuring verzonnen; naam en toelichting zeggen dat eerlijk.
+DEMO_REVIEWER = "Voorbeeldbeoordelaar (fictief)"
+DEMO_REVIEW_NOTE = "Voorbeeld: een verzonnen goedkeuring, zodat het voorbeeldboek de hele weg kan laten zien."
 
 NIGHT_TOP, NIGHT_BOTTOM = "#0E1730", "#2A4480"
 GRASS, GRASS_DARK = "#2F5238", "#22402B"
@@ -205,7 +212,7 @@ def create_demo_book(backend: Backend, *, actor: str = "", dpi: int = 300, spec:
         label_at = 0.10 if layout.get("text_place", "top") == "bottom" else 0.90
         art = _PAINTERS[painter](sizes[shape])
         art.label([0.25, 0.75] if shape == "spread" else [0.5], label_at)
-        b.images.import_generated(
+        image = b.images.import_generated(
             pid,
             art.png(),
             f"scene-{index:02d}.png",
@@ -216,6 +223,7 @@ def create_demo_book(backend: Backend, *, actor: str = "", dpi: int = 300, spec:
             status="selected",
             actor=actor,
         )
+        b.reviews.add_review(image.id, "approved", notes=DEMO_REVIEW_NOTE, reviewer=DEMO_REVIEWER)
 
     front = cover_geometry(spec, 24).front_image
     cover_art = _paint_cover(size_for(front.w, front.h))
@@ -229,6 +237,7 @@ def create_demo_book(backend: Backend, *, actor: str = "", dpi: int = 300, spec:
         notes="Apart getekend omslagbeeld (staand formaat).",
         actor=actor,
     )
+    b.reviews.add_review(cover_image.id, "approved", notes=DEMO_REVIEW_NOTE, reviewer=DEMO_REVIEWER)
 
     b.books.save_layout(
         pid,

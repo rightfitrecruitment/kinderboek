@@ -5,20 +5,24 @@ boek te lezen en te beoordelen), het vrijgegeven boek (precies de goedgekeurde v
 bestanden. Dit scherm rekent zelf niets uit en beslist niets: de opmaak, de controle, wat elke soort uitvoer
 tegenhoudt (``engine.output_blockers``) en de PDF's komen uit de Production Engine (``kinderboek.engine``);
 opslaan en vastleggen gaat via de centrale backend. Een latere webshop gebruikt precies dezelfde functies.
+
+Bij de opmaak hoort een boekvorm (``taxonomy.BOOK_FORMATS``). Een boek in Standaard V2 heeft een vaste letter en
+vaste maten: die staan er als tekst, en er is alleen in te vullen wat per boek verschilt.
 """
 
 from __future__ import annotations
 
 import errno
 import io
+from operator import itemgetter
 
 import streamlit as st
 
 from kinderboek import engine
 from kinderboek.core import Backend, KinderboekError, taxonomy
 from kinderboek.core.books import confirmed_by_name
-from kinderboek.core.models import BookExport, BookReview, ExportAttempt, Project
-from kinderboek.engine import BookPlan, Finding, preview
+from kinderboek.core.models import BookExport, BookLayout, BookReview, ExportAttempt, Project
+from kinderboek.engine import BookPlan, Finding, checks, imaging, layout, preview
 from kinderboek.engine.printspec import PORTAL_READ_ON, SOURCE_PORTAL
 
 from .. import ui
@@ -42,9 +46,9 @@ _OUTPUTS: dict[str, dict[str, str]] = {
         "spinner": "De review-PDF wordt gemaakt en nagemeten …",
     },
     "released": {
-        "what": "Het boek zoals het is goedgekeurd, om te lezen of digitaal te leveren. Kan alleen als de laatste "
-        "beoordeling precies deze versie goedkeurt en er een kaft is gekozen. De maten van de drukker hoeven niet "
-        "bevestigd te zijn.",
+        "what": "Het boek zoals het is goedgekeurd, om te lezen of digitaal te leveren. Kan alleen als elk beeld in het "
+        "boek is goedgekeurd, de laatste beoordeling precies deze versie goedkeurt en er een kaft is gekozen. De maten "
+        "van de drukker hoeven niet bevestigd te zijn.",
         "button": "Boek vrijgeven",
         "icon": ":material/verified:",
         "spinner": "Het vrijgegeven boek wordt gemaakt en nagemeten …",
@@ -90,6 +94,26 @@ _OS_PROBLEMS = {
 
 #: Hoe groot de pagina's van een review-PDF in het scherm worden getoond (punten per inch).
 _READING_DPI = 40.0
+
+#: Wat elke boekvorm is, in gewone taal.
+_FORMAT_NOTES = {
+    "v2": f"De vaste vorm van een Dear Chapter-boek: altijd {taxonomy.V2_PAGE_COUNT} pagina's met "
+    f"{taxonomy.V2_SCENE_COUNT} platen, een vaste letter en vaste maten. Je vult alleen in wat per boek verschilt.",
+    "free": "Elke scène heeft een eigen indeling, en je kiest zelf de letter en de maten. Zo zijn de boeken van vóór "
+    "Standaard V2 gemaakt.",
+}
+
+#: Wat de extra hulplijnen van een boek in Standaard V2 betekenen.
+_V2_GUIDES = (
+    "Oranje: het tekstvak. Paars: tot hier is een plaat leeg papier. Blauw in het binnenwerk: de strook om de vouw, "
+    f"zonder gezichten of handen. Grijs: {taxonomy.V2_EDGE_MARGIN_MM:g} mm van de rand. "
+)
+
+#: De onderdelen van een boek in Standaard V2, in de volgorde van het boek.
+_V2_PARTS = ("Titel en kaft", "Gezinsportret", "Platen", "Zoek mee", "Samen praten en colofon")
+
+#: Een regel van "Zoek mee" waar nog niets is ingevuld.
+_EMPTY_SEARCH_ITEM = {"text": "", "scene_id": None, "x": None, "y": None}
 
 
 def render() -> None:
@@ -179,6 +203,7 @@ def _summary(plan: BookPlan, blockers: dict[str, list[Finding]]) -> None:
     if pages["page_target"] != pages["natural_page_count"]:
         count += f" (werkdoel {pages['page_target']})"
     parts = [
+        ui.badge(f"Boekvorm: {taxonomy.BOOK_FORMATS[pages['format']]}", "violet" if plan.book.is_v2 else "gray"),
         ui.badge(count, "blue"),
         ui.badge(ui.plural(len(errors), "blokkerende fout", "blokkerende fouten"), "red")
         if errors
@@ -205,11 +230,20 @@ def _summary(plan: BookPlan, blockers: dict[str, list[Finding]]) -> None:
             "Een blokkerende fout houdt de drukklare bestanden tegen, en de meeste ook het vrijgeven. Een review-PDF "
             "om te lezen kan bijna altijd: wat elke soort uitvoer nog nodig heeft, staat bij Beoordeling en export. "
             "Een waarschuwing houdt niets tegen: kijk ernaar en beslis zelf. Dit zijn technische controles (beeld "
-            "aanwezig, resolutie, tekst past en is leesbaar, maten); of een illustratie inhoudelijk goed is, "
-            "beoordeel je bij Beoordelen."
+            "aanwezig, resolutie, tekst past en is leesbaar, maten). Of een illustratie inhoudelijk goed is, "
+            "beoordeel je bij Beoordelen: elk beeld in het boek heeft daar een goedkeuring nodig."
         )
         for finding in plan.findings:
             st.markdown(_finding_line(finding))
+        unapproved = [finding for finding in plan.findings if finding.code.startswith("image_review_")]
+        # Rechtstreeks naar het beeld zelf: een referentie (het gezinsportret) staat niet in de wachtrij van Beoordelen.
+        if unapproved and st.button(
+            "Beelden beoordelen",
+            key="book_review_images",
+            icon=":material/rate_review:",
+            help="Opent het eerste beeld in het boek dat nog geen goedkeuring heeft.",
+        ):
+            ui.open_review(min(unapproved, key=lambda finding: finding.page or 0).image_id)
 
 
 # ----------------------------------------------------------------------------
@@ -255,7 +289,8 @@ def _preview(b: Backend, project: Project, plan: BookPlan) -> None:
         st.caption(
             "De volledige PDF-pagina's, inclusief de rand die wordt afgesneden. Rood: de snijlijn (bij het omslag: het "
             "deel dat je van buiten ziet). Groen: de veilige zone voor tekst. Blauw: de vouwen van rug en kneep. "
-            "De hulplijnen staan alleen in deze preview, nooit in de PDF."
+            + (_V2_GUIDES if plan.book.is_v2 else "")
+            + "De hulplijnen staan alleen in deze preview, nooit in de PDF."
         )
     else:
         st.caption(
@@ -294,6 +329,34 @@ def _choice(label: str, options: dict, current: object, key: str, *, help: str |
     keys = list(options)
     ui.keep_choice(key, keys, current if current in keys else keys[0])
     return st.selectbox(label, keys, format_func=lambda option: options[option], key=key, help=help)
+
+
+def _optional_choice(
+    label: str, options: dict, current: object, key: str, *, empty: str, help: str | None = None
+) -> object:
+    """Als ``_choice``, maar niets kiezen (``None``) kan ook; dan staat er ``empty``.
+
+    Streamlit toont bij None de tekst van ``placeholder`` (standaard Engels), daarom gaat dezelfde tekst er twee keer in.
+    """
+    keys = [None, *options]
+    ui.keep_choice(key, keys, current if current in options else None)
+    return st.selectbox(
+        label, keys, format_func=lambda option: options.get(option, empty), placeholder=empty, key=key, help=help
+    )
+
+
+def _image_labels(b: Backend, project: Project, chosen: int | None, *, references: bool = False) -> dict[int, str]:
+    """De beelden waaruit een mens de kaft of het gezinsportret kiest: alles wat niet is afgekeurd of gearchiveerd.
+
+    Referentiebeelden staan er alleen bij als dat gevraagd is (``references``). Wat nu gekozen is (``chosen``), staat er
+    altijd bij, ook een referentie: anders zou het scherm een goede keuze stilletjes laten vallen bij het opslaan.
+    """
+    _scene_ids, scene_name = ui.scene_choices(project.id)
+    return {
+        image.id: ui.image_label(image, scene_name)
+        for image in b.images.list(project.id)
+        if image.status != "rejected" and (image.kind == "generated" or references or image.id == chosen)
+    }
 
 
 def _scene_status(plan: BookPlan, scene_id: int) -> str:
@@ -355,15 +418,76 @@ def _zone_inputs(key: str, zone: dict, *, disabled: bool = False) -> dict[str, f
 
 
 def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
+    """Eerst de boekvorm; daaronder wat er in die vorm te kiezen of in te vullen is, en de eerdere versies."""
     settings, saved = engine.current_settings(b, project.id)
-    spec = plan.book.spec
-    cover = settings["cover"]
-    scenes = [item.scene for item in plan.book.scenes]
     version_no = saved.version_no if saved else 0
-    prefix = f"book_{project.id}_v{version_no}"
     # Een afgerond of gearchiveerd project: de opmaak ligt vast (de reden staat al bovenaan, page_header).
     # Exporteren en beoordelen kan nog wel.
     locked = bool(b.projects.edit_lock(project.id))
+
+    if saved is not None:
+        st.caption(ui.version_caption(saved.version_no, saved.created_at, saved.created_by))
+    if _format_choice(b, project, settings, version_no, locked=locked):
+        if settings["format"] == "v2":
+            _v2_layout(b, project, plan, settings, version_no, locked=locked)
+        else:
+            _free_layout(b, project, plan, settings, saved, locked=locked)
+    _layout_history(b, project, current_no=version_no, locked=locked)
+
+
+def _format_choice(b: Backend, project: Project, settings: dict, version_no: int, *, locked: bool) -> bool:
+    """De boekvorm kiezen. Geeft terug of de opmaak van de huidige vorm eronder mag staan.
+
+    Een andere vorm kiezen slaat nog niets op: eerst staat er wat er wel en niet meegaat, met een knop om het te doen.
+    Dan komt er een nieuwe versie van de opmaak bij; de oude blijft in de geschiedenis.
+    """
+    current, formats = settings["format"], taxonomy.BOOK_FORMATS
+    key = f"book_format_{project.id}_v{version_no}"
+    ui.keep_choice(key, list(formats), current)
+    st.markdown("**Boekvorm**")
+    chosen = ui.switch("Boekvorm", formats, key)
+    st.caption(_FORMAT_NOTES[chosen])
+    if chosen == current:
+        return True
+    change = engine.change_format(b, project.id, chosen)
+    with st.container(border=True):
+        st.markdown(f"**Dit boek overzetten naar “{formats[chosen]}”?**")
+        if change.kept:
+            st.markdown(f"- Gaat mee: {ui.esc(', '.join(change.kept))}.")
+        if change.left_behind:
+            st.markdown(f"- Gaat niet mee: {ui.esc(', '.join(change.left_behind))}.")
+        st.caption(
+            "Er komt een nieuwe versie van de opmaak bij, gemaakt van de opgeslagen opmaak. De opmaak van nu blijft "
+            "bewaard en kun je altijd terugzetten."
+            if version_no
+            else "Er komt een eerste versie van de opmaak."
+        )
+        if st.button(
+            f"Boekvorm “{formats[chosen]}” gebruiken",
+            key=f"{key}_apply",
+            type="primary",
+            icon=":material/swap_horiz:",
+            disabled=locked,
+        ):
+            with ui.error_box():
+                stored = b.books.save_layout(
+                    project.id, change.layout, change_note=f"Boekvorm: {formats[chosen]}", actor=ui.actor()
+                )
+                ui.report_saved("Opmaak", version_no or None, stored.version_no)
+                st.rerun()
+    return False
+
+
+# --- boekvorm Vrij ----------------------------------------------------------
+
+
+def _free_layout(
+    b: Backend, project: Project, plan: BookPlan, settings: dict, saved: BookLayout | None, *, locked: bool
+) -> None:
+    spec = plan.book.spec
+    scenes = [item.scene for item in plan.book.scenes]
+    version_no = saved.version_no if saved else 0
+    prefix = f"book_{project.id}_v{version_no}"
 
     if saved is None:
         st.info(
@@ -371,8 +495,6 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             "pagina's, andere illustraties op de rechterpagina met de tekst links. Pas aan wat je wilt en sla op.",
             icon=":material/info:",
         )
-    else:
-        st.caption(ui.version_caption(saved.version_no, saved.created_at, saved.created_by))
 
     # De typografie: begin bij wat is opgeslagen. Geen ``value=`` bij deze keuzes, zodat de knop
     # “Typografie van de Master invullen” ze kan zetten zonder dat Streamlit over twee bronnen klaagt.
@@ -473,54 +595,7 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
         text_zone = _zone_inputs(f"{prefix}__zone", settings["text_zone"])
 
         st.markdown("**De kaft**")
-        images = [image for image in b.images.list(project.id, kind="generated") if image.status != "rejected"]
-        _scene_ids, scene_name = ui.scene_choices(project.id)
-        image_labels = {image.id: ui.image_label(image, scene_name) for image in images}
-        image_options = [None, *image_labels]
-        image_key = f"{prefix}__cover_image"
-        ui.keep_choice(image_key, image_options, cover["image_id"] if cover["image_id"] in image_labels else None)
-        if cover["image_id"] is not None and cover["image_id"] not in image_labels:
-            st.warning(
-                "Het beeld dat als kaft was gekozen, is afgekeurd of gearchiveerd. Er wordt niet stilletjes een ander "
-                "beeld gebruikt: kies hieronder een ander kaftbeeld en sla de opmaak op. Tot die tijd kan alleen een "
-                f"review-PDF, met de plaatshouder “{taxonomy.NO_COVER_TEXT}”.",
-                icon=":material/image_not_supported:",
-            )
-        columns = st.columns(2)
-        # "Geen keuze" (None) betekent: er is nog geen kaft. Streamlit toont bij None de tekst van
-        # ``placeholder`` (standaard Engels), daarom staat dezelfde tekst er twee keer.
-        cover_image_id = columns[0].selectbox(
-            "Kaftbeeld",
-            image_options,
-            format_func=lambda image_id: image_labels.get(image_id, taxonomy.NO_COVER_TEXT),
-            placeholder=taxonomy.NO_COVER_TEXT,
-            key=image_key,
-            help="De kaft is een apart ontworpen beeld: importeer het bij Gegenereerde beelden (zonder scène) en "
-            "kies het hier. Een illustratie uit het boek wordt nooit vanzelf de kaft. Zonder kaft kan alleen een "
-            "review-PDF; vrijgeven en drukklare bestanden wachten op de kaft.",
-        )
-        with columns[1]:
-            cover_layout = _choice(
-                "Indeling van het omslag", taxonomy.COVER_LAYOUTS, cover["layout"], f"{prefix}__cover_layout"
-            )
-        columns = st.columns([1, 2, 2])
-        cover_color = columns[0].color_picker(
-            "Kleur",
-            value=cover["color"],
-            key=f"{prefix}__cover_color",
-            help="De kleur van achterkant, rug en kneep als het kaftbeeld alleen op de voorkant staat.",
-        )
-        with columns[1]:
-            title_place = _choice(
-                "Plaats van de titel", taxonomy.LAYOUT_TEXT_PLACES, cover["title_place"], f"{prefix}__title_place"
-            )
-        with columns[2]:
-            title_style = _choice(
-                "Stijl van de titel", taxonomy.LAYOUT_TEXT_STYLES, cover["title_style"], f"{prefix}__title_style"
-            )
-        back_text = st.text_area(
-            "Tekst op de achterkant", value=settings["back_text"], key=f"{prefix}__back", height=100
-        )
+        cover_settings = _cover_inputs(b, project, settings, prefix)
 
         st.markdown("**De scènes**")
         st.caption(
@@ -555,15 +630,7 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             "subtitle": subtitle,
             "dedication": dedication,
             "closing_text": closing_text,
-            "back_text": back_text,
-            "cover": {
-                **cover,
-                "image_id": cover_image_id,
-                "layout": cover_layout,
-                "color": cover_color,
-                "title_place": title_place,
-                "title_style": title_style,
-            },
+            **cover_settings,
             "scenes": scene_settings,
         }
         with ui.error_box():
@@ -571,7 +638,61 @@ def _layout(b: Backend, project: Project, plan: BookPlan) -> None:
             ui.report_saved("Opmaak", saved.version_no if saved else None, stored.version_no)
             st.rerun()
 
-    _layout_history(b, project, current_no=version_no, locked=locked)
+
+def _cover_inputs(b: Backend, project: Project, settings: dict, prefix: str) -> dict:
+    """De keuzes voor de kaft, in elke boekvorm dezelfde: geeft de instellingen ``cover`` en ``back_text``."""
+    cover = settings["cover"]
+    image_labels = _image_labels(b, project, cover["image_id"])
+    if cover["image_id"] is not None and cover["image_id"] not in image_labels:
+        st.warning(
+            "Het beeld dat als kaft was gekozen, is afgekeurd of gearchiveerd. Er wordt niet stilletjes een ander "
+            "beeld gebruikt: kies hieronder een ander kaftbeeld en sla de opmaak op. Tot die tijd kan alleen een "
+            f"review-PDF, met de plaatshouder “{taxonomy.NO_COVER_TEXT}”.",
+            icon=":material/image_not_supported:",
+        )
+    columns = st.columns(2)
+    with columns[0]:
+        cover_image_id = _optional_choice(
+            "Kaftbeeld",
+            image_labels,
+            cover["image_id"],
+            f"{prefix}__cover_image",
+            empty=taxonomy.NO_COVER_TEXT,
+            help="De kaft is een apart ontworpen beeld: importeer het bij Gegenereerde beelden (zonder scène) en "
+            "kies het hier. Een illustratie uit het boek wordt nooit vanzelf de kaft. Zonder kaft kan alleen een "
+            "review-PDF; vrijgeven en drukklare bestanden wachten op de kaft.",
+        )
+    with columns[1]:
+        cover_layout = _choice(
+            "Indeling van het omslag", taxonomy.COVER_LAYOUTS, cover["layout"], f"{prefix}__cover_layout"
+        )
+    columns = st.columns([1, 2, 2])
+    cover_color = columns[0].color_picker(
+        "Kleur",
+        value=cover["color"],
+        key=f"{prefix}__cover_color",
+        help="De kleur van achterkant, rug en kneep als het kaftbeeld alleen op de voorkant staat.",
+    )
+    with columns[1]:
+        title_place = _choice(
+            "Plaats van de titel", taxonomy.LAYOUT_TEXT_PLACES, cover["title_place"], f"{prefix}__title_place"
+        )
+    with columns[2]:
+        title_style = _choice(
+            "Stijl van de titel", taxonomy.LAYOUT_TEXT_STYLES, cover["title_style"], f"{prefix}__title_style"
+        )
+    back_text = st.text_area("Tekst op de achterkant", value=settings["back_text"], key=f"{prefix}__back", height=100)
+    return {
+        "cover": {
+            **cover,
+            "image_id": cover_image_id,
+            "layout": cover_layout,
+            "color": cover_color,
+            "title_place": title_place,
+            "title_style": title_style,
+        },
+        "back_text": back_text,
+    }
 
 
 def _scene_choices(plan: BookPlan, scene, current: dict, key: str, settings: dict) -> dict:
@@ -586,7 +707,8 @@ def _scene_choices(plan: BookPlan, scene, current: dict, key: str, settings: dic
         st.markdown(f"**{ui.esc(ui.scene_label(scene))}** {_scene_status(plan, scene.id)}")
         row = st.columns([4, 2.2, 1.8, 3])
         with row[0]:
-            chosen["template"] = _choice("Indeling", taxonomy.LAYOUT_TEMPLATES, current["template"], f"{key}_template")
+            templates = {name: taxonomy.LAYOUT_TEMPLATES[name] for name in taxonomy.FORMAT_TEMPLATES["free"]}
+            chosen["template"] = _choice("Indeling", templates, current["template"], f"{key}_template")
         if "text_page" in used:
             with row[1]:
                 chosen["text_page"] = _choice("Tekst op", taxonomy.LAYOUT_TEXT_PAGES, current["text_page"], f"{key}_page")
@@ -611,6 +733,266 @@ def _scene_choices(plan: BookPlan, scene, current: dict, key: str, settings: dic
         elif not used:
             row[1].caption("De tekst staat op een eigen pagina naast de illustratie: hier is niets te kiezen.")
     return chosen
+
+
+# --- boekvorm Standaard V2 --------------------------------------------------
+
+
+def _v2_layout(
+    b: Backend, project: Project, plan: BookPlan, settings: dict, version_no: int, *, locked: bool
+) -> None:
+    """Een boek in Standaard V2: de vaste maten als tekst, en per onderdeel van het boek wat er in te vullen is.
+
+    Dit is bewust geen formulier: bij “Zoek mee” zie je zo meteen waar de cirkel komt. Er wordt pas iets opgeslagen met
+    de knop onderaan, en dan alles tegelijk.
+    """
+    prefix = f"book_{project.id}_v{version_no}"
+    with st.expander("Vaste maten", icon=":material/straighten:"):
+        st.caption("Deze maten zijn voor elk boek in Standaard V2 hetzelfde. Daarom zijn ze hier niet te wijzigen.")
+        rows = ["| Onderdeel | Maat |", "|---|---|"]
+        rows += [f"| {ui.esc(name)} | {ui.esc(size)} |" for name, size in engine.v2_fixed_sizes(plan.book.spec)]
+        st.markdown("\n".join(rows))
+
+    data = dict(settings)
+    cover, portrait, plates, search, talk = st.tabs(_V2_PARTS, key=f"book_v2_part_{project.id}")
+    with cover:
+        data.update(_v2_title_and_cover(b, project, plan, settings, prefix))
+    with portrait:
+        data.update(_v2_portrait(b, project, plan, settings, prefix))
+    with plates:
+        data["scenes"] = _v2_plates(plan, settings, prefix)
+    with search:
+        data["search"] = _v2_search(b, project, plan, settings, prefix)
+    with talk:
+        data.update(_v2_talk(plan, settings, prefix))
+
+    note = ui.change_note_input(f"{prefix}__note")
+    if data != settings:
+        st.caption("Er zijn wijzigingen die nog niet zijn opgeslagen.")
+    if st.button("Opmaak opslaan", key=f"{prefix}__save", type="primary", icon=":material/save:", disabled=locked):
+        with ui.error_box():
+            stored = b.books.save_layout(project.id, data, change_note=note, actor=ui.actor())
+            ui.report_saved("Opmaak", version_no, stored.version_no)
+            st.rerun()
+
+
+def _lines(text: str | None) -> list[str]:
+    """Een tekstveld met één ding per regel, als lijst; lege regels tellen niet mee."""
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def _findings_on(plan: BookPlan, *kinds: str) -> list[Finding]:
+    """De bevindingen bij deze soorten pagina's (``"cover"`` = het omslag)."""
+    return plan.findings_for(tuple(page.number for page in (plan.cover, *plan.interior.pages) if page.kind in kinds))
+
+
+def _saved_findings(findings: list[Finding]) -> None:
+    """Wat de controle vindt. Dat gaat over de opgeslagen opmaak, niet over wat er net is ingevuld."""
+    if findings:
+        st.caption("Controle van de opgeslagen opmaak:")
+    for finding in findings:
+        st.caption(_finding_line(finding))
+
+
+def _v2_title_and_cover(b: Backend, project: Project, plan: BookPlan, settings: dict, prefix: str) -> dict:
+    columns = st.columns(2)
+    title = columns[0].text_input(
+        "Titel",
+        value=settings["title"],
+        key=f"{prefix}__title",
+        placeholder=plan.book.title,
+        help="Leeg laten = de titel uit de Story Bible (Verhaal), of anders de naam van het project.",
+    )
+    subtitle = columns[1].text_input("Ondertitel", value=settings["subtitle"], key=f"{prefix}__subtitle")
+    st.markdown("**De kaft**")
+    cover_settings = _cover_inputs(b, project, settings, prefix)
+    _saved_findings(_findings_on(plan, "title", "cover"))
+    return {"title": title, "subtitle": subtitle, **cover_settings}
+
+
+def _v2_portrait(b: Backend, project: Project, plan: BookPlan, settings: dict, prefix: str) -> dict:
+    portrait = settings["portrait"]
+    # Het gezinsportret wordt een referentie van het project (ontwerp §17.5): die staan hier dus ook in de lijst.
+    labels = _image_labels(b, project, portrait["image_id"], references=True)
+    st.caption(
+        "Het gezinsportret staat vooraan in het boek, over twee pagina's. Links, op het lege papier, komen de opdracht en "
+        "de namen."
+    )
+    if portrait["image_id"] is not None and portrait["image_id"] not in labels:
+        st.warning(
+            "Het beeld dat als gezinsportret was gekozen, is afgekeurd of gearchiveerd. Er wordt niet stilletjes een "
+            "ander beeld gebruikt: kies hieronder een ander beeld en sla de opmaak op.",
+            icon=":material/image_not_supported:",
+        )
+    fields, picture = st.columns(2)
+    with fields:
+        image_id = _optional_choice(
+            "Gezinsportret",
+            labels,
+            portrait["image_id"],
+            f"{prefix}__portrait",
+            empty="Nog geen gezinsportret gekozen",
+            help="Importeer het portret bij Referentiebeelden, of bij Gegenereerde beelden (zonder scène), en kies het "
+            "hier. Het heeft dezelfde vorm als de platen: twee keer zo breed als hoog, met links leeg papier.",
+        )
+        dedication = st.text_area(
+            "Opdracht",
+            value=settings["dedication"],
+            key=f"{prefix}__dedication",
+            height=100,
+            placeholder=plan.book.dedication,
+            help="Leeg laten = de opdracht uit de Story Bible (Personalisatie).",
+        )
+        names = _lines(
+            st.text_area(
+                "Namen, van links naar rechts (één per regel)",
+                value="\n".join(portrait["names"]),
+                key=f"{prefix}__names",
+                height=150,
+            )
+        )
+        if names:
+            st.caption(f"Zo komt het in het boek: “{ui.esc(layout.names_line(names))}”.")
+    with picture:
+        if image_id is not None:
+            ui.show_image(b.images.get(image_id))
+    _saved_findings(_findings_on(plan, "portrait"))
+    return {"dedication": dedication, "portrait": {"image_id": image_id, "names": names}}
+
+
+def _v2_plates(plan: BookPlan, settings: dict, prefix: str) -> dict:
+    """Per plaat de woorden die hard of fluisterend klinken; de rest van een plaat ligt vast."""
+    st.caption(
+        "De tekst van een scène staat links op haar plaat. De eerste zin van het boek is altijd groot. Welke woorden er "
+        "verder hard klinken (grote letters) of fluisterend (kleine letters), kies je hier. Neem ze precies over uit de "
+        "tekst, met hoofdletters en leestekens."
+    )
+    if not plan.book.scenes:
+        st.caption("Dit boek heeft nog geen scènes. Voeg ze toe bij Verhaal en scènes.")
+    _saved_findings([finding for finding in plan.findings if finding.code == "v2_scene_count"])
+    chosen: dict[str, dict] = {}
+    for item in plan.book.scenes:
+        scene, current = item.scene, settings["scenes"][str(item.scene.id)]
+        words: list[dict] = []
+        with st.container(border=True):
+            st.markdown(f"**{ui.esc(ui.scene_label(scene))}** {_scene_status(plan, scene.id)}")
+            picture, fields = st.columns(2)
+            with picture:
+                if item.image is not None:
+                    ui.show_image(item.image)
+                else:
+                    st.caption("Bij deze scène is nog geen bruikbare plaat gekozen.")
+            with fields:
+                if item.story_text:
+                    st.text(item.story_text)
+                else:
+                    st.caption("Deze scène heeft nog geen verhaaltekst.")
+                for column, (kind, label) in zip(st.columns(2), taxonomy.EMPHASIS_KINDS.items(), strict=True):
+                    typed = column.text_area(
+                        f"{label} (één per regel)",
+                        value="\n".join(part["text"] for part in current["emphasis"] if part["kind"] == kind),
+                        key=f"{prefix}__scene_{scene.id}_{kind}",
+                        height=120,
+                    )
+                    words += [{"text": line, "kind": kind} for line in _lines(typed)]
+            _saved_findings([finding for finding in plan.findings if finding.scene_id == scene.id])
+        # Dezelfde woorden in een andere volgorde zijn geen wijziging: dan blijft staan wat er stond.
+        order = itemgetter("kind", "text")
+        same = sorted(words, key=order) == sorted(current["emphasis"], key=order)
+        chosen[str(scene.id)] = {**current, "emphasis": current["emphasis"] if same else words}
+    return chosen
+
+
+def _v2_search(b: Backend, project: Project, plan: BookPlan, settings: dict, prefix: str) -> dict:
+    """De dingen om te zoeken, elk met een voorbeeld van de plaat waarop de cirkel meteen meebeweegt."""
+    st.caption(
+        f"{taxonomy.V2_SEARCH_COUNT} dingen om samen te zoeken. Kies per ding de plaat en wijs de plek aan met de cijfers "
+        "langs de rand van het voorbeeld: hoeveel procent van links, en hoeveel van boven. Wat er in de rode cirkel "
+        "staat, komt in het boek."
+    )
+    stored = settings["search"]["items"]
+    rows: list[dict] = []
+    for index in range(taxonomy.V2_SEARCH_COUNT):
+        item, key = stored[index] if index < len(stored) else _EMPTY_SEARCH_ITEM, f"{prefix}__search_{index}"
+        with st.container(border=True):
+            fields, picture = st.columns([2, 3])
+            with fields:
+                text = st.text_input(f"{index + 1}. Wat is er te zoeken?", value=item["text"], key=f"{key}_text")
+                scene_ids, scene_name = ui.scene_choices(project.id, keep_id=item["scene_id"])
+                scene_id = _optional_choice(
+                    "Op welke plaat?",
+                    {scene_id: scene_name(scene_id) for scene_id in scene_ids},
+                    item["scene_id"],
+                    f"{key}_scene",
+                    empty="Kies een plaat",
+                )
+                place = {}
+                for column, axis, label in zip(st.columns(2), ("x", "y"), ("Van links (%)", "Van boven (%)"), strict=True):
+                    percent = column.number_input(
+                        label,
+                        min_value=0.0,
+                        max_value=100.0,
+                        value=None if item[axis] is None else round(item[axis] * 100, 2),
+                        step=1.0,
+                        format="%.1f",
+                        key=f"{key}_{axis}",
+                        placeholder="Kies",
+                    )
+                    place[axis] = None if percent is None else round(percent / 100, 4)
+            row = {"text": (text or "").strip(), "scene_id": scene_id, **place}
+            with picture:
+                _search_picture(b, plan, row, index + 1)
+        rows.append(row)
+    _saved_findings(_findings_on(plan, "search"))
+    return {"items": [row for row in rows if row != _EMPTY_SEARCH_ITEM]}
+
+
+def _search_picture(b: Backend, plan: BookPlan, item: dict, number: int) -> None:
+    """De gekozen plaat met de schaal in procenten, en de cirkel zoals de engine hem in het boek zet."""
+    cutout = layout.search_cutout(plan.book, item)
+    if cutout.problem == "no_scene":
+        return
+    problem = checks.SEARCH_PROBLEMS.get(cutout.problem)
+    if problem:
+        st.caption(f"Let op: {ui.esc(problem)}.")
+    image = next((scene.image for scene in plan.book.scenes if scene.scene.id == item["scene_id"]), None)
+    if image is not None:
+        path = str(b.images.preview(image, ui.PREVIEW_PX))
+        try:
+            st.image(_plate_picture(path, cutout.region if not cutout.problem else None, number), width="stretch")
+        except imaging.READ_ERRORS:
+            ui.damaged_image(image)
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def _plate_picture(path: str, circle: tuple[float, float, float, float] | None, number: int) -> bytes:
+    """Een plaat met de schaal en de cirkel als plaatje. ``path`` hangt af van de inhoud van het bestand (sha256)."""
+    buffer = io.BytesIO()
+    preview.plate_view(path, circle=circle, number=number).save(buffer, "JPEG", quality=90)
+    return buffer.getvalue()
+
+
+def _v2_talk(plan: BookPlan, settings: dict, prefix: str) -> dict:
+    talk = settings["talk"]
+    questions = _lines(
+        st.text_area(
+            "Vragen om samen over te praten (één per regel)",
+            value="\n".join(talk["questions"]),
+            key=f"{prefix}__questions",
+            height=160,
+        )
+    )
+    drawing_prompt = st.text_input(
+        "Opdracht op de tekenpagina", value=talk["drawing_prompt"], key=f"{prefix}__drawing_prompt"
+    )
+    colophon = st.text_area(
+        "Colofon (de laatste pagina)", value=settings["colophon"], key=f"{prefix}__colophon", height=160
+    )
+    _saved_findings(_findings_on(plan, "talk", "drawing", "colophon"))
+    return {"talk": {"questions": questions, "drawing_prompt": drawing_prompt}, "colophon": colophon}
+
+
+# --- de eerdere versies ------------------------------------------------------
 
 
 def _layout_history(b: Backend, project: Project, *, current_no: int, locked: bool) -> None:

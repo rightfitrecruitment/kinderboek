@@ -8,6 +8,7 @@ Drie soorten gegevens:
 
 - **opmaak** (per project): één JSON-document per versie, alleen-toevoegen. Inhoud (titels,
   verhaaltekst, gekozen illustraties) staat hier níét in; die komt uit de Story Bible en de scènes.
+  Er zijn twee boekvormen (``format``): ``free``, en ``v2`` met de vaste maten en onderdelen van Standaard V2.
 - **drukspecificatie** (per product van de drukker): de maten uit de officiële aanleverspecificatie
   en wie ze bevestigd heeft. Ook alleen-toevoegen.
 - **exports**: elke definitieve export ligt vast met twee PDF-bestanden en een verantwoording.
@@ -40,6 +41,10 @@ Drie soorten uitvoer (``taxonomy.EXPORT_KINDS``, pakket L2)
 Een boek beoordelen doet een mens (``record_review``), en alleen bij een review-PDF van precies die
 versie. Of er een goedkeuring is, eist de kern bij ``final`` pas na de eerste beoordeling van het project,
 net als de database (migratie 0006, deel 8); de engine (``engine.export_output``) eist hem altijd.
+
+"Geen oordeel is stop" (Standaard V2, deel 7): elk beeld dat gedrukt wordt, heeft een goedkeurende laatste
+beoordeling. Zonder beoordeling, of met "Aanpassen" of "Afgekeurd", komt er geen vrijgegeven boek en komen er geen
+drukklare bestanden (``review_findings``). Dat geldt voor elk boek, ook voor oude; een review-PDF kan altijd.
 """
 
 from __future__ import annotations
@@ -50,7 +55,7 @@ import math
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -125,6 +130,24 @@ from .taxonomy import (
     LINE_SPACING_MIN,
     TEXT_ZONE_MIN_SIZE,
     TEXT_ZONE_SIDES,
+)
+
+# De boekvorm Standaard V2.
+from .taxonomy import (
+    BOOK_FORMATS,
+    EMPHASIS_KINDS,
+    FORMAT_TEMPLATES,
+    V2_BOOK_LAYOUT,
+    V2_MAX_EMPHASIS,
+    V2_MAX_LINE_LENGTH,
+    V2_MAX_NAME_LENGTH,
+    V2_MAX_NAMES,
+    V2_MAX_QUESTIONS,
+    V2_PAGE_COUNT,
+    V2_SCENE_COUNT,
+    V2_SCENE_LAYOUT,
+    V2_SEARCH_COUNT,
+    V2_TEMPLATE,
 )
 
 #: De twee bestanden van een export.
@@ -372,8 +395,8 @@ class BookService:
         - de opmaak: de huidige versie van dit project; het aantal pagina's is wat de opmaak vraagt;
         - de inhoud: er zijn scènes, en minstens één scène heeft verhaaltekst (bevinding O8);
         - de beelden in de verantwoording zijn de beelden die nu gekozen zijn, hun bestand is nog
-          precies het geïmporteerde bestand (hash), en geen van die beelden is afgekeurd of heeft een
-          open fout die het drukken tegenhoudt (bevinding O3, zie ``review_findings``);
+          precies het geïmporteerde bestand (hash), en elk van die beelden is goedgekeurd: geen oordeel
+          is stop, en een open fout met ernst "Ernstig" ook (zie ``review_findings``);
         - het verslag van de controle bevat geen blokkerende fout en dezelfde waarschuwingen als de
           verantwoording;
         - beide bestanden zijn PDF-bestanden die de kern zelf kan nalezen, met het aantal pagina's en
@@ -917,8 +940,10 @@ def review_findings(state: ImageReviewState) -> list[tuple[str, str, str]]:
 
     Geeft ``(ernst, code, melding)`` terug, met ernst ``"error"`` (blokkerend) of ``"warning"``.
     Eén regel voor twee plekken: de controle vóór het drukken in de engine (engine/checks.py) en de
-    exportpoort in de kern (``complete_export``). Welke ernst van een fout en welk oordeel het drukken
-    tegenhouden, staat in ``taxonomy.BLOCKING_ISSUE_SEVERITIES`` en ``taxonomy.BLOCKING_REVIEW_VERDICTS``.
+    exportpoort in de kern (``complete_export``). Alleen een beeld waarvan de laatste beoordeling "Goedgekeurd" is,
+    wordt vrijgegeven of gedrukt: geen oordeel is stop (Standaard V2, deel 7). Een goedkeuring van de engine
+    (naam ``engine:...``) telt ook als oordeel. Welke ernst van een fout het drukken tegenhoudt, staat in
+    ``taxonomy.BLOCKING_ISSUE_SEVERITIES``. Een review-PDF kan altijd: die is er juist om te kunnen oordelen.
     """
     found: list[tuple[str, str, str]] = []
     if state.is_archived:
@@ -945,10 +970,20 @@ def review_findings(state: ImageReviewState) -> list[tuple[str, str, str]]:
     elif verdict in WARNING_REVIEW_VERDICTS:
         found.append(
             (
-                "warning",
+                "error",
                 "image_review_needs_changes",
                 f"De laatste beoordeling van dit beeld is “{REVIEW_VERDICTS.get(verdict, verdict)}” (beoordeling "
-                f"#{state.latest_review_id}). Het boek kan worden gedrukt; kijk eerst of de aanpassing nog nodig is.",
+                f"#{state.latest_review_id}). Zo wordt het beeld niet vrijgegeven en niet gedrukt: pas het aan en kies het "
+                "nieuwe beeld, of beoordeel dit beeld opnieuw bij Beoordelen.",
+            )
+        )
+    elif verdict is None:
+        found.append(
+            (
+                "error",
+                "image_review_missing",
+                "Dit beeld is nog niet beoordeeld. Zonder goedkeuring wordt een beeld niet vrijgegeven en niet gedrukt: "
+                "beoordeel het bij Beoordelen. Een review-PDF kan al wel.",
             )
         )
     serious = [issue for issue in state.open_issues if issue.severity in BLOCKING_ISSUE_SEVERITIES]
@@ -1136,7 +1171,9 @@ def _gate_problems(
         problems += _spec_unnamed_problems(conn, manifest["print_spec"])
     if not layout_problems:  # bij een andere opmaakversie is dat al de reden
         problems += _layout_claim_problems(layout, scenes, manifest)
-    problems += _page_plan_problems(layout, manifest, kind)
+    problems += _page_plan_problems(layout, scenes, manifest, kind)
+    if _is_v2(layout) and kind != "review":  # een review-PDF laat juist zien wat er nog ontbreekt
+        problems += [_reason(code, where, message) for code, where, message in v2_missing_parts(layout, scenes)]
     problems += _job_problems(conn, project_id, manifest.get("job_id"))
     printed = _printed_images(conn, project_id, scenes, layout, manifest, problems, kind)
     problems += _image_file_problems(files, printed)
@@ -1322,6 +1359,16 @@ def _manifest_problem(manifest: Any, project_id: int, kind: str = "final") -> st
         or not all(_is_number(cover.get(key)) for key in ("width_mm", "height_mm", "spine_mm"))
     ):
         return "'cover' is onvolledig"
+    if "portrait" in manifest or manifest["layout"].get("format") == "v2":  # een vrij boek hoeft het niet te noemen
+        portrait = manifest.get("portrait")
+        if (
+            not isinstance(portrait, dict)
+            or not _given_id(portrait, "image_id")
+            or not _given_text(portrait, "image_sha256")
+            or not isinstance(portrait.get("names"), list)
+            or not all(isinstance(name, str) for name in portrait["names"])
+        ):
+            return "'portrait' ontbreekt of is onvolledig"
     for key in ("interior_pdf", "cover_pdf"):
         claimed = manifest.get(key)
         if (
@@ -1507,15 +1554,128 @@ def _layout_claim_problems(layout: dict, scenes: list[Scene], manifest: dict) ->
     ]
 
 
-def _page_plan_problems(layout: dict, manifest: dict, kind: str) -> list[dict]:
+def _is_v2(layout: dict) -> bool:
+    return layout.get("format", DEFAULT_BOOK_LAYOUT["format"]) == "v2"
+
+
+def v2_page_kinds(scene_count: int) -> tuple[str, ...]:
+    """De vaste volgorde van de pagina's in een boek in Standaard V2, met de soort van elke pagina.
+
+    Met 8 scènes zijn het er 24 (``V2_PAGE_COUNT``). Met minder ook: op elke lege plek komt een grijs vak. Met meer
+    scènes wordt het boek langer; zo'n boek kan alleen als review-PDF.
+    """
+    plates = max(scene_count, V2_SCENE_COUNT)
+    return ("title", *("portrait",) * 2, *("scene",) * (2 * plates), *("search",) * 2, "talk", "drawing", "colophon")
+
+
+def v2_missing_parts(layout: dict, scenes: Iterable[Scene]) -> list[tuple[str, str, str]]:
+    """Wat er in de opmaak van een boek in Standaard V2 nog ontbreekt: (code, waar, melding).
+
+    Eén regel voor twee plekken: de controle in de engine (``engine/checks.py``) en de exportpoort. Zolang er iets
+    ontbreekt, staat er in de review-PDF een grijs vak op die plek, en wordt het boek niet vrijgegeven of gedrukt. De
+    opdracht mag leeg blijven. Of het gezinsportret er is, controleren de engine en de poort als bij elk gedrukt beeld.
+    """
+    present = {scene.id for scene in scenes}
+    found: list[tuple[str, str, str]] = []
+    count = len(present)
+    if count and count != V2_SCENE_COUNT:  # een boek zonder scènes heeft al een eigen melding
+        gap = V2_SCENE_COUNT - count
+        what = "1 scène" if abs(gap) == 1 else f"{abs(gap)} scènes"
+        found.append(
+            (
+                "v2_scene_count",
+                "Boek",
+                f"Een boek in Standaard V2 heeft {V2_SCENE_COUNT} verhaalplaten; dit boek heeft er {count}. "
+                + (
+                    f"Voeg {what} toe bij Verhaal en scènes. Tot dan staat er in de review-PDF een grijs vak op elke plek "
+                    "waar een plaat ontbreekt."
+                    if gap > 0
+                    else f"Haal {what} weg bij Verhaal en scènes. In de review-PDF staan ze er nu allemaal in, en is het "
+                    f"boek langer dan {V2_PAGE_COUNT} pagina's."
+                ),
+            )
+        )
+    if not any(_has_visible_text(name) for name in layout["portrait"]["names"]):
+        found.append(
+            (
+                "portrait_names_missing",
+                "Gezinsportret",
+                "Er staan nog geen namen bij het gezinsportret. Vul ze in bij de opmaak, in de volgorde waarin iedereen op "
+                "het portret staat, van links naar rechts.",
+            )
+        )
+    items = layout["search"]["items"]
+    absent = V2_SEARCH_COUNT - len(items)
+    if absent > 0:
+        found.append(
+            (
+                "search_incomplete",
+                "Zoek mee",
+                f"“Zoek mee” heeft {V2_SEARCH_COUNT} dingen om te zoeken; er {'ontbreekt' if absent == 1 else 'ontbreken'} er "
+                f"nog {absent}. Vul ze in bij de opmaak: wat er gezocht wordt, op welke plaat het staat en waar.",
+            )
+        )
+    for number, item in enumerate(items, start=1):
+        if item["scene_id"] not in present:
+            why = "er is nog geen plaat bij gekozen (of die scène zit niet meer in het boek)"
+        elif item["x"] is None or item["y"] is None:
+            why = "de plek op de plaat is nog niet gekozen"
+        else:
+            continue
+        found.append(
+            (
+                "search_incomplete",
+                "Zoek mee",
+                f"“Zoek mee” nummer {number} (“{_short(item['text'], 60)}”): {why}. Zonder dat is er geen ronde uitsnede van "
+                "te maken.",
+            )
+        )
+    if not any(_has_visible_text(question) for question in layout["talk"]["questions"]):
+        found.append(
+            ("talk_questions_missing", "Samen praten", "“Samen praten” heeft nog geen vragen. Vul ze in bij de opmaak.")
+        )
+    if not _has_visible_text(layout["talk"]["drawing_prompt"]):
+        found.append(
+            (
+                "drawing_prompt_missing",
+                "Tekenpagina",
+                "De tekenpagina heeft nog geen opdracht. Vul die in bij de opmaak.",
+            )
+        )
+    if not _has_visible_text(layout["colophon"]):
+        found.append(("colophon_missing", "Colofon", "Het colofon is leeg. Vul het in bij de opmaak."))
+    return found
+
+
+def _page_plan_problems(layout: dict, scenes: list[Scene], manifest: dict, kind: str) -> list[dict]:
     """Het paginaplan: het werkdoel uit de opmaak, het natuurlijke aantal pagina's en, bij drukklaar, de drukker.
 
     Het aantal pagina's volgt de inhoud (de engine rekent het uit); de opmaak bewaart het werkdoel
     (``page_count``, bijvoorbeeld 24). Er wordt nooit opgevuld om een doel of het minimum van de drukker te
-    halen: alleen drukklare bestanden vragen een aantal dat de drukker kan maken (N4).
+    halen: alleen drukklare bestanden vragen een aantal dat de drukker kan maken (N4). In Standaard V2 ligt de
+    volgorde van de pagina's vast (``v2_page_kinds``), dus daar kan de kern het hele plan narekenen.
     """
     found: list[dict] = []
     plan = manifest["page_plan"]
+    book_format = layout.get("format", DEFAULT_BOOK_LAYOUT["format"])
+    if plan.get("format", DEFAULT_BOOK_LAYOUT["format"]) != book_format:
+        found.append(
+            _reason(
+                "page_plan_mismatch",
+                "Boek",
+                "De verantwoording noemt een andere boekvorm dan de opmaak "
+                f"(“{BOOK_FORMATS.get(book_format, book_format)}”). Probeer de export opnieuw.",
+            )
+        )
+    elif _is_v2(layout) and tuple(page.get("kind") for page in plan["pages"]) != v2_page_kinds(len(scenes)):
+        found.append(
+            _reason(
+                "page_plan_mismatch",
+                "Boek",
+                "De pagina's in de verantwoording staan niet in de vaste volgorde van Standaard V2. Probeer de export "
+                "opnieuw.",
+            )
+        )
     target = layout.get("page_count", DEFAULT_BOOK_LAYOUT["page_count"])
     if plan["page_target"] != target:
         found.append(
@@ -1615,10 +1775,11 @@ def _printed_images(
 ) -> list[tuple[ImageRecord, str]]:
     """De beelden die volgens de verantwoording in het boek komen, nagekeken tegen wat er nu gekozen is.
 
-    Vult ``problems`` aan; geeft de beelden terug die kloppen, met waar ze staan ("Scène 2: …", "Omslag").
-    Er wordt nooit stilletjes een ander beeld gedrukt dan de mens koos: een ander beeld is een fout. Alleen
+    Vult ``problems`` aan; geeft de beelden terug die kloppen, met waar ze staan ("Scène 2: …", "Gezinsportret",
+    "Omslag"). Er wordt nooit stilletjes een ander beeld gedrukt dan de mens koos: een ander beeld is een fout. Alleen
     een review-PDF mag een plaatshouder tonen (de verantwoording noemt dan geen beeld): voor een scène
-    zonder bruikbare illustratie, of "Nog geen kaft gekozen".
+    zonder bruikbare illustratie, of als er nog geen kaft of gezinsportret is gekozen. De ronde uitsneden van
+    "Zoek mee" komen uit de illustraties van de scènes, dus die zijn dan al nagekeken.
     """
     selected = {
         image.scene_id: image
@@ -1660,6 +1821,42 @@ def _printed_images(
         else:
             printed.append((image, where))
 
+    claimed_portrait = manifest.get("portrait") or {"image_id": None, "image_sha256": None, "names": []}
+    portrait, why = _expected_portrait(conn, project_id, layout) if _is_v2(layout) else (None, "")
+    if kind == "review" and _placeholder(claimed_portrait):
+        pass  # de review-PDF toont "Hier ontbreekt nog het gezinsportret"
+    elif portrait is None and _is_v2(layout):
+        problems.append(_reason("portrait_missing", "Gezinsportret", why))
+    elif portrait is None:
+        if not _placeholder(claimed_portrait):
+            problems.append(
+                _reason(
+                    "portrait_not_as_chosen",
+                    "Gezinsportret",
+                    f"De verantwoording noemt een gezinsportret, maar dat hoort alleen bij de boekvorm “{BOOK_FORMATS['v2']}”. "
+                    "Probeer de export opnieuw.",
+                )
+            )
+    elif claimed_portrait["image_id"] != portrait.id or claimed_portrait["image_sha256"] != portrait.sha256:
+        problems.append(
+            _reason(
+                "portrait_not_as_chosen",
+                "Gezinsportret",
+                f"De verantwoording noemt een ander beeld dan het gekozen gezinsportret (afbeelding #{portrait.id}). "
+                "Probeer de export opnieuw.",
+            )
+        )
+    elif all(image.id != portrait.id for image, _where in printed):
+        printed.append((portrait, "Gezinsportret"))
+    if _is_v2(layout) and claimed_portrait["names"] != layout["portrait"]["names"]:
+        problems.append(
+            _reason(
+                "portrait_not_as_chosen",
+                "Gezinsportret",
+                "De verantwoording noemt andere namen bij het gezinsportret dan de opmaak. Probeer de export opnieuw.",
+            )
+        )
+
     cover, why = _expected_cover(conn, project_id, layout)
     claimed_cover = manifest["cover"]
     if kind == "review" and _placeholder(claimed_cover):
@@ -1695,6 +1892,23 @@ def _expected_cover(conn: sqlite3.Connection, project_id: int, layout: dict) -> 
             "Er is nog geen kaft gekozen. De kaft is een apart ontworpen beeld: kies het bij Opmaak en export, "
             "onder Opmaak (De kaft). Er wordt nooit vanzelf een illustratie uit het boek als kaft gebruikt."
         )
+    return _expected_choice(conn, project_id, chosen, "Het beeld dat voor het omslag is gekozen", "een ander omslagbeeld")
+
+
+def _expected_portrait(conn: sqlite3.Connection, project_id: int, layout: dict) -> tuple[ImageRecord | None, str]:
+    """Het gezinsportret van een boek in Standaard V2, of ``None`` met de reden. Dezelfde regel als bij de kaft."""
+    chosen = layout["portrait"]["image_id"]
+    if chosen is None:
+        return None, (
+            "Er is nog geen gezinsportret gekozen. Kies het bij Opmaak en export, onder Opmaak (Het gezinsportret)."
+        )
+    return _expected_choice(conn, project_id, chosen, "Het beeld dat als gezinsportret is gekozen", "een ander gezinsportret")
+
+
+def _expected_choice(
+    conn: sqlite3.Connection, project_id: int, chosen: Any, what: str, other: str
+) -> tuple[ImageRecord | None, str]:
+    """Kan het beeld dat een mens in de opmaak koos nog gedrukt worden? Zo niet, dan ``None`` met de reden."""
     row = (
         conn.execute("SELECT project_id, is_archived, status FROM images WHERE id = ?", (chosen,)).fetchone()
         if _is_row_id(chosen)
@@ -1702,11 +1916,11 @@ def _expected_cover(conn: sqlite3.Connection, project_id: int, layout: dict) -> 
     )
     if row is None or row["project_id"] != project_id or row["is_archived"]:
         return None, (
-            "Het beeld dat voor het omslag is gekozen, is gearchiveerd of bestaat niet meer. Er wordt niet "
-            "stilletjes een ander beeld gebruikt: kies bij de opmaak een ander omslagbeeld."
+            f"{what}, is gearchiveerd of bestaat niet meer. Er wordt niet stilletjes een ander beeld gebruikt: kies bij "
+            f"de opmaak {other}."
         )
     if row["status"] == "rejected":
-        return None, "Het beeld dat voor het omslag is gekozen, is afgekeurd. Kies bij de opmaak een ander omslagbeeld."
+        return None, f"{what}, is afgekeurd. Kies bij de opmaak {other}."
     return get_image(conn, chosen), ""
 
 
@@ -2558,34 +2772,58 @@ def normalize_layout(data: Any) -> dict:
 
     Ontbrekende instellingen krijgen de standaardwaarde, zodat een opgeslagen document altijd
     dezelfde vaste vorm heeft. Onbekende instellingen en ongeldige waarden worden geweigerd.
+
+    De boekvorm (``format``) bepaalt wat er mag. Zonder boekvorm is een opmaak ``free``. In een boek in Standaard V2
+    (``v2``) liggen de letter, de maten en het tekstvak vast: wie iets anders meegeeft, krijgt een melding met de
+    vaste waarde. De onderdelen van Standaard V2 (portret, namen, "Zoek mee" ...) bestaan alleen in zo'n boek.
     """
     if not isinstance(data, dict):
         raise ValidationError("De opmaak moet uit instellingen met waarden bestaan.")
     _reject_unknown(data, DEFAULT_BOOK_LAYOUT, "de opmaak")
+    book_format = _choice(data.get("format", DEFAULT_BOOK_LAYOUT["format"]), BOOK_FORMATS, "de boekvorm")
+    is_v2 = book_format == "v2"
+    default = V2_BOOK_LAYOUT if is_v2 else DEFAULT_BOOK_LAYOUT
 
     clean: dict = {
-        "page_count": _whole_number(data.get("page_count", DEFAULT_BOOK_LAYOUT["page_count"]), "Het aantal pagina's"),
-        "font_size": _whole_number(data.get("font_size", DEFAULT_BOOK_LAYOUT["font_size"]), "De lettergrootte"),
+        "format": book_format,
         "title": _one_line(data.get("title"), "De titel"),
         "subtitle": _one_line(data.get("subtitle"), "De ondertitel"),
         "dedication": _book_text(data.get("dedication"), "De opdracht"),
         "closing_text": _book_text(data.get("closing_text"), "De slottekst"),
         "back_text": _book_text(data.get("back_text"), "De tekst op de achterkant"),
     }
-    if clean["page_count"] > MAX_PAGE_COUNT:
-        raise ValidationError(f"Het aantal pagina's mag hooguit {MAX_PAGE_COUNT} zijn.")
-    if clean["font_size"] not in LAYOUT_FONT_SIZES:
-        allowed = ", ".join(str(size) for size in LAYOUT_FONT_SIZES)
-        raise ValidationError(f"De lettergrootte moet een van deze waarden zijn: {allowed}.")
-    clean.update(_typography(data))
+    clean.update(_v2_parts(data, default))
+    if not is_v2:  # vóór de letter: zo hoort wie de boekvorm vergeet, meteen waar het aan ligt
+        used = [LAYOUT_SETTING_LABELS[key] for key in _V2_PARTS if clean[key] != DEFAULT_BOOK_LAYOUT[key]]
+        if used:
+            raise ValidationError(
+                f"Dit hoort alleen bij de boekvorm “{BOOK_FORMATS['v2']}”: {', '.join(used)}. Kies eerst die boekvorm, of "
+                "laat het leeg."
+            )
+    if is_v2:
+        clean.update(_fixed_v2_settings(data))
+        if clean["closing_text"]:
+            raise ValidationError(
+                "Een boek in Standaard V2 heeft geen slotpagina (de laatste pagina is het colofon), dus de slottekst zou "
+                "nergens staan. Haal de slottekst weg, of kies de boekvorm “Vrij”."
+            )
+    else:
+        clean["page_count"] = _whole_number(data.get("page_count", default["page_count"]), "Het aantal pagina's")
+        clean["font_size"] = _whole_number(data.get("font_size", default["font_size"]), "De lettergrootte")
+        if clean["page_count"] > MAX_PAGE_COUNT:
+            raise ValidationError(f"Het aantal pagina's mag hooguit {MAX_PAGE_COUNT} zijn.")
+        if clean["font_size"] not in LAYOUT_FONT_SIZES:
+            allowed = ", ".join(str(size) for size in LAYOUT_FONT_SIZES)
+            raise ValidationError(f"De lettergrootte moet een van deze waarden zijn: {allowed}.")
+        clean.update(_typography(data))
 
     cover_in = data.get("cover", {})
     if not isinstance(cover_in, dict):
         raise ValidationError("De instellingen van het omslag zijn ongeldig.")
-    cover_default = DEFAULT_BOOK_LAYOUT["cover"]
+    cover_default = default["cover"]
     _reject_unknown(cover_in, cover_default, "het omslag")
     image_id = cover_in.get("image_id")
-    color = clean_text(cover_in.get("color", cover_default["color"]))
+    color = _layout_text(cover_in.get("color", cover_default["color"]), "De kleur van het omslag")
     if not _HEX_COLOR_RE.match(color):
         raise ValidationError("De kleur van het omslag moet een kleurcode zijn zoals #22304A.")
     clean["cover"] = {
@@ -2609,19 +2847,214 @@ def normalize_layout(data: Any) -> dict:
         if not isinstance(value, dict):
             raise ValidationError(f"De opmaak van scène {scene_id} is ongeldig.")
         _reject_unknown(value, DEFAULT_SCENE_LAYOUT, f"scène {scene_id}")
-        merged = {**DEFAULT_SCENE_LAYOUT, **value}
+        merged = {**(V2_SCENE_LAYOUT if is_v2 else DEFAULT_SCENE_LAYOUT), **value}
+        template = _choice(merged["template"], LAYOUT_TEMPLATES, "de indeling van een scène")
+        if template not in FORMAT_TEMPLATES[book_format]:
+            raise ValidationError(
+                f"Scène {scene_id}: in een boek in Standaard V2 heeft elke scène de indeling “{LAYOUT_TEMPLATES[V2_TEMPLATE]}”."
+                if is_v2
+                else f"Scène {scene_id}: de indeling “{LAYOUT_TEMPLATES[template]}” hoort alleen bij de boekvorm "
+                f"“{BOOK_FORMATS['v2']}”. Kies eerst die boekvorm."
+            )
+        zone = merged["text_zone"]
+        if is_v2:
+            if zone is not None and not _is_fixed_value("text_zone", zone):
+                raise _v2_is_fixed("text_zone", f"Scène {scene_id}: in")
+            zone = None
+        emphasis = normalize_emphasis(merged["emphasis"], where=f"Scène {scene_id}")
+        if emphasis and not is_v2:
+            raise ValidationError(
+                f"Scène {scene_id}: harde en fluisterwoorden horen alleen bij de boekvorm “{BOOK_FORMATS['v2']}”."
+            )
         scenes[str(scene_id)] = {
-            "template": _choice(merged["template"], LAYOUT_TEMPLATES, "de indeling van een scène"),
+            "template": template,
             "text_page": _choice(merged["text_page"], LAYOUT_TEXT_PAGES, "de pagina van de tekst"),
             "text_place": _choice(merged["text_place"], LAYOUT_TEXT_PLACES, "de plaats van de tekst"),
             "text_style": _choice(merged["text_style"], LAYOUT_TEXT_STYLES, "de stijl van de tekst"),
-            "text_zone": None
-            if merged["text_zone"] is None
-            else _text_zone(merged["text_zone"], f"Het tekstvak van scène {scene_id}"),
+            "text_zone": None if zone is None else _text_zone(zone, f"Het tekstvak van scène {scene_id}"),
+            "emphasis": emphasis,
         }
     clean["scenes"] = scenes
     return clean
 
+
+# --- Standaard V2 ---------------------------------------------------------------------------------
+
+#: De onderdelen die alleen een V2-boek heeft.
+_V2_PARTS = ("portrait", "search", "talk", "colophon")
+#: Wat er later bij kwam voor Standaard V2 (op het niveau van het boek): een oudere opmaak noemt het niet.
+_V2_KEYS = ("format", *_V2_PARTS)
+#: Wat in een V2-boek vastligt, en hoe dat in een melding heet.
+_V2_FIXED: dict[str, str] = {
+    "page_count": "24 pagina's",
+    "font_size": "gewone tekst van 21,4 pt",
+    "font_family": "de letter Liberation Serif",
+    "text_color": "de tekstkleur #452E1E",
+    "text_align": "links uitgelijnde tekst",
+    "line_spacing": "regelafstand 1,22",
+    "text_zone": "het tekstvak van 28 tot 120 mm van links en 22,5 tot 187,5 mm van boven (bij 21 × 21 cm)",
+}
+
+
+def _fixed_v2_settings(data: dict) -> dict:
+    """De vaste maten van Standaard V2. Wat is meegegeven en daarvan afwijkt, wordt geweigerd, met de vaste waarde erbij."""
+    for key in _V2_FIXED:
+        if key in data and not _is_fixed_value(key, data[key]):
+            raise _v2_is_fixed(key, "In")
+    return {key: copy.deepcopy(V2_BOOK_LAYOUT[key]) for key in _V2_FIXED}
+
+
+def _v2_is_fixed(key: str, start: str) -> ValidationError:
+    return ValidationError(
+        f"{start} een boek in Standaard V2 ligt dit vast: {_V2_FIXED[key]}. Iets anders kan alleen met de boekvorm "
+        f"“{BOOK_FORMATS['free']}”."
+    )
+
+
+def _is_fixed_value(key: str, value: Any) -> bool:
+    """Is dit de vaste waarde van Standaard V2? Getallen tellen op twee decimalen, zoals overal in de opmaak."""
+    fixed = V2_BOOK_LAYOUT[key]
+    if isinstance(fixed, dict):
+        return (
+            isinstance(value, dict)
+            and set(value) == set(fixed)
+            and all(_same_number(value[side], fixed[side]) for side in fixed)
+        )
+    if isinstance(fixed, str):
+        return isinstance(value, str) and (value == fixed or (key == "text_color" and value.strip().upper() == fixed))
+    return _same_number(value, fixed)
+
+
+def _same_number(value: Any, fixed: float) -> bool:
+    number = _finite(value)
+    return number is not None and round(number, 2) == round(fixed, 2)
+
+
+def _v2_parts(data: dict, default: dict) -> dict:
+    """Het portret met de namen, "Zoek mee", "Samen praten" en het colofon, gecontroleerd."""
+    portrait = _part(data, default, "portrait", "Het gezinsportret")
+    image_id = portrait["image_id"]
+    search = _part(data, default, "search", "“Zoek mee”")
+    talk = _part(data, default, "talk", "“Samen praten”")
+    items = []
+    for number, item in enumerate(_entries(search["items"], "De lijst van “Zoek mee”", V2_SEARCH_COUNT, "dingen"), start=1):
+        what = f"“Zoek mee” nummer {number}"
+        if not isinstance(item, dict):
+            raise ValidationError(f"{what} is ongeldig.")
+        _reject_unknown(item, _SEARCH_ITEM, what)
+        item = {**_SEARCH_ITEM, **item}
+        items.append(
+            {
+                "text": _visible_line(item["text"], f"{what}: wat er gezocht wordt", V2_MAX_LINE_LENGTH),
+                "scene_id": None if item["scene_id"] is None else _whole_number(item["scene_id"], f"{what}: de scène"),
+                "x": _plate_fraction(item["x"], f"{what}: de plek van links"),
+                "y": _plate_fraction(item["y"], f"{what}: de plek van boven"),
+            }
+        )
+    return {
+        "portrait": {
+            "image_id": None if image_id is None else _whole_number(image_id, "Het nummer van het gezinsportret"),
+            "names": [
+                _visible_line(name, f"Naam {number} bij het gezinsportret", V2_MAX_NAME_LENGTH)
+                for number, name in enumerate(
+                    _entries(portrait["names"], "De namen bij het gezinsportret", V2_MAX_NAMES, "namen"), start=1
+                )
+            ],
+        },
+        "search": {"items": items},
+        "talk": {
+            "questions": [
+                _visible_line(question, f"Vraag {number} van “Samen praten”", V2_MAX_LINE_LENGTH)
+                for number, question in enumerate(
+                    _entries(talk["questions"], "De vragen van “Samen praten”", V2_MAX_QUESTIONS, "vragen"), start=1
+                )
+            ],
+            "drawing_prompt": _only_text(talk["drawing_prompt"], "De tekenopdracht", V2_MAX_LINE_LENGTH),
+        },
+        "colophon": _book_text(_require_text(data.get("colophon", default["colophon"]), "Het colofon"), "Het colofon"),
+    }
+
+
+#: De vorm van één ding in "Zoek mee". ``x`` en ``y`` zijn de plek op de plaat, als deel (0 tot en met 1) van haar
+#: breedte en hoogte, gemeten vanaf links en vanaf boven.
+_SEARCH_ITEM: dict[str, Any] = {"text": "", "scene_id": None, "x": None, "y": None}
+
+
+def normalize_emphasis(value: Any, *, where: str = "Het verhaal") -> list[dict[str, str]]:
+    """Controleer de harde en fluisterwoorden van één scène: ``[{"text": "BOINK!", "kind": "loud"}, ...]``.
+
+    Hooguit ``V2_MAX_EMPHASIS``, elk met een zichtbare tekst van één regel en een soort uit
+    ``taxonomy.EMPHASIS_KINDS``. Dezelfde tekst staat er niet twee keer in: ook niet met een andere soort, want dan is
+    niet te zeggen hoe die woorden moeten klinken. Of de tekst echt in het verhaal staat, meet de engine.
+    """
+    clean: list[dict[str, str]] = []
+    known: dict[str, str] = {}
+    for item in _entries(value, f"{where}: de harde en fluisterwoorden", V2_MAX_EMPHASIS, "stukken tekst"):
+        if not isinstance(item, Mapping) or set(item) != {"text", "kind"}:
+            raise ValidationError(f"{where}: een hard of fluisterwoord bestaat uit een tekst (text) en een soort (kind).")
+        text = _visible_line(item["text"], f"{where}: een hard of fluisterwoord", V2_MAX_LINE_LENGTH)
+        kind = _choice(item["kind"], EMPHASIS_KINDS, "de soort van een hard of fluisterwoord")
+        if text in known:
+            raise ValidationError(
+                f"{where}: “{_short(text, 60)}” staat er twee keer in"
+                + (", één keer hard en één keer fluisterend. Kies er één." if known[text] != kind else ".")
+            )
+        known[text] = kind
+        clean.append({"text": text, "kind": kind})
+    return clean
+
+
+def _part(data: dict, default: dict, key: str, what: str) -> dict:
+    """Eén onderdeel van de opmaak (een groepje instellingen), aangevuld met wat ontbreekt."""
+    value = data.get(key, default[key])
+    if not isinstance(value, dict):
+        raise ValidationError(f"{what}: de instellingen zijn ongeldig.")
+    _reject_unknown(value, default[key], what[0].lower() + what[1:])
+    return {**default[key], **value}
+
+
+def _entries(value: Any, what: str, limit: int, of: str) -> list:
+    if not isinstance(value, (list, tuple)):
+        raise ValidationError(f"{what}: dat moet een lijst zijn.")
+    if len(value) > limit:
+        raise ValidationError(f"{what}: hooguit {limit} {of}.")
+    return list(value)
+
+
+def _require_text(value: Any, what: str) -> str:
+    """Alleen echte tekst: een getal of een lijst wordt niet omgezet."""
+    if not isinstance(value, str):
+        raise ValidationError(f"{what} moet tekst zijn.")
+    return value
+
+
+def _only_text(value: Any, what: str, limit: int) -> str:
+    """Een korte tekst van één regel; leeg mag."""
+    text = _one_line(_require_text(value, what), what)
+    if len(text) > limit:
+        raise ValidationError(f"{what} mag hooguit {limit} tekens lang zijn.")
+    return text
+
+
+def _visible_line(value: Any, what: str, limit: int) -> str:
+    """Een korte tekst van één regel met minstens één zichtbaar teken."""
+    text = _only_text(value, what, limit)
+    if not _has_visible_text(text):
+        raise ValidationError(f"{what} is leeg. Vul het in, of haal het weg.")
+    return text
+
+
+def _plate_fraction(value: Any, what: str) -> float | None:
+    """Een plek op een plaat, als deel van haar breedte of hoogte (0 tot en met 1); ``None`` = nog niet gekozen."""
+    if value is None:
+        return None
+    number = _finite(value)
+    if number is None or not 0 <= number <= 1:
+        raise ValidationError(f"{what} moet een getal van 0 tot en met 1 zijn (een deel van de plaat).")
+    return round(number, 4)
+
+
+# --- typografie -------------------------------------------------------------------------------------
 
 #: De instellingen van de typografie en het tekstvak (op het niveau van het boek).
 _TYPOGRAPHY_KEYS = ("font_family", "text_color", "text_align", "line_spacing", "text_zone")
@@ -2633,7 +3066,7 @@ def _typography(data: dict) -> dict:
     Wat ontbreekt krijgt de waarde waarmee de bestaande boeken zijn gezet (``DEFAULT_BOOK_LAYOUT``),
     zodat een oude opmaak die opnieuw wordt opgeslagen er precies zo uit blijft zien.
     """
-    color = clean_text(data.get("text_color", DEFAULT_BOOK_LAYOUT["text_color"]))
+    color = _layout_text(data.get("text_color", DEFAULT_BOOK_LAYOUT["text_color"]), "De tekstkleur")
     if not _HEX_COLOR_RE.match(color):
         raise ValidationError("De tekstkleur moet een kleurcode zijn zoals #503C2C.")
     spacing = _number(data.get("line_spacing", DEFAULT_BOOK_LAYOUT["line_spacing"]), "De regelafstand")
@@ -2680,15 +3113,25 @@ def _text_zone(value: Any, what: str) -> dict[str, float]:
 
 def _number(value: Any, what: str) -> float:
     """Een gewoon getal; ook "1,4" is goed. Afgerond op twee decimalen."""
-    number = math.nan
-    if not isinstance(value, bool):
-        try:
-            number = float(str(value).strip().replace(",", "."))
-        except ValueError:
-            pass
-    if not math.isfinite(number):
+    number = _finite(value)
+    if number is None:
         raise ValidationError(f"{what} moet een getal zijn.")
     return round(number, 2)
+
+
+def _finite(value: Any) -> float | None:
+    """Een gewoon, eindig getal (ook geschreven als "1,4"), of ``None`` als het dat niet is.
+
+    Zonder technische fout bij een getal met duizenden cijfers of lijsten die heel diep in elkaar zitten: Python kan die
+    niet als tekst schrijven.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(str(value).strip().replace(",", "."))
+    except (ValueError, RecursionError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _with_typography(data: dict) -> dict:
@@ -2696,10 +3139,14 @@ def _with_typography(data: dict) -> dict:
 
     Een opmaak van vóór de typografie-instellingen noemt geen lettertype, tekstkleur, uitlijning,
     regelafstand en tekstvak; zulke boeken zijn gezet met de waarden uit ``DEFAULT_BOOK_LAYOUT``
-    (Andika, zwart, gecentreerd). Een opmaak die alles al noemt, blijft precies wat hij was.
+    (Andika, zwart, gecentreerd). Een opmaak van vóór Standaard V2 noemt geen boekvorm: dat is altijd ``free``, zonder
+    de onderdelen van een V2-boek. Een opmaak die alles al noemt, blijft precies wat hij was.
     """
-    full = {**{key: copy.deepcopy(DEFAULT_BOOK_LAYOUT[key]) for key in _TYPOGRAPHY_KEYS}, **data}
-    full["scenes"] = {key: {"text_zone": None, **value} for key, value in data.get("scenes", {}).items()}
+    added = (*_TYPOGRAPHY_KEYS, *_V2_KEYS)
+    full = {**{key: copy.deepcopy(DEFAULT_BOOK_LAYOUT[key]) for key in added}, **data}
+    full["scenes"] = {
+        key: {"text_zone": None, "emphasis": [], **value} for key, value in data.get("scenes", {}).items()
+    }
     return full
 
 
@@ -2724,19 +3171,31 @@ def _refuse_silent_reset(data: dict, current: BookLayout | None) -> None:
     terugzetten. Ontbreekt er zo'n instelling terwijl de huidige versie er iets anders in heeft, dan
     wordt er daarom niets opgeslagen. Bij een boek dat nog de standaard heeft, gaat er niets verloren
     en mag een instelling gewoon ontbreken.
+
+    Hetzelfde geldt voor Standaard V2: een opslag zonder boekvorm zou een V2-boek anders ongemerkt weer een vrij boek
+    maken, en zonder portret, namen, "Zoek mee", "Samen praten", colofon of harde woorden zouden die verdwijnen. Kiest
+    iemand uitdrukkelijk Standaard V2, dan hoeft de typografie er niet bij: die ligt dan vast.
     """
     if current is None:
         return
     old = current.data
+    to_v2 = data.get("format") == "v2"
+    default = V2_BOOK_LAYOUT if to_v2 else DEFAULT_BOOK_LAYOUT
     lost = [
         f"{_TYPOGRAPHY_NAMES[key]}{_typography_value(key, old[key])}"
         for key in _TYPOGRAPHY_KEYS
-        if key not in data and old[key] != DEFAULT_BOOK_LAYOUT[key]
+        if key not in data and old[key] != default[key] and not to_v2
+    ]
+    lost += [
+        _V2_NAMES[key] for key in _V2_KEYS if key not in data and old[key] not in (default[key], DEFAULT_BOOK_LAYOUT[key])
     ]
     for key, value in data.get("scenes", {}).items():
         scene_id = _whole_number(key, "Het nummer van een scène")
-        if "text_zone" not in value and (old["scenes"].get(str(scene_id)) or {}).get("text_zone") is not None:
+        before = old["scenes"].get(str(scene_id)) or {}
+        if "text_zone" not in value and before.get("text_zone") is not None and not to_v2:
             lost.append(f"het eigen tekstvak van scène {scene_id}")
+        if "emphasis" not in value and before.get("emphasis"):
+            lost.append(f"de harde en fluisterwoorden van scène {scene_id}")
     if lost:
         one = len(lost) == 1
         names = lost[0] if one else f"{', '.join(lost[:-1])} en {lost[-1]}"
@@ -2744,7 +3203,8 @@ def _refuse_silent_reset(data: dict, current: BookLayout | None) -> None:
             f"De opmaak is niet opgeslagen, want {names} {'ontbreekt' if one else 'ontbreken'}. De huidige versie "
             f"heeft daar {'een eigen keuze' if one else 'eigen keuzes'} voor; zonder {'die instelling' if one else 'die instellingen'} "
             "zou het boek stilletjes teruggaan naar de standaard (Andika, zwart en gecentreerd, of het tekstvak van "
-            "het boek). Sla de hele opmaak op: begin bij de huidige versie en verander alleen wat anders moet."
+            "het boek; en een vrije boekvorm zonder de onderdelen van Standaard V2). Sla de hele opmaak op: begin bij "
+            "de huidige versie en verander alleen wat anders moet."
         )
 
 
@@ -2755,6 +3215,15 @@ _TYPOGRAPHY_NAMES = {
     "text_align": "de uitlijning",
     "line_spacing": "de regelafstand",
     "text_zone": "het tekstvak",
+}
+
+#: Hetzelfde voor wat bij Standaard V2 hoort.
+_V2_NAMES = {
+    "format": "de boekvorm (Standaard V2)",
+    "portrait": "het gezinsportret met de namen",
+    "search": "de lijst van “Zoek mee”",
+    "talk": "“Samen praten” (de vragen en de tekenopdracht)",
+    "colophon": "het colofon",
 }
 
 
@@ -2796,7 +3265,7 @@ def normalize_print_spec(data: Any) -> dict:
 
 
 def _reject_unknown(data: dict, known: dict, where: str) -> None:
-    unknown = sorted(str(key) for key in data if key not in known)
+    unknown = sorted(_storable(_short(key, 40) if isinstance(key, str) else _shown(key, 40))[0] for key in data if key not in known)
     if unknown:
         raise ValidationError(f"Onbekende instellingen voor {where}: {', '.join(unknown)}.")
 
@@ -2806,7 +3275,7 @@ def _whole_number(value: Any, what: str) -> int:
         raise ValidationError(f"{what} moet een geheel getal zijn.")
     try:
         number = int(str(value).strip())
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         raise ValidationError(f"{what} moet een geheel getal zijn.") from None
     if number < 1:
         raise ValidationError(f"{what} moet minstens 1 zijn.")
@@ -2831,11 +3300,15 @@ def _book_text(value: Any, what: str) -> str:
 
 def _layout_text(value: Any, what: str) -> str:
     """``clean_text``, maar een waarde die Python niet als tekst kan schrijven (een getal met duizenden cijfers,
-    lijsten die heel diep in elkaar zitten) geeft een gewone melding in plaats van een technische fout."""
+    lijsten die heel diep in elkaar zitten) geeft een gewone melding in plaats van een technische fout. Een half
+    teken (een losse surrogaat) ook: dat kan de database niet bewaren."""
     try:
-        return clean_text(value)
+        text = clean_text(value)
     except (ValueError, RecursionError):
         raise ValidationError(f"{what} moet tekst zijn.") from None
+    if _storable(text)[1]:
+        raise ValidationError(f"{what} bevat een half teken dat niet kan worden opgeslagen. Typ dat stuk opnieuw.")
+    return text
 
 
 def _choice(value: Any, choices: dict[str, str], what: str) -> str:
@@ -2845,31 +3318,45 @@ def _choice(value: Any, choices: dict[str, str], what: str) -> str:
 
 
 def _check_layout_references(conn: sqlite3.Connection, project_id: int, layout: dict) -> None:
-    """Scènes en het omslagbeeld waarnaar de opmaak verwijst moeten bij dit project horen."""
+    """Scènes, het omslagbeeld en het gezinsportret waarnaar de opmaak verwijst moeten bij dit project horen.
+
+    Voor het gezinsportret geldt precies de regel van het omslagbeeld: elk beeld van dit project mag (een gemaakt beeld
+    zonder scène of een geïmporteerde referentie), zolang het niet gearchiveerd of afgekeurd is, en ook geen kopie is
+    van een afgekeurd bestand.
+    """
     scene_ids = {
         int(row["id"]) for row in conn.execute("SELECT id FROM scenes WHERE project_id = ?", (project_id,))
     }
     foreign = sorted(int(key) for key in layout["scenes"] if int(key) not in scene_ids)
     if foreign:
         raise ValidationError(f"Scène {foreign[0]} hoort niet bij dit project.")
-    image_id = layout["cover"]["image_id"]
-    if image_id is not None:
-        row = conn.execute(
-            "SELECT project_id, is_archived, status, sha256 FROM images WHERE id = ?", (image_id,)
-        ).fetchone()
-        if row is None or row["project_id"] != project_id:
-            raise ValidationError("Het gekozen omslagbeeld hoort niet bij dit project.")
-        if row["is_archived"]:
-            raise ValidationError("Het gekozen omslagbeeld is gearchiveerd. Kies een ander beeld.")
-        if row["status"] == "rejected":
-            raise ValidationError("Het gekozen omslagbeeld is afgekeurd. Kies een ander beeld.")
-        # Hetzelfde bestand als een afgekeurd beeld komt ook niet via het omslag terug (images.rejected_file_problem),
-        # ook niet als die kopie alleen bij Beoordelen is afgekeurd (GEH-K2).
-        problem = rejected_file_problem(conn, project_id, row["sha256"], image_id=image_id) or _rejected_twin_problem(
-            conn, project_id, row["sha256"], image_id
-        )
-        if problem:
-            raise ValidationError(f"Het gekozen omslagbeeld kan niet worden gebruikt. {problem}")
+    for number, item in enumerate(layout["search"]["items"], start=1):
+        if item["scene_id"] is not None and item["scene_id"] not in scene_ids:
+            raise ValidationError(f"Scène {item['scene_id']} van “Zoek mee” (nummer {number}) hoort niet bij dit project.")
+    _check_chosen_image(conn, project_id, layout["cover"]["image_id"], "omslagbeeld")
+    _check_chosen_image(conn, project_id, layout["portrait"]["image_id"], "gezinsportret")
+
+
+def _check_chosen_image(conn: sqlite3.Connection, project_id: int, image_id: int | None, what: str) -> None:
+    """Mag dit beeld gekozen worden als omslagbeeld of als gezinsportret?"""
+    if image_id is None:
+        return
+    row = conn.execute(
+        "SELECT project_id, is_archived, status, sha256 FROM images WHERE id = ?", (image_id,)
+    ).fetchone()
+    if row is None or row["project_id"] != project_id:
+        raise ValidationError(f"Het gekozen {what} hoort niet bij dit project.")
+    if row["is_archived"]:
+        raise ValidationError(f"Het gekozen {what} is gearchiveerd. Kies een ander beeld.")
+    if row["status"] == "rejected":
+        raise ValidationError(f"Het gekozen {what} is afgekeurd. Kies een ander beeld.")
+    # Hetzelfde bestand als een afgekeurd beeld komt ook niet via deze keuze terug (images.rejected_file_problem),
+    # ook niet als die kopie alleen bij Beoordelen is afgekeurd (GEH-K2).
+    problem = rejected_file_problem(conn, project_id, row["sha256"], image_id=image_id) or _rejected_twin_problem(
+        conn, project_id, row["sha256"], image_id
+    )
+    if problem:
+        raise ValidationError(f"Het gekozen {what} kan niet worden gebruikt. {problem}")
 
 
 # ----------------------------------------------------------------------------

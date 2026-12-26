@@ -33,9 +33,9 @@ from reportlab.pdfgen import canvas
 from ..core.models import ImageRecord
 from . import fonts, imaging
 from .checks import ERROR, WARNING, Finding
-from .layout import BLACK, PLACEHOLDER_COLOR, PLACEHOLDER_TEXT, Page
+from .layout import BLACK, PLACEHOLDER_COLOR, PLACEHOLDER_TEXT, Page, Panel
 from .printspec import MM
-from .typeset import PlacedText
+from .typeset import Box, PlacedText
 
 #: Hoeveel een gemeten paginamaat mag afwijken van de specificatie (afrondingen in het PDF-formaat).
 SIZE_TOLERANCE_MM = 0.05
@@ -153,13 +153,22 @@ def _draw_page(
 ) -> None:
     height = page.height_mm
 
-    def rect(box, color, radius: float = 0.0) -> None:
-        pdf.setFillColorRGB(*color)
+    def rect(box, color, radius: float = 0.0, *, stroke: int = 0) -> None:
+        fill = int(color is not None)
+        if fill:
+            pdf.setFillColorRGB(*color)
         x, y, w, h = box.x * MM, (height - box.bottom) * MM, box.w * MM, box.h * MM
         if radius > 0:
-            pdf.roundRect(x, y, w, h, radius * MM, stroke=0, fill=1)
+            pdf.roundRect(x, y, w, h, radius * MM, stroke=stroke, fill=fill)
         else:
-            pdf.rect(x, y, w, h, stroke=0, fill=1)
+            pdf.rect(x, y, w, h, stroke=stroke, fill=fill)
+
+    def draw_panel(panel: Panel) -> None:
+        lined = panel.line_color is not None and panel.line_mm > 0
+        if lined:
+            pdf.setStrokeColorRGB(*panel.line_color)
+            pdf.setLineWidth(panel.line_mm * MM)
+        rect(panel.box, panel.color, panel.radius_mm, stroke=int(lined))
 
     if page.background is not None:
         rect(page.box, page.background)
@@ -173,35 +182,55 @@ def _draw_page(
             except imaging.READ_ERRORS as exc:
                 raise imaging.ImageUnreadable(placed.image) from exc
         jpeg, box = imaging.crop_to_jpeg(loaded[path], placed.crop, placed.visible, max_dpi=max_dpi, quality=jpeg_quality)
-        pdf.drawImage(
-            ImageReader(io.BytesIO(jpeg)),
-            box.x * MM,
-            (height - box.bottom) * MM,
-            width=box.w * MM,
-            height=box.h * MM,
-            mask=None,
-        )
+        with _clipped_to(pdf, placed.circle, height):
+            pdf.drawImage(
+                ImageReader(io.BytesIO(jpeg)),
+                box.x * MM,
+                (height - box.bottom) * MM,
+                width=box.w * MM,
+                height=box.h * MM,
+                mask=None,
+            )
 
-    if page.image_missing:
+    if page.grey_placeholder:
         # Alleen te zien in preview en proef: met een ontbrekend beeld komt er geen definitieve export.
         # De tekst zegt bewust niet waarom het beeld ontbreekt (niet gekozen, bestand weg of
         # beschadigd ...): de reden staat bij de controle.
         area = page.guides.trim or page.box
-        if page.kind != "cover":
-            rect(page.box, PLACEHOLDER_COLOR)
-            _centered(pdf, MISSING_IMAGE_LABEL, area.cx, area.cy, height, PLACEHOLDER_TEXT, 13)
+        rect(page.box, PLACEHOLDER_COLOR)
+        _centered(pdf, MISSING_IMAGE_LABEL, area.cx, area.cy, height, PLACEHOLDER_TEXT, 13)
 
     for panel in page.panels:
-        rect(panel.box, panel.color, panel.radius_mm)
+        draw_panel(panel)
 
     for text in page.texts:
         _draw_text(pdf, text, height)
 
     # De opschriften van een review-PDF ("MOCK - geen echte productie", meldingen) komen boven alles.
     for panel in page.overlay_panels:
-        rect(panel.box, panel.color, panel.radius_mm)
+        draw_panel(panel)
     for text in page.overlay_texts:
         _draw_text(pdf, text, height)
+
+
+@contextmanager
+def _clipped_to(pdf: canvas.Canvas, circle: Box | None, page_height: float) -> Iterator[None]:
+    """Teken alleen wat binnen deze cirkel valt (een ronde uitsnede). Zonder cirkel verandert er niets.
+
+    Het beeld zelf blijft een gewoon rechthoekig plaatje in het bestand; een uitsnijpad in de PDF laat er een cirkel van
+    zien. Dat is geen transparantie: de drukker hoeft niets om te zetten.
+    """
+    if circle is None:
+        yield
+        return
+    pdf.saveState()
+    path = pdf.beginPath()
+    path.circle(circle.cx * MM, (page_height - circle.cy) * MM, circle.w / 2 * MM)
+    pdf.clipPath(path, stroke=0, fill=0)
+    try:
+        yield
+    finally:
+        pdf.restoreState()
 
 
 def _draw_text(pdf: canvas.Canvas, text: PlacedText, page_height: float) -> None:
@@ -219,18 +248,24 @@ def _draw_kerned(pdf: canvas.Canvas, text: PlacedText, page_height: float) -> No
 
     Elk stuk van een regel krijgt zijn eigen extra afstand tussen de tekens ("Tc" in de PDF). Het
     blijft gewone, doorzoekbare tekst: er staat precies dezelfde tekst in het bestand, in dezelfde volgorde.
+    Een regel met verschillende lettergroottes (Standaard V2) bestaat uit stukken met elk hun eigen grootte; die staan
+    op dezelfde lijn en volgen direct op elkaar.
     """
     size = text.style.size_pt
     out = pdf.beginText()
     out.setFont(fonts.pdf_name(text.style.font), size)
-    spacing = 0.0
+    spacing = 0.0  # in punten
     for line in text.lines:
         out.setTextOrigin(line.x_mm * MM, (page_height - line.baseline_mm) * MM)
-        for chunk, value in fonts.kerned_runs(line.text, text.style.font):
-            if value != spacing:
-                out.setCharSpace(value * size / 1000)
-                spacing = value
-            out.textOut(chunk)
+        for part, part_size in [(run.text, run.size_pt) for run in line.runs] or [(line.text, text.style.size_pt)]:
+            if part_size != size:
+                size = part_size
+                out.setFont(fonts.pdf_name(text.style.font), size)
+            for chunk, value in fonts.kerned_runs(part, text.style.font):
+                if value * size / 1000 != spacing:
+                    spacing = value * size / 1000
+                    out.setCharSpace(spacing)
+                out.textOut(chunk)
     if spacing:
         out.setCharSpace(0)  # de afstand blijft anders gelden voor alles wat hierna op de pagina komt
     pdf.drawText(out)

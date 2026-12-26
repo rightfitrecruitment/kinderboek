@@ -15,13 +15,23 @@ Uitgangspunten voor een voorleesboek:
   tekst niet, dan is dat een fout die de mens oplost (tekst inkorten of een andere indeling kiezen);
 - vóór het zetten wordt de tekst opgeschoond tot wat er gedrukt wordt (``print_text``): onzichtbare
   tekens uit tekstverwerkers en webpagina's mogen niet als blokje, streepje of gat op papier komen.
+
+Standaard V2 zet de tekst anders, met een eigen functie (``set_sized_text``); de rest blijft precies zoals het was:
+
+- in één regel kunnen woorden van verschillende grootte staan (hard, fluisterend), op dezelfde schrijflijn;
+- een regel is zo hoog als de **grootste** letter die erin staat vraagt, met de ruimte gelijk verdeeld boven en onder
+  de letters. Zo staan de regels op dezelfde afstand als op de goedgekeurde platen;
+- elke Enter in de verhaaltekst begint een nieuwe alinea, met extra wit erboven. Een lege regel doet niet meer dan dat;
+- een openend aanhalingsteken vooraan een regel steekt een klein stukje naar links uit, zodat de letters recht
+  onder elkaar staan.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 
 from . import fonts
 from .printspec import MM
@@ -128,10 +138,25 @@ class TextStyle:
 
 
 @dataclass(frozen=True)
+class TextRun:
+    """Een stuk van een regel in één lettergrootte (alleen bij Standaard V2)."""
+
+    text: str
+    x_mm: float  # linkerkant; in een ``SetLine`` gemeten vanaf het begin van de regel, in een ``PlacedLine`` op de pagina
+    width_mm: float
+    size_pt: float
+
+
+@dataclass(frozen=True)
 class SetLine:
     text: str
     width_mm: float
     gap_before_mm: float  # extra wit boven deze regel (begin van een nieuwe alinea)
+    # Alleen bij Standaard V2 (``set_sized_text``), waar elke regel een eigen hoogte heeft:
+    runs: tuple[TextRun, ...] = ()
+    height_mm: float = 0.0
+    baseline_mm: float = 0.0  # de schrijflijn, gemeten vanaf de bovenkant van de regel
+    hang_mm: float = 0.0  # zoveel steekt het openende aanhalingsteken naar links uit
 
 
 @dataclass(frozen=True)
@@ -143,6 +168,7 @@ class SetText:
     width_mm: float  # de breedste regel
     height_mm: float
     too_wide: tuple[str, ...]  # woorden die breder zijn dan de kolom
+    unmatched: tuple[str, ...] = ()  # harde of fluisterwoorden die niet in de tekst staan
 
 
 @dataclass(frozen=True)
@@ -151,6 +177,7 @@ class PlacedLine:
     x_mm: float  # linkerkant van de regel
     baseline_mm: float  # de lijn waarop de letters staan, gemeten vanaf de bovenkant van de pagina
     width_mm: float
+    runs: tuple[TextRun, ...] = ()  # leeg: de hele regel in de stijl van het blok
 
 
 @dataclass(frozen=True)
@@ -164,6 +191,7 @@ class PlacedText:
     lines: tuple[PlacedLine, ...]
     overflow: bool  # het blok past niet in zijn ruimte
     too_wide: tuple[str, ...]
+    unmatched: tuple[str, ...] = ()  # harde of fluisterwoorden die niet in de tekst staan
 
     @property
     def text(self) -> str:
@@ -243,6 +271,8 @@ def place_text(
     align = align or style.align
     left = frame.x if align == "left" else frame.cx - set_.width_mm / 2
     box = Box(left, top, set_.width_mm, set_.height_mm)
+    if any(line.runs for line in set_.lines):
+        return _place_sized(set_, frame, box, role=role, align=align)
 
     # De hoofdletterhoogte midden in de regel: dan staat tekst optisch midden in een vlak.
     baseline_offset = style.line_height_mm / 2 + fonts.cap_height_mm(style.font, style.size_pt) / 2
@@ -271,6 +301,223 @@ def fit_title(text: str, font: str, color: Color, max_width_mm: float, sizes: tu
     if result is None:
         raise ValueError("fit_title heeft minstens één lettergrootte nodig")
     return result
+
+
+# ----------------------------------------------------------------------------
+# Standaard V2: woorden van verschillende grootte in één tekst
+# ----------------------------------------------------------------------------
+
+#: De tekens waarmee een aanhaling opent; vooraan een regel steken ze naar links uit. De komma-aanhaling "\u2019"
+#: staat er bewust niet bij: die begint een woord als "\u2019s avonds" en hoort bij dat woord.
+_OPENING_QUOTES = "\"'\u2018\u201a\u201b\u201c\u201e\u201f\u00ab\u2039"
+#: Een apostrof tussen twee letters hoort bij het woord: "mama\u2019s" is één woord, en niet het woord "mama".
+_APOSTROPHES = "'\u2019\u02bc"
+
+#: Een alinea van meer regels dan dit past nooit op een bladzijde. Dan heeft zoeken naar de mooiste regelval geen zin
+#: (en zou het bij een heel lange tekst lang duren): elke regel wordt gewoon zo vol mogelijk.
+_MAX_TUNED_LINES = 40
+
+
+@dataclass(frozen=True)
+class SizedWords:
+    """Een stuk tekst dat overal waar het voorkomt een eigen lettergrootte krijgt."""
+
+    text: str
+    size_pt: float
+
+
+def first_sentence(text: str) -> str:
+    """De eerste zin van een tekst, zoals hij gedrukt wordt, met de aanhalingstekens die erachter staan.
+
+    De zin eindigt bij het eerste ``.``, ``!``, ``?`` of ``\u2026`` na een letter of cijfer. Staat er op de eerste regel
+    geen, dan is die hele regel de eerste zin: een Enter begint een nieuwe alinea, en een zin loopt daar niet overheen.
+    Een afkorting ("dhr. Beer") wordt niet herkend en telt als het eind van een zin; in een prentenboek hoort die
+    niet thuis.
+    """
+    for line in print_text(text).split("\n"):
+        if line.strip():
+            line = line.strip()
+            return line[: _sentence_length(line)]
+    return ""
+
+
+def _sentence_length(line: str) -> int:
+    seen_word = False
+    for index, char in enumerate(line):
+        seen_word = seen_word or char.isalnum()
+        if char in _SENTENCE_END and seen_word:
+            end = index + 1
+            while end < len(line) and line[end] in _SENTENCE_END:  # "Wat?!", "Boem!!!"
+                end += 1
+            while end < len(line) and line[end] in _CLOSING:
+                end += 1
+            return end
+    return len(line)
+
+
+def set_sized_text(
+    text: str,
+    style: TextStyle,
+    max_width_mm: float,
+    *,
+    sizes: Sequence[SizedWords] = (),
+    opening_pt: float | None = None,
+    paragraph_gap_mm: float = 0.0,
+    quote_hang: float = 0.0,
+    roomy: bool = False,
+) -> SetText:
+    """Verdeel tekst in regels volgens Standaard V2 (zie de kop van dit bestand), links uitgelijnd en nooit afgebroken.
+
+    - ``style`` geeft de letter, de kleur, de gewone lettergrootte en de regelafstand (``leading`` keer de grootste letter
+      op de regel);
+    - ``sizes`` zijn de woorden met een eigen grootte. Elke plek waar de tekst letterlijk zo voorkomt, telt; de grootte
+      geldt dan voor het hele woord, met de aanhalingstekens en leestekens die eraan vastzitten. Een stuk van een woord
+      telt niet ("Boem" in "Boemerang"). Vallen twee stukken over elkaar, dan wint de grootste letter. Wat nergens in de
+      tekst staat, komt terug in ``unmatched``;
+    - ``opening_pt`` geeft de eerste zin (``first_sentence``) die grootte;
+    - ``quote_hang`` is hoeveel millimeter per punt lettergrootte een openend aanhalingsteken naar links uitsteekt.
+
+    ``width_mm`` van het resultaat telt vanaf de linkerkant van de kolom, dus zonder wat er uitsteekt.
+    """
+    paragraphs = [
+        [word for word in _WORD_GAP_RE.split(line.strip()) if word] for line in print_text(text).split("\n") if line.strip()
+    ]
+    found: set[str] = set()
+    lines: list[SetLine] = []
+    too_wide: list[str] = []
+    for index, words in enumerate(paragraphs):
+        own_size: dict[int, float] = {}  # welk woord een eigen grootte krijgt; bij twee grootten wint de grootste
+        for part in sizes:
+            for position in _word_positions(words, part.text):
+                found.add(part.text)
+                own_size[position] = max(part.size_pt, own_size.get(position, 0.0))
+        if index == 0 and opening_pt is not None:
+            line = " ".join(words)
+            for position in range(len(line[: _sentence_length(line)].split(" "))):
+                own_size[position] = max(opening_pt, own_size.get(position, 0.0))
+        paragraph = _Paragraph(words, [own_size.get(position, style.size_pt) for position in range(len(words))], style, quote_hang)
+
+        too_wide.extend(word for position, word in enumerate(words) if paragraph.width(position, position + 1) > max_width_mm)
+        for start, end in _break_sized(paragraph, max_width_mm, roomy=roomy):
+            gap = paragraph_gap_mm if start == 0 and index > 0 else 0.0
+            lines.append(replace(paragraph.line(start, end), gap_before_mm=gap))
+
+    height = sum(line.height_mm + line.gap_before_mm for line in lines)
+    width = max((line.width_mm - line.hang_mm for line in lines), default=0.0)
+    unmatched = tuple(dict.fromkeys(part.text for part in sizes if part.text not in found))
+    return SetText(style, tuple(lines), width, height, tuple(dict.fromkeys(too_wide)), unmatched)
+
+
+class _Paragraph:
+    """De woorden van één alinea met hun lettergrootte: meet en zet elke regel die ervan te maken is."""
+
+    def __init__(self, words: list[str], points: list[float], style: TextStyle, quote_hang: float) -> None:
+        self.words, self._points, self._style, self._quote_hang = words, points, style, quote_hang
+        self._lines: dict[tuple[int, int], SetLine] = {}
+
+    def width(self, start: int, end: int) -> float:
+        """Hoe ver de regel ``words[start:end]`` naar rechts reikt, gemeten vanaf de linkerkant van de kolom."""
+        line = self.line(start, end)
+        return line.width_mm - line.hang_mm
+
+    def line(self, start: int, end: int) -> SetLine:
+        """De regel ``words[start:end]``: de stukken van gelijke grootte achter elkaar, op één schrijflijn."""
+        if (start, end) not in self._lines:
+            self._lines[start, end] = self._set_line(start, end)
+        return self._lines[start, end]
+
+    def _set_line(self, start: int, end: int) -> SetLine:
+        style, base = self._style, self._style.size_pt
+        pieces: list[list] = []  # [tekst, lettergrootte]
+        for position in range(start, end):
+            size = self._points[position]
+            if position > start:
+                # Een spatie heeft de grootte van de woorden eromheen; verschillen die, dan is het een gewone spatie.
+                previous = self._points[position - 1]
+                pieces.append([" ", size if size == previous else base])
+            pieces.append([self.words[position], size])
+        merged: list[list] = []
+        for text, size in pieces:
+            if merged and merged[-1][1] == size:
+                merged[-1][0] += text
+            else:
+                merged.append([text, size])
+
+        runs: list[TextRun] = []
+        x = 0.0
+        for text, size in merged:
+            width = fonts.text_width_mm(text, style.font, size)
+            runs.append(TextRun(text, x, width, size))
+            x += width
+        largest = max(size for _text, size in merged)
+        ascent, descent = fonts.line_extent(style.font)
+        above = (style.leading - ascent - descent) / 2  # het wit boven de letters; eronder blijft evenveel over
+        return SetLine(
+            text=" ".join(self.words[start:end]),
+            width_mm=x,
+            gap_before_mm=0.0,
+            runs=tuple(runs),
+            height_mm=style.leading * largest / MM,
+            baseline_mm=(above + ascent) * largest / MM,
+            hang_mm=self._quote_hang * self._points[start] if self.words[start][0] in _OPENING_QUOTES else 0.0,
+        )
+
+
+def _word_positions(words: list[str], wanted: str) -> list[int]:
+    """Welke woorden van een alinea horen bij de plekken waar ``wanted`` letterlijk staat?
+
+    Een plek telt alleen als ze niet midden in een woord begint of eindigt. Een harde spatie en een gewone spatie zijn
+    hier hetzelfde: op papier zie je het verschil niet.
+    """
+    line = " ".join(words).replace(HARD_SPACE, " ")
+    wanted = re.sub(r"[ \t]+", " ", print_text(wanted).replace(HARD_SPACE, " ")).strip()
+    if not wanted:
+        return []
+    word_of: list[int] = []  # bij welk woord elk teken van de regel hoort (de spatie telt bij het woord ervoor)
+    for position, word in enumerate(words):
+        word_of.extend([position] * (len(word) + 1))
+    positions: set[int] = set()
+    start = line.find(wanted)
+    while start >= 0:
+        end = start + len(wanted)
+        if not _inside_word(line, start) and not _inside_word(line, end):
+            positions.update(range(word_of[start], word_of[end - 1] + 1))
+        start = line.find(wanted, start + 1)
+    return sorted(positions)
+
+
+def _inside_word(line: str, cut: int) -> bool:
+    """Loopt er bij ``cut`` (tussen twee tekens) een woord door? "Boem|erang" wel, "BOEM|!" en "BOEM|-BOEM" niet."""
+    if cut <= 0 or cut >= len(line):
+        return False
+    before, after = line[cut - 1], line[cut]
+    if after in _APOSTROPHES and cut + 1 < len(line):
+        after = line[cut + 1]
+    elif before in _APOSTROPHES and cut >= 2:
+        before = line[cut - 2]
+    return _is_letter(before) and _is_letter(after)
+
+
+def _is_letter(char: str) -> bool:
+    return char.isalnum() or unicodedata.category(char).startswith("M")
+
+
+def _place_sized(set_: SetText, frame: Box, box: Box, *, role: str, align: str) -> PlacedText:
+    """De plaats van tekst uit ``set_sized_text``: elke regel met haar eigen hoogte, elk stuk op dezelfde schrijflijn.
+
+    Een openend aanhalingsteken steekt links buiten het vak uit; dat telt niet als "past niet".
+    """
+    placed: list[PlacedLine] = []
+    cursor = box.y
+    for line in set_.lines:
+        cursor += line.gap_before_mm
+        x = frame.x - line.hang_mm if align == "left" else frame.cx - line.width_mm / 2
+        baseline = cursor + line.baseline_mm
+        runs = tuple(replace(run, x_mm=x + run.x_mm) for run in line.runs)
+        placed.append(PlacedLine(line.text, x, baseline, line.width_mm, runs))
+        cursor += line.height_mm
+    overflow = bool(set_.too_wide) or not frame.contains(box)
+    return PlacedText(role, set_.style, box, frame, tuple(placed), overflow, set_.too_wide, set_.unmatched)
 
 
 # ----------------------------------------------------------------------------
@@ -411,15 +658,42 @@ def _ragged(
     niet één los woord. Met ``roomy`` mag het één regel meer zijn, als dat minstens ``_EXTRA_LINE``
     beter is.
     """
-    greedy = _greedy(widths, space, max_width)
-    minimum, total = len(greedy), len(widths)
-    if minimum <= 1:
-        return greedy
-    count = minimum + 1 if roomy else minimum
     prefix = [0.0]
     for width in widths:
         prefix.append(prefix[-1] + width)
 
+    def measure(start: int, end: int) -> float:
+        return prefix[end] - prefix[start] + space * (end - start - 1)
+
+    return _best_breaks(words, _greedy(widths, space, max_width), measure, max_width, roomy=roomy)
+
+
+def _break_sized(paragraph: _Paragraph, max_width: float, *, roomy: bool = False) -> list[tuple[int, int]]:
+    """Breek een alinea met woorden van verschillende grootte af, met dezelfde keuzes als ``_ragged``."""
+    greedy: list[tuple[int, int]] = []
+    start, total = 0, len(paragraph.words)
+    for end in range(1, total + 1):
+        if end == total or paragraph.width(start, end + 1) > max_width:
+            greedy.append((start, end))
+            start = end
+    if len(greedy) > _MAX_TUNED_LINES:
+        return greedy
+    return _best_breaks(paragraph.words, greedy, paragraph.width, max_width, roomy=roomy)
+
+
+def _best_breaks(
+    words: list[str],
+    greedy: list[tuple[int, int]],
+    measure: Callable[[int, int], float],
+    max_width: float,
+    *,
+    roomy: bool,
+) -> list[tuple[int, int]]:
+    """De verdeling met de laagste ``_line_cost``; ``measure(start, end)`` geeft de breedte van een regel."""
+    minimum, total = len(greedy), len(words)
+    if minimum <= 1:
+        return greedy
+    count = minimum + 1 if roomy else minimum
     infinite = float("inf")
     best = [[infinite] * (total + 1) for _ in range(count + 1)]  # best[regels][woorden] = laagste kosten
     origin = [[0] * (total + 1) for _ in range(count + 1)]  # waar de laatste van die regels begint
@@ -427,7 +701,7 @@ def _ragged(
     for line in range(1, count + 1):
         for end in range(line, total + 1):
             for start in range(end - 1, line - 2, -1):
-                width = prefix[end] - prefix[start] + space * (end - start - 1)
+                width = measure(start, end)
                 if width > max_width and end - start > 1:
                     break  # nog meer woorden erbij maakt de regel alleen maar breder
                 if best[line - 1][start] < infinite:

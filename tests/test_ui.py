@@ -19,6 +19,7 @@ from kinderboek.config import ENV_DATA_DIR
 from kinderboek.core import Backend, taxonomy
 from kinderboek.demo import create_demo_project
 from kinderboek.demo_book import create_demo_book
+from kinderboek.demo_v2 import create_demo_v2
 from kinderboek.engine import DEFAULT_SPEC, build_plan
 from kinderboek.lab.app import MENU
 
@@ -843,3 +844,69 @@ def test_screens_have_no_storage_or_sql_of_their_own() -> None:
         source = source_file.read_text(encoding="utf-8")
         for text in ("sqlite3", ".execute(", "SELECT ", "INSERT INTO", "write_bytes", "write_text"):
             assert text not in source, f"{source_file.name} bevat {text!r}"
+
+
+# ----------------------------------------------------------------------------
+# Een boek in Standaard V2 (pakket V2-OPM); het doorklikken staat in test_v2_lab.py
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def v2_data(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int]:
+    """Eén datamap met het fictieve voorbeeldboek in Standaard V2, gedeeld door de tests hieronder."""
+    data_dir = tmp_path_factory.mktemp("lab-v2") / "data"
+    return data_dir, create_demo_v2(Backend(data_dir), dpi=150).id
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        ("preview", "Zo komt het gebonden boek eruit te zien"),
+        ("layout", "Je vult alleen in wat per boek verschilt."),
+        ("spec", "Maten van de drukker nog niet bevestigd"),
+        ("export", "Kan alleen als elk beeld in het boek is goedgekeurd"),
+    ],
+)
+def test_book_screen_shows_a_book_in_standard_v2(
+    section: str, expected: str, v2_data: tuple[Path, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir, project_id = v2_data
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    at = open_book(project_id, section)
+    assert problems(at) == []
+    shown = unescape(" ".join(element.value for element in (*at.markdown, *at.caption)))
+    assert expected in shown
+    assert "Boekvorm: Standaard V2" in shown and "24 pagina's binnenwerk" in shown
+    if section == "preview":  # de kaft, pagina 1, elf dubbele pagina's en pagina 24
+        assert [image.proto.imgs[0].caption for image in at.get("image")] == [
+            "Omslag (achterkant · rug · voorkant)", "Pagina 1", *(f"Pagina {n}–{n + 1}" for n in range(2, 24, 2)), "Pagina 24"
+        ]  # fmt: skip
+    if section == "layout":
+        assert [tab.label for tab in at.tabs] == [
+            "Titel en kaft", "Gezinsportret", "Platen", "Zoek mee", "Samen praten en colofon"
+        ]  # fmt: skip
+        assert len(at.get("image")) == 1 + 8 + 5  # het portret, de platen en de voorbeelden van "Zoek mee"
+    if section == "export":
+        assert not widget(at.button, "Review-PDF maken").disabled
+
+
+def test_book_preview_of_a_v2_book_explains_its_guides(v2_data: tuple[Path, int], monkeypatch: pytest.MonkeyPatch) -> None:
+    data_dir, project_id = v2_data
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    explained = "Paars: tot hier is een plaat leeg papier."
+    as_book = open_book(project_id, "preview")
+    as_print_file = open_book(project_id, "preview", **{f"book_preview_mode_{project_id}": "print"})
+    assert problems(as_book) == problems(as_print_file) == []
+    assert explained not in " ".join(element.value for element in as_book.caption)
+    assert explained in " ".join(element.value for element in as_print_file.caption)
+    assert len(as_book.get("image")) == len(as_print_file.get("image")) == 14
+
+
+def test_every_screen_renders_with_a_v2_book(v2_data: tuple[Path, int], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ook de andere schermen (beelden, geschiedenis, systeem) komen onderdelen van een V2-boek tegen."""
+    data_dir, project_id = v2_data
+    monkeypatch.setenv(ENV_DATA_DIR, str(data_dir))
+    for page in PAGE_KEYS:
+        at = open_page(page, project_id)
+        assert problems(at) == [], page
+        assert len(at.title) == 1, page

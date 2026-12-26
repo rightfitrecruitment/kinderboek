@@ -365,6 +365,12 @@ _LAYOUT_CHECKS: dict[str, tuple[str, str]] = {
     "scenes": ("scenes", "Opmaakversie {0} noemt scène {1} van een ander project."),
 }
 
+#: Hetzelfde voor wat alleen een boek in Standaard V2 heeft: het gezinsportret en de scènes bij "Zoek mee".
+_V2_LAYOUT_CHECKS: dict[str, tuple[str, str]] = {
+    "portrait": ("images", "Opmaakversie {0} gebruikt afbeelding #{1} van een ander project als gezinsportret."),
+    "search": ("scenes", "Opmaakversie {0} noemt bij “Zoek mee” scène {1} van een ander project."),
+}
+
 #: Wat er met een bestand aan de hand kan zijn (zie ``Backend._file_problems``).
 _FILE_PROBLEMS: dict[str, str] = {
     "missing": " ontbreekt",
@@ -826,23 +832,30 @@ class _Members(list):
 
 
 def _layout_references(data: str) -> dict[str, list[object]]:
-    """Elk omslagbeeld en elke scène die een opmaakdocument noemt, óók achter een dubbele sleutel.
+    """Elk beeld en elke scène die een opmaakdocument noemt, óók achter een dubbele sleutel.
 
-    Geeft ``{"cover": [...], "scenes": [...]}`` terug: de waarden van ``cover.image_id`` en de
-    sleutels van ``scenes``, van elke keer dat die sleutels direct in het document staan. Het lezen
-    haalt JSON-escapes uit sleutels weg (``"c\\u006fver"`` is gewoon ``cover``).
+    Geeft per onderdeel van ``_LAYOUT_CHECKS`` en ``_V2_LAYOUT_CHECKS`` een lijst terug: de waarden van
+    ``cover.image_id`` en ``portrait.image_id``, de sleutels van ``scenes`` en de ``scene_id`` van elk ding in
+    ``search.items``, van elke keer dat die sleutels in het document staan. Het lezen haalt JSON-escapes uit
+    sleutels weg (``"c\\u006fver"`` is gewoon ``cover``).
     """
     document = json.loads(data, object_pairs_hook=_Members)
-    found: dict[str, list[object]] = {"cover": [], "scenes": []}
+    found: dict[str, list[object]] = {part: [] for part in (*_LAYOUT_CHECKS, *_V2_LAYOUT_CHECKS)}
     if not isinstance(document, _Members):
         return found
     for key, value in document:
         if not isinstance(value, _Members):
             continue
-        if key == "cover":
-            found["cover"].extend(item for name, item in value if name == "image_id" and item is not None)
+        if key in ("cover", "portrait"):
+            found[key].extend(item for name, item in value if name == "image_id" and item is not None)
         elif key == "scenes":
             found["scenes"].extend(name for name, _item in value)
+        elif key == "search":
+            for name, items in value:
+                if name == "items" and isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, _Members):
+                            found["search"].extend(scene for field, scene in item if field == "scene_id" and scene is not None)
     return found
 
 
@@ -856,7 +869,7 @@ def _layout_problems(conn: sqlite3.Connection) -> list[str]:
         except (ValueError, TypeError, RecursionError):
             problems.append(f"Opmaakversie {row['id']} is niet te lezen: het document is geen geldige JSON.")
             continue
-        for part, (table, message) in _LAYOUT_CHECKS.items():
+        for part, (table, message) in (*_LAYOUT_CHECKS.items(), *_V2_LAYOUT_CHECKS.items()):
             foreign: set[int] = set()
             for value in references[part]:
                 if not isinstance(value, (int, float, str)):

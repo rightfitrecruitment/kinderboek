@@ -44,16 +44,33 @@ from ..core.books import ExportRefused, confirmed_by_name
 from ..core.filestore import PREVIEW_PX
 from ..core.models import ExportAttempt
 from ..core.taxonomy import (
+    BOOK_FORMATS,
     DEFAULT_BOOK_LAYOUT,
     DEFAULT_SCENE_LAYOUT,
     EXPORT_KINDS,
+    LAYOUT_SETTING_LABELS,
     MOCK_BANNER_TEXT,
     MOCK_GENERATOR_PREFIX,
+    V2_BOOK_LAYOUT,
+    V2_SCENE_LAYOUT,
+    V2_TEMPLATE,
 )
 from . import imaging
-from .checks import COVER_IMAGE_PROBLEMS, ERROR, IMAGE_PROBLEMS, Finding, blocks_output, check_book, scene_label
+from .checks import (
+    COVER_IMAGE_PROBLEMS,
+    ERROR,
+    IMAGE_PROBLEMS,
+    PAPER_CHECK_REGION,
+    PAPER_DISTANCE,
+    PORTRAIT_PROBLEMS,
+    Finding,
+    blocks_output,
+    check_book,
+    scene_label,
+)
 from .layout import (
     BANNER_MAX_SHARE,
+    V2_PAPER,
     BookInput,
     InteriorLayout,
     Page,
@@ -63,7 +80,9 @@ from .layout import (
     banner_text,
     build_cover,
     build_interior,
+    names_line,
     review_pages,
+    v2_layout,
 )
 from .pdf import MISSING_IMAGE_LABEL, PdfReport, inspect_pdf, page_texts, render_pdf, verify_pdf
 from .printspec import load_spec
@@ -82,7 +101,10 @@ from .typeset import print_text
 #:    gekozen kaft komt er geen illustratie uit het boek op het omslag. De vingerafdruk telt de bevestiging van
 #:    de maten niet meer mee (ontwerp N2). Nieuw: de review-PDF en het vrijgegeven boek (kaft en binnenwerk op
 #:    het afgewerkte formaat), en de controle op de leesbaarheid van tekst op zijn ondergrond.
-ENGINE_VERSION = 5
+#: 6: de boekvorm Standaard V2 (Liberation Serif, 24 vaste pagina's, het gezinsportret) is erbij gekomen, en een beeld
+#:    zonder oordeel of met het oordeel "Aanpassen" houdt vrijgeven en drukken tegen. De pagina's van een bestaand boek
+#:    veranderen niet.
+ENGINE_VERSION = 6
 
 #: Vanaf deze breedte-hoogteverhouding is een beeld "liggend" en krijgt het standaard twee pagina's.
 WIDE_IMAGE_RATIO = 1.4
@@ -178,21 +200,84 @@ def current_settings(backend: Backend, project_id: int) -> tuple[dict, BookLayou
 def _complete_settings(saved: dict | None, scenes: list[Scene], selected: dict[int, ImageRecord]) -> dict:
     settings = copy.deepcopy(saved if saved is not None else DEFAULT_BOOK_LAYOUT)
     # Een opmaak van vóór de typografie-instellingen krijgt de waarden waarmee die boeken zijn gezet.
-    for key, value in DEFAULT_BOOK_LAYOUT.items():
+    is_v2 = settings.get("format") == "v2"
+    for key, value in (V2_BOOK_LAYOUT if is_v2 else DEFAULT_BOOK_LAYOUT).items():
         settings.setdefault(key, copy.deepcopy(value))
     stored = settings.get("scenes", {})
     settings["scenes"] = {
-        str(scene.id): dict(stored.get(str(scene.id)) or default_scene_layout(selected.get(scene.id)))
+        str(scene.id): dict(
+            stored.get(str(scene.id))
+            or (copy.deepcopy(V2_SCENE_LAYOUT) if is_v2 else default_scene_layout(selected.get(scene.id)))
+        )
         for scene in scenes
     }
     return settings
 
 
 def default_scene_layout(image: ImageRecord | None) -> dict:
-    layout = dict(DEFAULT_SCENE_LAYOUT)
+    layout = copy.deepcopy(DEFAULT_SCENE_LAYOUT)
     if image is not None and image.height > 0 and image.width / image.height < WIDE_IMAGE_RATIO:
         layout["template"] = "image_right"
     return layout
+
+
+@dataclass(frozen=True)
+class FormatChange:
+    """De opmaak van een boek in een andere boekvorm, en wat er bij die overstap wel en niet meegaat.
+
+    Er is nog niets opgeslagen: dat doet ``backend.books.save_layout(project_id, change.layout)``. De opmaak van nu
+    blijft dan als eerdere versie bewaard.
+    """
+
+    layout: dict
+    kept: tuple[str, ...] = ()  # wat er was ingevuld en meegaat, in gewone taal
+    left_behind: tuple[str, ...] = ()  # wat er was ingevuld en niet meegaat
+
+
+#: De teksten van een boek die in elke boekvorm passen.
+_KEPT_TEXTS = ("title", "subtitle", "dedication", "back_text")
+
+
+def change_format(backend: Backend, project_id: int, book_format: str) -> FormatChange:
+    """Zet de opmaak die nu geldt over naar een andere boekvorm (``taxonomy.BOOK_FORMATS``).
+
+    De titel, de ondertitel, de opdracht, de tekst op de achterkant en het kaftbeeld (met zijn indeling en de plaats
+    van de titel) gaan mee. Naar Standaard V2 begint de rest bij ``v2_layout``: de letter en de maten liggen vast, en de
+    kleuren van de kaft zijn het voorstel van Standaard V2. Naar vrij krijgt elke scène weer een indeling die bij haar
+    beeld past; het portret, "Zoek mee" en de andere vaste onderdelen bestaan daar niet.
+    """
+    if not isinstance(book_format, str) or book_format not in BOOK_FORMATS:
+        raise ValidationError(f"Onbekende boekvorm. Kies een van deze: {', '.join(BOOK_FORMATS.values())}.")
+    old, _saved = current_settings(backend, project_id)
+    if old["format"] == book_format:
+        return FormatChange(old)
+    selected = _selected_images(backend, project_id)
+    automatic = {key: default_scene_layout(selected.get(int(key))) for key in old["scenes"]}
+    if book_format == "v2":
+        layout, was = v2_layout(old["scenes"]), DEFAULT_BOOK_LAYOUT
+        carried = ("image_id", "layout", "title_place")
+        scenes_lost = "indeling per scène" if old["scenes"] != automatic else ""
+    else:
+        layout, was = {**copy.deepcopy(DEFAULT_BOOK_LAYOUT), "scenes": automatic}, V2_BOOK_LAYOUT
+        carried = tuple(old["cover"])
+        scenes_lost = "harde en fluisterwoorden" if any(scene["emphasis"] for scene in old["scenes"].values()) else ""
+    layout.update({key: old[key] for key in _KEPT_TEXTS})
+    layout["cover"].update({key: old["cover"][key] for key in carried})
+
+    kept = [LAYOUT_SETTING_LABELS[key] for key in _KEPT_TEXTS if old[key]]
+    if old["cover"]["image_id"] is not None:
+        kept.append("kaftbeeld")
+    # Alleen wat iemand zelf had gekozen of ingevuld, telt als "gaat niet mee".
+    lost = [
+        label
+        for key, label in LAYOUT_SETTING_LABELS.items()
+        if key not in ("format", "cover", "scenes") and old[key] not in (was[key], layout[key])
+    ]
+    if any(old["cover"][key] not in (was["cover"][key], layout["cover"][key]) for key in ("color", "title_style")):
+        lost.append("kleur en titelstijl van de kaft")
+    if scenes_lost:
+        lost.append(scenes_lost)
+    return FormatChange(layout, tuple(kept), tuple(lost))
 
 
 def _selected_images(backend: Backend, project_id: int) -> dict[int, ImageRecord]:
@@ -212,7 +297,7 @@ def build_plan(backend: Backend, project_id: int) -> BookPlan:
     cover = build_cover(book, len(interior.pages))
     reviews = backend.books.review_state(project_id, _printed_image_ids(book))
     backgrounds = _text_backgrounds(backend, (*interior.pages, cover))
-    findings = check_book(book, interior, cover, reviews, backgrounds)
+    findings = check_book(book, interior, cover, reviews, backgrounds, _filled_text_boxes(backend, interior.pages))
     # Beoordelingen veranderen niets aan hoe het boek eruitziet, dus niet aan de vingerafdruk.
     return BookPlan(book, interior, cover, tuple(findings), _fingerprint(book))
 
@@ -223,7 +308,8 @@ def page_plan(plan: BookPlan) -> dict:
     ``page_target`` is het werkdoel uit de opmaak (bijvoorbeeld 24), ``natural_page_count`` het aantal
     pagina's dat de inhoud vraagt (zo wordt het boek, zonder opvullen), ``empty_pages`` de pagina's die leeg
     blijven, ``below_printer_minimum`` of de drukker dit aantal nog niet maakt (dan wachten alleen de
-    drukklare bestanden). Zo staat het in de verantwoording van elke export (``manifest["page_plan"]``).
+    drukklare bestanden), ``format`` de boekvorm. Zo staat het in de verantwoording van elke export
+    (``manifest["page_plan"]``).
     """
     interior = plan.interior
     pages: list[dict] = []
@@ -233,6 +319,7 @@ def page_plan(plan: BookPlan) -> dict:
             entry["scene_id"] = page.scene_id
         pages.append(entry)
     return {
+        "format": plan.book.settings["format"],
         "page_target": interior.requested_pages,
         "natural_page_count": len(interior.pages),
         "pages": pages,
@@ -248,18 +335,20 @@ def mock_images(book: BookInput) -> list[tuple[ImageRecord, str]]:
     for item in book.scenes:
         if item.image is not None and item.image.generator.startswith(MOCK_GENERATOR_PREFIX):
             found.append((item.image, scene_label(item.scene)))
-    cover = book.cover_image
-    if cover is not None and cover.generator.startswith(MOCK_GENERATOR_PREFIX):
-        if all(image.id != cover.id for image, _where in found):
-            found.append((cover, "Omslag"))
+    for other, where in ((book.portrait_image, "Gezinsportret"), (book.cover_image, "Omslag")):
+        if other is not None and other.generator.startswith(MOCK_GENERATOR_PREFIX):
+            if all(image.id != other.id for image, _where in found):
+                found.append((other, where))
     return found
 
 
 def _printed_image_ids(book: BookInput) -> list[int]:
-    """De beelden die in het boek komen: de illustraties van de scènes en het omslagbeeld."""
+    """De beelden die in het boek komen: de illustraties van de scènes, het gezinsportret en het omslagbeeld.
+
+    De ronde uitsneden van "Zoek mee" komen uit de illustraties van de scènes: die staan er dus al bij.
+    """
     ids = [item.image.id for item in book.scenes if item.image is not None]
-    if book.cover_image is not None:
-        ids.append(book.cover_image.id)
+    ids += [image.id for image in (book.portrait_image, book.cover_image) if image is not None]
     return ids
 
 
@@ -280,11 +369,10 @@ def _gather(backend: Backend, project_id: int) -> BookInput:
         image, problem, notes = _usable(backend, selected.get(scene.id))
         scene_inputs.append(SceneInput(scene, settings["scenes"][str(scene.id)], image, problem, notes))
 
-    cover_choice, choice_problem = _cover_choice(backend, project_id, settings["cover"]["image_id"])
-    if choice_problem:
-        cover_image, cover_problem, cover_notes = None, choice_problem, ()
-    else:
-        cover_image, cover_problem, cover_notes = _usable(backend, cover_choice)
+    cover_image, cover_problem, cover_notes = _chosen(backend, project_id, settings["cover"]["image_id"])
+    portrait: tuple[ImageRecord | None, str, tuple[str, ...]] = (None, "", ())
+    if settings["format"] == "v2":  # alleen een boek in Standaard V2 heeft een gezinsportret
+        portrait = _chosen(backend, project_id, settings["portrait"]["image_id"])
 
     spec = load_spec(backend)
     if spec.dimensions_confirmed and not confirmed_by_name(backend.books.get_print_spec(spec.product_id)):
@@ -306,28 +394,32 @@ def _gather(backend: Backend, project_id: int) -> BookInput:
         cover_image=cover_image,
         cover_image_problem=cover_problem,
         cover_image_notes=cover_notes,
+        portrait_image=portrait[0],
+        portrait_image_problem=portrait[1],
+        portrait_image_notes=portrait[2],
     )
 
 
-def _cover_choice(backend: Backend, project_id: int, image_id: int | None) -> tuple[ImageRecord | None, str]:
-    """Het beeld voor het omslag, plus de reden als er geen (bruikbaar) gekozen beeld is.
+def _chosen(backend: Backend, project_id: int, image_id: int | None) -> tuple[ImageRecord | None, str, tuple[str, ...]]:
+    """Het beeld dat een mens voor het omslag of als gezinsportret koos: (beeld of None, waarom niet, bijzonderheden).
 
     De kaft is een apart ontworpen beeld dat een mens kiest (``layout["cover"]["image_id"]``). Zonder keuze
     is er geen kaft: er komt nooit vanzelf een illustratie uit het boek op (ontwerp N3). Is er wél een beeld
     gekozen, dan komt dát beeld op het omslag of geen enkel: is de keuze gearchiveerd of afgekeurd, dan is
-    dat een blokkerende fout, en er wordt nooit stilletjes een ander beeld gedrukt.
+    dat een blokkerende fout, en er wordt nooit stilletjes een ander beeld gedrukt. Voor het gezinsportret
+    (``layout["portrait"]["image_id"]``) geldt precies hetzelfde.
     """
     if image_id is None:
-        return None, "none_selected"
+        return None, "none_selected", ()
     try:
         image = backend.images.get(image_id)
     except KinderboekError:
-        return None, "chosen_gone"
+        return None, "chosen_gone", ()
     if image.project_id != project_id or image.is_archived:
-        return None, "chosen_gone"
+        return None, "chosen_gone", ()
     if image.status == "rejected":
-        return None, "chosen_rejected"
-    return image, ""
+        return None, "chosen_rejected", ()
+    return _usable(backend, image)
 
 
 def _usable(backend: Backend, image: ImageRecord | None) -> tuple[ImageRecord | None, str, tuple[str, ...]]:
@@ -365,7 +457,8 @@ def _text_backgrounds(backend: Backend, pages: Sequence[Page]) -> dict[tuple[int
     measured: dict[tuple[int, int], float] = {}
     for page in pages:
         for index, text in enumerate(page.texts):
-            if not text.lines or any(panel.box.intersect(text.box) is not None for panel in page.panels):
+            on_panel = any(panel.color is not None and panel.box.intersect(text.box) is not None for panel in page.panels)
+            if not text.lines or on_panel:
                 continue
             for placed in page.images:
                 region = artwork_region(placed, text.box)
@@ -391,6 +484,36 @@ def _luminance_under(backend: Backend, image: ImageRecord, region: tuple[float, 
 def _region_luminance(path: str, _mtime: int, _size: int, region: tuple[float, ...]) -> float:
     """De gemiddelde luminantie van een stuk van een beeld; onthouden zolang het bestand niet verandert."""
     return imaging.region_tone(_loaded(path, _mtime, _size), region).luminance  # type: ignore[arg-type]
+
+
+def _filled_text_boxes(backend: Backend, pages: Sequence[Page]) -> dict[int, float]:
+    """Meet bij Standaard V2 op elke plaat en op het portret hoeveel van het tekstvak geen leeg papier is (0..1).
+
+    Per plaat het nummer van haar linkerpagina. Gemeten in het bronbeeld zelf, op twee stukken: het vak waar de tekst
+    gedrukt wordt, en het stuk dat de eigenaar meet bij het keuren van een plaat (``checks.PAPER_CHECK_REGION``). Het
+    hoogste telt. Een beeld dat niet te lezen is, wordt overgeslagen: dat meldt de controle van het boek al.
+    """
+    measured: dict[int, float] = {}
+    for page in pages:
+        if page.template != V2_TEMPLATE or not page.images or not page.guides.text_zones:
+            continue
+        placed = page.images[0]
+        printed = artwork_region(placed, page.guides.text_zones[0])
+        regions = (PAPER_CHECK_REGION, *([tuple(round(value, 6) for value in printed)] if printed else []))
+        try:
+            path = backend.images.path(placed.image)
+            stat = path.stat()
+            measured[page.number] = _filled_share(str(path), stat.st_mtime_ns, stat.st_size, regions)
+        except (imaging.UnsupportedImage, KinderboekError, *imaging.READ_ERRORS):
+            continue
+    return measured
+
+
+@functools.lru_cache(maxsize=1024)
+def _filled_share(path: str, _mtime: int, _size: int, regions: tuple[tuple[float, float, float, float], ...]) -> float:
+    """Het grootste deel dat in een van deze stukken geen papierkleur is; onthouden zolang het bestand niet verandert."""
+    image = imaging.load_rgb(Path(path))
+    return max(imaging.share_beside_color(image, region, V2_PAPER, PAPER_DISTANCE) for region in regions)
 
 
 @functools.lru_cache(maxsize=4)
@@ -421,6 +544,8 @@ def _changed_sources(backend: Backend, plan: BookPlan) -> list[Finding]:
             found.append(
                 Finding(ERROR, "image_missing", IMAGE_PROBLEMS["file_changed"], scene_label(item.scene), placement.pages[0], item.scene.id)
             )
+    if changed(plan.book.portrait_image):
+        found.append(Finding(ERROR, "portrait_missing", PORTRAIT_PROBLEMS["file_changed"], "Gezinsportret", 2))
     if changed(plan.book.cover_image):
         found.append(Finding(ERROR, "cover_image_missing", COVER_IMAGE_PROBLEMS["file_changed"], "Omslag", 0))
     return found
@@ -441,6 +566,7 @@ def _fingerprint(book: BookInput) -> str:
             for item in book.scenes
         ],
         "cover": [image_key(book.cover_image), book.cover_image_problem],
+        "portrait": [image_key(book.portrait_image), book.portrait_image_problem],
     }
     text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -691,7 +817,7 @@ def _recognised_band(own: Sequence[str], actual: Sequence[str]) -> str:
 def _drawn_lines(page: Page) -> list[str]:
     """De tekst die ``pdf.render_pdf`` op deze pagina zet, in de volgorde waarin hij getekend wordt."""
     lines: list[str] = []
-    if page.image_missing and page.kind != "cover":
+    if page.grey_placeholder:
         lines.append(MISSING_IMAGE_LABEL)
     for text in (*page.texts, *page.overlay_texts):
         lines.extend(line.text for line in text.lines)
@@ -720,9 +846,22 @@ def _text_difference(page: Page, number: int, expected: str, actual: str) -> Fin
     )
 
 
+#: Hoe een pagina in de melding hieronder heet.
+PAGE_TITLES = {
+    "title": "de titelpagina",
+    "closing": "de slotpagina",
+    "portrait": "het gezinsportret",
+    "search": "“Zoek mee”",
+    "talk": "“Samen praten”",
+    "drawing": "de tekenpagina",
+    "colophon": "het colofon",
+}
+
+
 def _layout_text_problems(plan: BookPlan, drawn: Sequence[Page]) -> list[Finding]:
-    """Staat de tekst van elke scène en van de titel- en slotpagina volledig en letter voor letter in de opmaak?"""
+    """Staat de tekst van elke scène en van de andere pagina's volledig en letter voor letter in de opmaak?"""
     book = plan.book
+    settings = book.settings
     findings: list[Finding] = []
 
     def placed(pages: Sequence[Page], role: str) -> str:
@@ -745,8 +884,18 @@ def _layout_text_problems(plan: BookPlan, drawn: Sequence[Page]) -> list[Finding
                     item.scene.id,
                 )
             )
-    checks = (("title", "title", book.title), ("subtitle", "title", book.subtitle), ("dedication", "title", book.dedication))
-    checks += (("closing", "closing", book.closing_text),)
+    checks = [("title", "title", book.title), ("subtitle", "title", book.subtitle)]
+    if book.is_v2:
+        checks += [
+            ("dedication", "portrait", book.dedication),
+            ("names", "portrait", names_line(settings["portrait"]["names"])),
+            ("search", "search", " ".join(item["text"] for item in settings["search"]["items"])),
+            ("talk", "talk", " ".join(settings["talk"]["questions"])),
+            ("drawing_prompt", "drawing", settings["talk"]["drawing_prompt"]),
+            ("colophon", "colophon", settings["colophon"]),
+        ]
+    else:
+        checks += [("dedication", "title", book.dedication), ("closing", "closing", book.closing_text)]
     for role, kind, source in checks:
         pages = [page for page in drawn if page.kind == kind]
         if not pages:
@@ -757,8 +906,8 @@ def _layout_text_problems(plan: BookPlan, drawn: Sequence[Page]) -> list[Finding
                 Finding(
                     ERROR,
                     "text_not_as_written",
-                    f"De tekst ({role}) van de {('titelpagina' if kind == 'title' else 'slotpagina')} staat niet letter "
-                    f"voor letter in de opmaak. Verwacht: “{_short(expected)}”; in de opmaak: “{_short(actual)}”.",
+                    f"De tekst ({role}) van {PAGE_TITLES[kind]} staat niet letter voor letter in de opmaak. "
+                    f"Verwacht: “{_short(expected)}”; in de opmaak: “{_short(actual)}”.",
                     pages[0].label,
                     pages[0].number,
                 )
@@ -1178,6 +1327,12 @@ def _manifest(
             "height_mm": spec.trim_height_mm if reading else spec.cover_height_mm,
             "spine_mm": spec.spine_mm(plan.page_count),
             "dpi": round(plan.cover.images[0].dpi, 1) if plan.cover.images else 0.0,
+        },
+        # Het gezinsportret van een boek in Standaard V2 (bij een vrij boek leeg).
+        "portrait": {
+            "image_id": book.portrait_image.id if book.portrait_image else None,
+            "image_sha256": book.portrait_image.sha256 if book.portrait_image else None,
+            "names": list(book.settings["portrait"]["names"]),
         },
         "interior_pdf": interior.to_dict(),
         "cover_pdf": cover.to_dict(),

@@ -66,6 +66,7 @@ from kinderboek.engine.typeset import Box, TextStyle, place_text, print_text, se
 BLACK = (0.0, 0.0, 0.0)
 BROWN = (0x50 / 255, 0x3C / 255, 0x2C / 255)  # #503C2C, de inkt van de Master
 GARAMOND = "eb_garamond-regular"
+LIBERATION = "liberation_serif-regular"  # de letter van Standaard V2
 #: De stijl van de verhaaltekst volgens de Master.
 MASTER_BODY = TextStyle(GARAMOND, 20.0, BROWN, leading=1.4, align="left")
 #: Het tekstvak van de Master op een pagina van 216 × 216 mm (3 mm afloop): 6-32% van 420 mm breed, 12-88% van 210 mm hoog.
@@ -139,8 +140,24 @@ def test_every_family_of_the_layout_has_three_styles_and_its_licence() -> None:
         licence = (fonts.FONT_DIR / family.licence_file).read_text(encoding="utf-8")
         assert "SIL OPEN FONT LICENSE Version 1.1" in licence, family.key
     # Elk lettertype heeft een eigen naam in de PDF en een eigen bestand.
-    assert len({face.pdf_name for face in fonts.FACES.values()}) == len(fonts.FACES) == 6
-    assert len({face.filename for face in fonts.FACES.values()}) == 6
+    # (Drie families van drie stijlen: Andika, EB Garamond en, sinds Standaard V2, Liberation Serif.)
+    assert len({face.pdf_name for face in fonts.FACES.values()}) == len(fonts.FACES) == 9
+    assert len({face.filename for face in fonts.FACES.values()}) == 9
+
+
+def test_the_font_files_are_the_ones_the_readme_describes() -> None:
+    """Elk lettertypebestand is ongewijzigd: het controlegetal (SHA-256) is dat uit de README naast de bestanden."""
+    readme = (fonts.FONT_DIR / "README.md").read_text(encoding="utf-8")
+    listed = dict(re.findall(r"`([\w/.-]+)` `([0-9a-f]{64})`", readme))
+    for face in fonts.FACES.values():
+        digest = hashlib.sha256((fonts.FONT_DIR / face.filename).read_bytes()).hexdigest()
+        assert listed[face.filename] == digest, face.filename
+    # De licentie van Liberation Serif is compleet: copyrightregels, voorbehouden namen en de hele licentietekst.
+    licence = (fonts.FONT_DIR / fonts.FAMILIES["liberation_serif"].licence_file).read_text(encoding="utf-8")
+    assert listed["liberation_serif/OFL.txt"] == hashlib.sha256(licence.encode("utf-8")).hexdigest()
+    assert licence.startswith("Digitized data copyright (c) 2010 Google Corporation")
+    assert "Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation." in licence
+    assert licence.rstrip().endswith("DEALINGS IN THE FONT SOFTWARE.")
 
 
 def test_andika_keeps_the_keys_of_the_existing_books() -> None:
@@ -150,6 +167,9 @@ def test_andika_keeps_the_keys_of_the_existing_books() -> None:
     assert fonts.face_key("eb_garamond") == GARAMOND
     assert fonts.family_of("eb_garamond-italic").name == "EB Garamond"
     assert (fonts.family_of("regular").serif, fonts.family_of(GARAMOND).serif) == (False, True)
+    assert fonts.face_key("liberation_serif") == LIBERATION
+    assert fonts.family_of("liberation_serif-bold").name == "Liberation Serif"
+    assert fonts.family_of(LIBERATION).serif
     with pytest.raises(KeyError):
         fonts.face_key("comic_sans")
     with pytest.raises(KeyError):
@@ -180,6 +200,23 @@ def test_each_file_is_the_weight_and_style_it_is_registered_as() -> None:
     assert weight_and_italic("regular") == (400, False)
     assert weight_and_italic("italic") == (400, True)
     assert weight_and_italic("bold") == (700, False)
+    assert weight_and_italic("liberation_serif-regular") == (400, False)
+    assert weight_and_italic("liberation_serif-italic") == (400, True)
+    assert weight_and_italic("liberation_serif-bold") == (700, False)
+
+
+@pytest.mark.parametrize("style", fonts.STYLES)
+def test_the_line_height_of_standard_v2_comes_from_the_font_file(style: str) -> None:
+    """0,891 boven en 0,216 onder de schrijflijn (tabel hhea): daarmee staan de regels zo ver uit elkaar als op de platen."""
+    key = fonts.face_key("liberation_serif", style)
+    tables = font_tables(key)
+    (units,) = struct.unpack_from(">H", tables["head"], 18)
+    ascent, descent = struct.unpack_from(">hh", tables["hhea"], 4)
+    assert (units, ascent, descent) == (2048, 1825, -443)
+    assert fonts.line_extent(key) == (1825 / 2048, 443 / 2048)
+    assert fonts.line_extent(key) == pytest.approx((0.891, 0.216), abs=0.0005)
+    # ReportLab geeft als stijghoogte een andere maat (0,68 tot 0,69); daarmee zouden de regels verkeerd staan.
+    assert fonts.ascent_mm(key, 1000) * MM / 1000 < 0.70
 
 
 #: Wat Nederlandse tekst nodig heeft: letters, cijfers, accenten en trema's, de ij als één teken,
@@ -207,13 +244,14 @@ def test_what_cannot_be_printed_is_judged_for_the_font_that_is_used() -> None:
     # Ook binnen één familie telt het bestand: de cursieve EB Garamond heeft geen kleine ².
     assert fonts.unprintable_characters("5 m²", GARAMOND) == []
     assert fonts.unprintable_characters("5 m²", "eb_garamond-italic") == ["²"]
+    assert fonts.unprintable_characters("Voor Vera ❦, 5 m²", LIBERATION) == ["❦"]
     # Wat geen enkel lettertype heeft, wordt bij elk lettertype gemeld; stuurtekens en losse accenten ook.
     for key in fonts.FACES:
         assert fonts.unprintable_characters("Een ster ★ en een vos 🦊!", key) == ["★", "🦊"]
         assert fonts.unprintable_characters("a\u200bb\x00 x\u0301", key) == ["\x00", "\u0301", "\u200b"]
 
 
-@pytest.mark.parametrize("key", ["regular", GARAMOND])
+@pytest.mark.parametrize("key", ["regular", GARAMOND, LIBERATION])
 def test_text_is_cleaned_the_same_way_for_every_family(key: str) -> None:
     messy = "Vera zei:\u2028“Kom, opa\u00ad!”\u200b\x0bZoe\u0308 lacht.\u3000Klaar.\u202fEcht."
     style = TextStyle(key, 16, BLACK, align="left")
@@ -257,6 +295,12 @@ def test_kerning_comes_from_the_font_and_never_crosses_a_space() -> None:
     assert fonts.kerning("T🦊o", GARAMOND) == (0.0, 0.0, 0.0)
     assert fonts.kerning("", GARAMOND) == ()
     assert fonts.kerning("T", GARAMOND) == (0.0,)
+    # Liberation Serif, de letter van Standaard V2 (2048 eenheden per em: -143, -264 en -227).
+    assert fonts.kerning("Toen", LIBERATION) == (-143 * 1000 / 2048, 0.0, 0.0, 0.0)
+    assert fonts.kerning("AV", LIBERATION) == (-264 * 1000 / 2048, 0.0)
+    assert fonts.kerning("Va", LIBERATION) == (-227 * 1000 / 2048, 0.0)
+    assert fonts.kerning("fi", LIBERATION) == (0.0, 0.0)
+    assert fonts.kerning("A V", LIBERATION) == (0.0, 0.0, 0.0)  # in het bestand staat hier wel een paar: wij doen dat niet
 
 
 def test_andika_is_set_without_kerning_as_before() -> None:
@@ -294,9 +338,24 @@ def test_measured_width_is_exactly_what_is_drawn() -> None:
     assert fonts.text_width_mm(text, GARAMOND, 20) == pytest.approx(total)
 
 
-@pytest.mark.parametrize("key", ["eb_garamond-regular", "eb_garamond-italic", "eb_garamond-bold"])
-def test_kerning_agrees_with_an_independent_text_shaper(key: str) -> None:
-    """Onze eigen lezer van de kerningtabel naast HarfBuzz (via Pillow): voor elk paar dezelfde afstand."""
+@pytest.mark.parametrize(
+    ("key", "pairs"),
+    [
+        ("eb_garamond-regular", 500),
+        ("eb_garamond-italic", 500),
+        ("eb_garamond-bold", 500),
+        # Liberation Serif heeft van zichzelf minder letterparen: ongeveer honderd bij deze tekens.
+        ("liberation_serif-regular", 90),
+        ("liberation_serif-italic", 90),
+        ("liberation_serif-bold", 90),
+    ],
+)
+def test_kerning_agrees_with_an_independent_text_shaper(key: str, pairs: int) -> None:
+    """Onze eigen lezer van de kerningtabel naast HarfBuzz (via Pillow): voor elk paar dezelfde afstand.
+
+    Eén bewust verschil: over een spatie heen kernen wij nooit (zie ``fonts.kerning``). EB Garamond heeft zulke paren
+    niet, Liberation Serif wel ("A" en een spatie); daar hoort bij ons dus nul uit te komen.
+    """
     if not features.check("raqm"):
         pytest.skip("Pillow is hier gebouwd zonder Raqm/HarfBuzz; er is dan niets om mee te vergelijken")
     characters = (
@@ -311,9 +370,12 @@ def test_kerning_agrees_with_an_independent_text_shaper(key: str) -> None:
         pair = first + second
         expected = shaper.getlength(pair, features=["kern", *other]) - shaper.getlength(pair, features=["-kern", *other])
         ours = fonts.kerning(pair, key)[0]
+        if " " in pair and key.startswith("liberation_serif"):
+            assert ours == 0, pair
+            continue
         assert ours == pytest.approx(expected, abs=0.51), pair  # Pillow rondt af op hele eenheden
         with_kerning += ours != 0
-    assert with_kerning > 500  # het is geen vergelijking van nullen: honderden paren hebben echt kerning
+    assert with_kerning > pairs  # het is geen vergelijking van nullen: genoeg paren hebben echt kerning
 
 
 def kerning_file(*lookups: tuple[int, list[bytes]]) -> bytes:
@@ -764,16 +826,21 @@ def test_layout_saved_before_the_typography_existed_still_works(backend: Backend
     allow_small_books(monkeypatch)  # pakket L2 (N4): anders telt ook het paginaminimum (24) als fout
     scenes = make_book(backend, project, ["spread", "image_left"], font_size=18)
     insert_old_layout(backend, project.id, backend.books.get_layout(project.id).data)
-    new_keys = ("font_family", "text_color", "text_align", "line_spacing", "text_zone")
+    # Uitgebreid (ronde 5a): ook wat er voor Standaard V2 bij kwam, noemt zo'n oude opmaak niet.
+    v2_keys = ("format", "portrait", "search", "talk", "colophon")
+    new_keys = ("font_family", "text_color", "text_align", "line_spacing", "text_zone", *v2_keys)
     old = stored_layouts(backend, project.id)[-1]
     assert not set(new_keys) & set(old)
-    assert all("text_zone" not in scene for scene in old["scenes"].values())
+    assert all(not {"text_zone", "emphasis"} & set(scene) for scene in old["scenes"].values())
 
     # In de database blijft de oude versie wat hij was, maar wie hem leest, ziet de typografie waarmee hij
     # gezet werd. Zo kan "Terugzetten" hem ook echt terugzetten (zie de test hieronder).
     stored = backend.books.get_layout(project.id)
-    assert [stored.data[key] for key in new_keys] == ["andika", "#000000", "center", 1.5, MASTER_TEXT_ZONE]
+    assert [stored.data[key] for key in new_keys[:5]] == ["andika", "#000000", "center", 1.5, MASTER_TEXT_ZONE]
+    assert {key: stored.data[key] for key in v2_keys} == {key: DEFAULT_BOOK_LAYOUT[key] for key in v2_keys}
+    assert stored.data["format"] == "free"
     assert stored.data["scenes"][str(scenes[0].id)]["text_zone"] is None
+    assert stored.data["scenes"][str(scenes[0].id)]["emphasis"] == []
     assert {key: value for key, value in stored.data.items() if key not in new_keys and key != "scenes"} == {
         key: value for key, value in old.items() if key != "scenes"
     }

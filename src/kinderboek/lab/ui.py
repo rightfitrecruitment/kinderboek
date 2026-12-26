@@ -702,7 +702,15 @@ def show_image(image: ImageRecord, *, large: bool = False, original: bool = Fals
         path = b.images.path(image)
     else:
         path = b.images.preview(image, PREVIEW_PX if large else THUMBNAIL_PX)
-    st.image(str(path), caption=caption, width="stretch")
+    try:
+        st.image(str(path), caption=caption, width="stretch")
+    except (OSError, SyntaxError, ValueError):  # wat Pillow meldt bij een beschadigd of afgekapt bestand
+        damaged_image(image)
+
+
+def damaged_image(image: ImageRecord) -> None:
+    """In plaats van een beeld dat niet te lezen is: een melding, zodat de rest van het scherm blijft werken."""
+    st.warning(f"Het bestand van beeld #{image.id} is beschadigd.", icon=":material/broken_image:")
 
 
 def image_badges(image: ImageRecord, *, verdict: str | None = None, open_issues: int = 0) -> str:

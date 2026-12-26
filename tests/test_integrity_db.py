@@ -39,6 +39,7 @@ from kinderboek.core import Backend, BookExport, KinderboekError
 from kinderboek.core import backend as backend_module
 from kinderboek.core import db as db_module
 from kinderboek.core.canonical import sha256_text
+from kinderboek.core.models import Review
 
 NOW = "2026-12-18T10:00:00.000Z"
 PRODUCT = "boek_hc_21x21"
@@ -120,6 +121,15 @@ def pdf_bytes(label: str) -> bytes:
     return f"%PDF-1.4\n% {label} (testbestand)\n%%EOF\n".encode()
 
 
+def same_review(backend: Backend, review: Review) -> Review:
+    """Deze ene beoordeling zoals ze nu in de opslag staat, op haar nummer gezocht.
+
+    Sinds ronde 5a heeft het gedrukte beeld in ``fill`` ook een goedkeuring: "de nieuwste" is dus een andere.
+    """
+    (found,) = [item for item in backend.reviews.list_reviews(review.image_id) if item.id == review.id]
+    return found
+
+
 def fill(backend: Backend, title: str, child: str, color: str, *, legacy: bool = False) -> SimpleNamespace:
     """Eén fictief project waarin elke tabel met geschiedenis minstens één rij heeft.
 
@@ -193,6 +203,9 @@ def fill(backend: Backend, title: str, child: str, color: str, *, legacy: bool =
             issue=issue.id,
             layout=layout.id,
         )
+        # Aangescherpt (ronde 5a, Standaard V2 deel 7): "Aanpassen" houdt de drukklare bestanden nu tegen. Het beeld is
+        # daarom daarna goedgekeurd; ``review`` hierboven blijft de beoordeling die de tests proberen te vervalsen.
+        backend.reviews.add_review(chosen.id, "approved", notes="Bij nader inzien goed.")
         export = core_export(backend, project.id, fingerprint=production.fingerprint)
         attempt = backend.books.get_export_attempt(export.attempt_id)
         stopped = backend.books.begin_export(project.id, actor=TEST_ACTOR)  # een poging die nooit afliep
@@ -646,10 +659,8 @@ def test_insert_or_replace_cannot_rewrite_a_review(world: SimpleNamespace) -> No
             assert message == "reviews: dit id bestaat al; een bestaande beoordeling kan niet worden vervangen"
         assert dump(conn) == before
 
-    stored = backend.reviews.list_reviews(review.image_id)
-    assert [(item.id, item.verdict, item.notes) for item in stored] == [
-        (review.id, "needs_changes", "Haar klopt niet.")
-    ]
+    stored = same_review(backend, review)
+    assert (stored.verdict, stored.notes) == ("needs_changes", "Haar klopt niet.")
     assert backend.check_integrity() == []
 
 
@@ -925,7 +936,7 @@ def test_application_connections_also_fire_delete_triggers_on_replace(world: Sim
             "INSERT OR REPLACE INTO reviews (id, image_id, verdict, created_at) VALUES (?, ?, 'approved', ?)",
             (review.id, review.image_id, NOW),
         )
-    assert backend.reviews.list_reviews(review.image_id)[0].verdict == "needs_changes"
+    assert same_review(backend, review).verdict == "needs_changes"
     # En de controle zegt dat het eerste slot ontbreekt.
     assert backend.check_integrity() == [
         "De bewaking is onvolledig: trigger reviews_no_replace (tabel reviews) ontbreekt."
@@ -2910,7 +2921,7 @@ def test_known_limit_a_connection_that_switches_triggers_off_is_neither_stopped_
             pytest.skip("Connection.setconfig bestaat pas vanaf Python 3.12")
         conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER, False)
         conn.execute("UPDATE reviews SET verdict = 'approved', notes = 'vervalst' WHERE id = ?", (review.id,))
-    assert backend.reviews.list_reviews(review.image_id)[0].notes == "vervalst"
+    assert same_review(backend, review).notes == "vervalst"
     assert backend.check_integrity() == []  # de controle ziet het niet
 
 
@@ -2977,7 +2988,7 @@ def test_known_limit_writing_inside_a_value_with_blob_io_passes_every_trigger(wo
             conn.execute("UPDATE reviews SET notes = ? WHERE id = ?", (forged, review.id))  # met SQL: geweigerd
         with conn.blobopen("reviews", "notes", review.id) as blob:
             blob.write(forged.encode("utf-8"))
-    assert backend.reviews.list_reviews(review.image_id)[0].notes == forged
+    assert same_review(backend, review).notes == forged
     assert backend.check_integrity() == []  # de controle ziet het niet
 
 

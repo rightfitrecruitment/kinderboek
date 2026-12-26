@@ -1,7 +1,7 @@
-# Lettertypen: Andika en EB Garamond
+# Lettertypen: Andika, EB Garamond en Liberation Serif
 
 Een boek wordt gezet in één lettertypefamilie; welke, staat in de opmaak van het boek
-(`font_family`). Beide families zijn vrij te gebruiken, mee te leveren en in PDF-bestanden in te
+(`font_family`). Alle drie de families zijn vrij te gebruiken, mee te leveren en in PDF-bestanden in te
 sluiten, ook commercieel (SIL Open Font License 1.1). De bestanden zijn **ongewijzigd** overgenomen.
 Pas ze niet aan: de licentie stelt extra voorwaarden aan gewijzigde versies.
 
@@ -48,6 +48,33 @@ Wat bij het toevoegen is gecontroleerd (en wat de tests blijven controleren):
   test vergelijkt de uitkomst met een onafhankelijk zetprogramma (HarfBuzz, via Pillow). Ligaturen
   (één teken voor "fi" of "fl") worden níét gebruikt: in de PDF blijft elke letter een eigen teken, zodat
   de tekst precies de manuscripttekst blijft en doorzoekbaar is.
+
+## Liberation Serif (Standaard V2)
+
+**Liberation Serif**: een rustige schreefletter, de vaste letter van Standaard V2 (`docs/STANDAARD-V2.md`,
+deel 2). Een boek met de boekvorm `v2` staat altijd in deze letter. De bestanden staan in de map
+`liberation_serif/`.
+
+- Licentie: SIL Open Font License 1.1, zie `liberation_serif/OFL.txt`: de volledige licentietekst met de
+  copyrightregels en de voorbehouden namen (Liberation, Arimo, Tinos en Cousine). De tekst komt uit het
+  bestand `copyright` van het pakket hieronder; alleen de punten en spaties waarmee dat bestand regels opmaakt,
+  zijn weg.
+- Versie: 2.1.5 (staat ook in de bestanden zelf, "Version 2.1.5").
+- Bron: het Linux-pakket `fonts-liberation`, versie `1:2.1.5-3`, overgenomen op 26-12-2026. De makers staan op
+  `github.com/liberationfonts`.
+- **Niet vergeleken met de bestanden van de makers zelf.** Hun uitgave op github.com was vanuit deze
+  bouwomgeving niet te openen (geweigerd, 403). De bestanden zijn wel gelijk aan die in het pakket.
+- Drie stijlen: gewoon, cursief en vet. In een V2-boek staat het binnenwerk helemaal in gewoon; alleen de titel op
+  de kaft is vet (een voorstel).
+- Controlegetallen (SHA-256):
+  - `liberation_serif/LiberationSerif-Regular.ttf` `705903ae1382f0150f115d6f10a30f5b2f3d6ade649c474afe6366c39174fb65`
+  - `liberation_serif/LiberationSerif-Italic.ttf` `eaeaf7f2b12544ecde64290c1fa7ec403ff70fd58b313637b265400b20249242`
+  - `liberation_serif/LiberationSerif-Bold.ttf` `9e66c25e20868756bf12eb24a520a4552727c9cd108f577f7ae33e3c0110e39c`
+  - `liberation_serif/OFL.txt` `6a7cb0ddb78fd8ab7d6991261b9686d649556ac4c74a50ebed14837ed0943fdd`
+
+Gecontroleerd, en de tests blijven dit controleren: insluiten mag (`fsType = 0`), alle tekens voor Nederlands
+zijn er in alle drie de stijlen, en de kerning is voor elk letterpaar gelijk aan die van HarfBuzz. Daarbij komt de
+hoogte van een regel (`fonts.line_extent`): 0,891 boven en 0,216 onder de schrijflijn, gelezen uit het bestand zelf.
 
 ## Een ander lettertype gebruiken?
 

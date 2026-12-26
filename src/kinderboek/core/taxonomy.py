@@ -630,6 +630,14 @@ SCORE_MAX = 5
 # Opmaak van het boek
 # ----------------------------------------------------------------------------
 
+#: De boekvormen. ``free``: alles wat er vóór Standaard V2 was, ook de Master; elke scène kiest een indeling.
+#: ``v2``: de vaste vorm van Standaard V2 (deel 2), altijd 24 pagina's met vaste maten. Een opmaak die geen
+#: boekvorm noemt, is van vóór de keuze en dus ``free``.
+BOOK_FORMATS: dict[str, str] = {
+    "free": "Vrij",
+    "v2": "Standaard V2",
+}
+
 #: Indeling van één scène in het boek. Wat een indeling precies doet (aantal pagina's,
 #: plaats van beeld en tekst) staat in ``kinderboek.engine.layout``.
 LAYOUT_TEMPLATES: dict[str, str] = {
@@ -638,6 +646,7 @@ LAYOUT_TEMPLATES: dict[str, str] = {
     "image_right": "Tekst links, illustratie rechts",
     "page": "Eén pagina, tekst in het beeld",
     "master_spread": "Master: één beeld over twee pagina's, tekst in de ivoren zone",
+    "v2_spread": "Standaard V2: één plaat over twee pagina's, tekst links",
 }
 
 #: Op welke pagina van een dubbele pagina de tekst staat (alleen bij "spread").
@@ -672,6 +681,7 @@ LAYOUT_FONT_SIZES: tuple[int, ...] = (14, 16, 18, 19, 20, 21, 22)
 LAYOUT_FONT_FAMILIES: dict[str, str] = {
     "andika": "Andika (schreefloos, zoals de eerste boeken)",
     "eb_garamond": "EB Garamond (klassieke schreefletter, de Master)",
+    "liberation_serif": "Liberation Serif (de letter van Standaard V2)",
 }
 
 #: Hoe de tekst wordt uitgelijnd.
@@ -726,6 +736,73 @@ MASTER_TYPOGRAPHY: dict = {
     "line_spacing": 1.4,
 }
 
+# --- Standaard V2 (docs/STANDAARD-V2.md, deel 2) -------------------------------------------------
+# De vaste vorm van een V2-boek. Deze maten liggen vast: een V2-boek met een andere letter, maat, kleur,
+# regelafstand of een ander tekstvak wordt geweigerd (``core.books.normalize_layout``).
+
+#: De indeling van een scène in een V2-boek: één plaat van 2:1 over twee pagina's, met links de tekst in de
+#: lege zone van de plaat. De enige indeling van een V2-boek, en alleen daar.
+V2_TEMPLATE = "v2_spread"
+
+#: Het crème papier van de platen; elke pagina van het binnenwerk heeft deze kleur, tot en met de afloop.
+V2_PAPER_COLOR = "#FDEBD4"
+V2_TEXT_COLOR = "#452E1E"
+V2_FONT_FAMILY = "liberation_serif"
+
+#: De drie lettergroottes in punten: gewone tekst, harde woorden (en de eerste zin van het boek), fluisterwoorden.
+V2_FONT_SIZES: dict[str, float] = {"normal": 21.4, "loud": 30.0, "whisper": 19.0}
+
+#: Een regel is zoveel keer de grootste letter op die regel hoog.
+V2_LINE_SPACING = 1.22
+
+#: Extra ruimte tussen twee alinea's, in millimeters bij een boek van 21 × 21 cm.
+V2_PARAGRAPH_GAP_MM = 7.5
+
+#: Het tekstvak: 28 tot 120 mm van links en 22,5 tot 187,5 mm van boven bij een boek van 21 × 21 cm (dus 92 × 165
+#: mm), hier als procenten van de dubbele pagina, zodat een andere maat meeschaalt. Bewust niet afgerond: de
+#: meting vooraf (``engine.measure_story``) en de pagina in het boek gebruiken precies dezelfde maten.
+V2_TEXT_ZONE: dict[str, float] = {
+    "left": 28 / 420 * 100,
+    "right": 120 / 420 * 100,
+    "top": 22.5 / 210 * 100,
+    "bottom": 187.5 / 210 * 100,
+}
+
+#: Tot hier (in procenten van de breedte) is een plaat links leeg papier.
+V2_QUIET_ZONE_RIGHT = 30.0
+#: Rond de vouw (in procenten van de breedte) staat geen gezicht of hand.
+V2_FOLD_ZONE: tuple[float, float] = (46.0, 54.0)
+#: Zo dicht bij de rand (in millimeters) staat niets belangrijks.
+V2_EDGE_MARGIN_MM = 10.0
+#: Een plaat is twee keer zo breed als hoog: de verhouding ligt tussen deze twee.
+V2_PLATE_RATIO: tuple[float, float] = (1.99, 2.01)
+
+#: Elk V2-boek heeft 8 verhaalplaten, 24 pagina's en 5 dingen om te zoeken.
+V2_SCENE_COUNT = 8
+V2_PAGE_COUNT = 24
+V2_SEARCH_COUNT = 5
+
+#: Hoe een woord in het verhaal extra klinkt (per scène, ``emphasis``): elke soort heeft een eigen maat in
+#: ``V2_FONT_SIZES``.
+EMPHASIS_KINDS: dict[str, str] = {
+    "loud": "Hard",
+    "whisper": "Fluisterend",
+}
+
+#: Hoeveel er hooguit in de opmaak van een V2-boek past, en hoe lang de korte teksten daarin mogen zijn (in
+#: tekens). Eigen keuzes, ruim genoeg voor een echt boek; de controle vóór het drukken meet of het ook past.
+V2_MAX_EMPHASIS = 10  # harde en fluisterwoorden per scène
+V2_MAX_NAMES = 6  # namen onder het gezinsportret
+V2_MAX_QUESTIONS = 6  # vragen bij "Samen praten"
+V2_MAX_NAME_LENGTH = 40
+V2_MAX_LINE_LENGTH = 200  # een ding om te zoeken, een vraag, de tekenopdracht of een hard of fluisterwoord
+
+#: Welke indelingen bij een boekvorm horen.
+FORMAT_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "free": tuple(key for key in LAYOUT_TEMPLATES if key != V2_TEMPLATE),
+    "v2": (V2_TEMPLATE,),
+}
+
 #: De opmaak van een scène waarvoor nog niets is gekozen.
 DEFAULT_SCENE_LAYOUT: dict = {
     "template": "spread",
@@ -734,11 +811,15 @@ DEFAULT_SCENE_LAYOUT: dict = {
     "text_style": "panel",
     # Een eigen tekstvak voor deze scène (alleen bij de Master-indeling); None = het tekstvak van het boek.
     "text_zone": None,
+    # Harde en fluisterwoorden (alleen bij Standaard V2): [{"text": "BOINK!", "kind": "loud"}, ...].
+    "emphasis": [],
 }
 
 #: De opmaak van een boek waarvoor nog niets is opgeslagen. Lege teksten betekenen:
 #: neem de titel en de opdracht over uit de Story Bible.
 DEFAULT_BOOK_LAYOUT: dict = {
+    # De boekvorm. Een opmaak zonder deze instelling (van vóór Standaard V2) is altijd "free".
+    "format": "free",
     "page_count": 24,
     "font_size": 16,
     # De typografie waarmee de bestaande boeken zijn gezet. Een opmaak zonder deze instellingen
@@ -762,10 +843,16 @@ DEFAULT_BOOK_LAYOUT: dict = {
         "title_style": "light",
     },
     "scenes": {},
+    # De vaste onderdelen van een V2-boek. In een vrij boek zijn ze leeg.
+    "portrait": {"image_id": None, "names": []},
+    "search": {"items": []},
+    "talk": {"questions": [], "drawing_prompt": ""},
+    "colophon": "",
 }
 
 #: Hoe de instellingen van de opmaak van een boek in een melding heten (sleutels van ``DEFAULT_BOOK_LAYOUT``).
 LAYOUT_SETTING_LABELS: dict[str, str] = {
+    "format": "boekvorm",
     "page_count": "werkdoel van het aantal pagina's",
     "font_size": "lettergrootte",
     "font_family": "lettertype",
@@ -780,6 +867,10 @@ LAYOUT_SETTING_LABELS: dict[str, str] = {
     "back_text": "tekst op de achterkant",
     "cover": "kaft",
     "scenes": "scènes",
+    "portrait": "gezinsportret",
+    "search": "Zoek mee",
+    "talk": "Samen praten",
+    "colophon": "colofon",
 }
 
 #: De opmaak van een scène in een Master-boek.
@@ -793,6 +884,33 @@ MASTER_BOOK_LAYOUT: dict = {
     "text_zone": dict(MASTER_TEXT_ZONE),
     "cover": dict(DEFAULT_BOOK_LAYOUT["cover"]),
     "scenes": {},
+}
+
+#: De opmaak van een scène in een V2-boek.
+V2_SCENE_LAYOUT: dict = {**DEFAULT_SCENE_LAYOUT, "template": V2_TEMPLATE, "emphasis": []}
+
+#: De opmaak van een V2-boek, nog zonder scènes; ``kinderboek.engine.v2_layout`` vult de scènes in en geeft een
+#: eigen kopie. De tekst van het colofon en de kleuren van de kaft zijn een VOORSTEL: de eigenaar beslist erover.
+V2_BOOK_LAYOUT: dict = {
+    **DEFAULT_BOOK_LAYOUT,
+    "format": "v2",
+    "page_count": V2_PAGE_COUNT,
+    "font_size": V2_FONT_SIZES["normal"],
+    "font_family": V2_FONT_FAMILY,
+    "text_color": V2_TEXT_COLOR,
+    "text_align": "left",
+    "line_spacing": V2_LINE_SPACING,
+    "text_zone": dict(V2_TEXT_ZONE),
+    "cover": {**DEFAULT_BOOK_LAYOUT["cover"], "color": V2_PAPER_COLOR, "title_style": "dark"},
+    "scenes": {},
+    "portrait": {"image_id": None, "names": []},
+    "search": {"items": []},
+    "talk": {"questions": [], "drawing_prompt": ""},
+    "colophon": (
+        "Dit boek is gemaakt door Dear Chapter.\n"
+        "De tekst en de platen zijn gemaakt met hulp van kunstmatige intelligentie.\n"
+        "De letter is Liberation Serif (SIL Open Font License 1.1)."
+    ),
 }
 
 #: De maten uit de aanleverspecificatie van de drukker die per product vastgelegd kunnen worden
@@ -869,7 +987,10 @@ BLOCKING_ISSUE_SEVERITIES: frozenset[str] = frozenset({"high"})
 #: export niet door.
 BLOCKING_REVIEW_VERDICTS: frozenset[str] = frozenset({"rejected"})
 
-#: Luidt de laatste beoordeling zo, dan geeft de controle vóór het drukken een waarschuwing.
+#: Luidt de laatste beoordeling zo ("Aanpassen"), dan kan het boek niet worden vrijgegeven of gedrukt tot het beeld
+#: is goedgekeurd. Dat is Standaard V2, deel 7 ("geen oordeel is stop", ook voor een beeld zonder beoordeling), en
+#: het geldt voor elk boek. Een aparte lijst, want het is geen afkeuring: het beeld zelf en een kopie van hetzelfde
+#: bestand blijven bruikbaar. Een review-PDF kan altijd: die is er juist om te kunnen oordelen.
 WARNING_REVIEW_VERDICTS: frozenset[str] = frozenset({"needs_changes"})
 
 # ----------------------------------------------------------------------------

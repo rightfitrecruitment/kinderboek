@@ -8,8 +8,13 @@ Twee weergaven:
 - *als boek*: elke pagina afgesneden op de snijlijn, linker- en rechterpagina tegen elkaar aan,
   zoals het gebonden boek eruit gaat zien;
 - *als drukbestand*: de volledige PDF-pagina's inclusief afloop, met hulplijnen voor de snijlijn
-  (rood), de veilige zone voor tekst (groen), het tekstvak van de Master-indeling (oranje) en de
-  vouwen van het omslag (blauw). De hulplijnen staan alleen in de preview, nooit in de PDF.
+  (rood), de veilige zone voor tekst (groen), het tekstvak (oranje) en de vouwen van het omslag
+  (blauw). Bij een boek in Standaard V2 ook: tot waar een plaat leeg papier is (paars), de strook om
+  de vouw waar geen gezicht of hand hoort (blauw) en de 10 mm langs de rand (grijs). De hulplijnen
+  staan alleen in de preview, nooit in de PDF.
+
+Daarnaast ``plate_view``: een plaat met een schaal in procenten langs de rand, om er een plek op aan te
+wijzen voor "Zoek mee".
 """
 
 from __future__ import annotations
@@ -17,10 +22,12 @@ from __future__ import annotations
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
+from . import fonts, imaging
 from .layout import Page
 from .typeset import Box
 
@@ -30,8 +37,14 @@ TRIM_COLOR = (229, 72, 77)
 SAFE_COLOR = (46, 158, 91)
 FOLD_COLOR = (59, 111, 217)
 TEXT_ZONE_COLOR = (224, 138, 30)
+QUIET_ZONE_COLOR = (142, 78, 198)
+EDGE_COLOR = (128, 128, 128)
 _EMPTY_HALF = (236, 236, 236)  # waar bij pagina 1 en de laatste pagina geen bladzijde tegenover ligt
 _GUTTER_LINE = (205, 205, 205)
+
+PLATE_VIEW_PX = 900  # zo breed is een plaat in ``plate_view``
+_SCALE_PX = 26  # de witte rand met de schaal
+_SCALE_COLOR = (90, 90, 90)
 
 # PDFium kan niet door meerdere threads tegelijk worden gebruikt; Streamlit werkt met threads.
 _pdfium_lock = threading.Lock()
@@ -89,6 +102,42 @@ def cover_view(cover: Page, raster: Image.Image, *, guides: bool = False) -> Pre
     return PreviewItem("Omslag (achterkant · rug · voorkant)", (0,), _prepare(cover, raster, guides=guides))
 
 
+def plate_view(
+    path: Path | str, *, circle: tuple[float, float, float, float] | None = None, number: int | None = None
+) -> Image.Image:
+    """De plaat in dit bestand, met langs de boven- en de linkerrand een schaal in procenten om een plek aan te wijzen.
+
+    ``circle`` is het vierkant om een ronde uitsnede, als deel van de plaat (``layout.SearchCutout.region``): precies
+    die cirkel wordt erop getekend, met ``number`` erbij. Dit is alleen voor het scherm; in het boek staat het niet.
+    """
+    plate, width = imaging.load_rgb(Path(path)), PLATE_VIEW_PX
+    height = max(1, round(width * plate.height / plate.width))
+    picture = plate.resize((width, height), Image.Resampling.LANCZOS)
+    view = Image.new("RGB", (_SCALE_PX + width, _SCALE_PX + height), (255, 255, 255))
+    view.paste(picture, (_SCALE_PX, _SCALE_PX))
+    draw = ImageDraw.Draw(view)
+    font_path = str(fonts.FONT_DIR / fonts.FACES["regular"].filename)
+    small = ImageFont.truetype(font_path, 13)
+    for percent in range(10, 100, 10):
+        x, y = (_SCALE_PX + round(size * percent / 100) for size in (width, height))
+        draw.line((x, _SCALE_PX - 6, x, _SCALE_PX - 1), fill=_SCALE_COLOR, width=1)
+        draw.text((x, _SCALE_PX - 8), str(percent), fill=_SCALE_COLOR, font=small, anchor="ms")
+        draw.line((_SCALE_PX - 6, y, _SCALE_PX - 1, y), fill=_SCALE_COLOR, width=1)
+        draw.text((_SCALE_PX - 8, y), str(percent), fill=_SCALE_COLOR, font=small, anchor="rm")
+    if circle is not None:
+        left, right = (_SCALE_PX + share * width for share in (circle[0], circle[2]))
+        top, bottom = (_SCALE_PX + share * height for share in (circle[1], circle[3]))
+        # Een witte rand met een donkere lijn erin: zichtbaar op elke ondergrond.
+        draw.ellipse((left, top, right, bottom), outline=(255, 255, 255), width=8)
+        draw.ellipse((left + 2, top + 2, right - 2, bottom - 2), outline=TRIM_COLOR, width=4)
+        if number is not None:
+            reach, radius = (right - left) / 2 * 0.7071, 15
+            x, y = (left + right) / 2 - reach, (top + bottom) / 2 - reach
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=TRIM_COLOR, outline=(255, 255, 255), width=2)
+            draw.text((x, y), str(number), fill=(255, 255, 255), font=ImageFont.truetype(font_path, 18), anchor="mm")
+    return view
+
+
 def _prepare(page: Page, raster: Image.Image, *, guides: bool) -> Image.Image:
     scale = raster.width / page.width_mm  # pixels per millimeter
 
@@ -113,12 +162,17 @@ def _prepare(page: Page, raster: Image.Image, *, guides: bool) -> Image.Image:
     draw = ImageDraw.Draw(image)
     for x in page.guides.folds:
         draw.line((round(x * scale), 0, round(x * scale), image.height), fill=FOLD_COLOR, width=1)
-    for safe in page.guides.safe:
-        if drawable(safe):
-            draw.rectangle(px(safe), outline=SAFE_COLOR, width=1)
-    for zone in page.guides.text_zones:
-        if drawable(zone):
-            draw.rectangle(px(zone), outline=TEXT_ZONE_COLOR, width=1)
+    guides_drawn = (
+        (page.guides.edges, EDGE_COLOR),
+        (page.guides.quiet_zones, QUIET_ZONE_COLOR),
+        (page.guides.fold_zones, FOLD_COLOR),
+        (page.guides.safe, SAFE_COLOR),
+        (page.guides.text_zones, TEXT_ZONE_COLOR),
+    )
+    for boxes, color in guides_drawn:
+        for box in boxes:
+            if drawable(box):
+                draw.rectangle(px(box), outline=color, width=1)
     if drawable(page.guides.trim):
         draw.rectangle(px(page.guides.trim), outline=TRIM_COLOR, width=2)
     return image

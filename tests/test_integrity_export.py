@@ -39,6 +39,7 @@ from engine_helpers import (
     add_scene,
     allow_small_books,
     approve_book,
+    approve_image,
     codes,
     confirm_spec,
     core_export,
@@ -187,10 +188,13 @@ def test_selected_image_whose_latest_review_is_a_rejection_blocks_the_export(
     assert f"beoordeling #{review.id}" in blocked.value.findings[0].message
     assert backend.books.list_export_attempts(project.id)[0].status == "blocked"
 
-    # "Aanpassen" is een waarschuwing; een nieuwe goedkeuring geeft het beeld helemaal vrij.
-    backend.reviews.add_review(image.id, "needs_changes")
-    warned = engine.export_final(backend, project.id, actor=TEST_ACTOR)
-    assert "image_review_needs_changes" in warning_codes(warned)
+    # Bewust aangescherpt (ronde 5a, Standaard V2 deel 7): "Aanpassen" was een waarschuwing, en houdt de drukklare
+    # bestanden nu ook tegen. Pas een nieuwe goedkeuring geeft het beeld vrij.
+    changes = backend.reviews.add_review(image.id, "needs_changes")
+    with pytest.raises(engine.ExportBlocked) as still:
+        engine.export_final(backend, project.id, actor=TEST_ACTOR)
+    assert codes(still.value.findings) == ["image_review_needs_changes"]
+    assert f"beoordeling #{changes.id}" in still.value.findings[0].message
     backend.reviews.add_review(image.id, "approved")
     approved = engine.export_final(backend, project.id, actor=TEST_ACTOR)
     assert not {"image_review_needs_changes", "image_review_rejected"} & set(warning_codes(approved))
@@ -269,6 +273,8 @@ def test_a_reference_copy_of_an_image_rejected_later_does_not_return_as_the_cove
     forest, original = add_scene(backend, project, "Het bos", size=COVER_150, color="#1F3B73")
     mila = backend.bible.create_entity(project.id, "character", "Mila", {"role": "Hoofdpersoon"})
     reference = backend.images.add_reference_from(original.id, [mila.id])
+    # Aangescherpt (ronde 5a): geen oordeel is stop. De kopie op de kaft is een eigen beeld, met een eigen oordeel.
+    approve_image(backend, reference)
     pages = {garden.id: {"template": "page"}, forest.id: {"template": "page"}}
     set_layout(backend, project, pages, cover={"image_id": reference.id})
     confirm_spec(backend)
@@ -277,7 +283,8 @@ def test_a_reference_copy_of_an_image_rejected_later_does_not_return_as_the_cove
     assert (cover["image_id"], cover["image_sha256"]) == (reference.id, original.sha256)
 
     new = picture(PAGE_150, "#8A4B2A")
-    backend.images.import_generated(project.id, new, "bos-nieuw.png", scene_id=forest.id, status="selected")
+    redrawn = backend.images.import_generated(project.id, new, "bos-nieuw.png", scene_id=forest.id, status="selected")
+    approve_image(backend, redrawn)  # ook het nieuwe beeld is beoordeeld: alleen het omslag houdt nu iets tegen
     backend.images.set_status(original.id, "rejected")
     # Aangepast (pakket L2): een ander beeld in het boek is een andere versie; die wordt opnieuw goedgekeurd,
     # zodat hier alleen het omslag de export tegenhoudt. De kern krijgt die versie mee (``version``).
@@ -1224,6 +1231,7 @@ def test_the_gate_looks_at_the_book_as_it_is_now(backend: Backend, project: Proj
     # Aangepast (pakket L2, ontwerp N3): zonder gekozen kaft geen drukklaar boek (geen terugval meer op de eerste
     # illustratie); dit boek kiest dus eerst zijn kaft.
     cover = backend.images.import_generated(project.id, picture(COVER_150, "#1B2A4E"), "omslag.png")
+    approve_image(backend, cover)  # aangescherpt (ronde 5a): ook de kaft heeft een goedkeuring nodig
     set_layout(backend, project, cover={"image_id": cover.id})
     parts = gate_parts(backend, project.id)
     add_scene(backend, project, "Het bos", size=PAGE_150, color="#1F3B73")

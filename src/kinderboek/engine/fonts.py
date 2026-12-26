@@ -4,12 +4,13 @@ De lettertypebestanden staan in ``fonts/`` naast dit bestand en worden altijd **
 PDF. De veertien standaardlettertypen van PDF (Helvetica, Times ...) gebruiken we nooit: die worden
 niet ingesloten, en dan bepaalt de drukker hoe de tekst eruitziet.
 
-Er zijn twee **families**, elk met drie stijlen (gewoon, cursief en een zwaarder gewicht voor titels):
+Er zijn drie **families**, elk met drie stijlen (gewoon, cursief en een zwaarder gewicht voor titels):
 
-- ``andika``       de letter waarmee de eerste boeken zijn gezet. Die blijft precies zoals hij was,
-                   zodat een bestaand boek er niet anders uit gaat zien;
-- ``eb_garamond``  de klassieke schreefletter van de Master. Deze familie wordt gezet met de
-                   letterparen uit het lettertype zelf (kerning: "To" en "Va" sluiten netjes aan).
+- ``andika``            de letter waarmee de eerste boeken zijn gezet. Die blijft precies zoals hij was,
+                        zodat een bestaand boek er niet anders uit gaat zien;
+- ``eb_garamond``       de klassieke schreefletter van de Master. Deze familie wordt gezet met de
+                        letterparen uit het lettertype zelf (kerning: "To" en "Va" sluiten netjes aan);
+- ``liberation_serif``  de letter van Standaard V2, ook met kerning.
 
 Welke familie een boek gebruikt, staat in de opmaak van het boek (``font_family``). De rest van de
 engine werkt met de sleutel van één lettertype (``face_key("eb_garamond", "italic")``).
@@ -21,6 +22,7 @@ import struct
 import threading
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from reportlab.pdfbase import pdfmetrics
@@ -61,6 +63,9 @@ FAMILIES: dict[str, FontFamily] = {
     "eb_garamond": FontFamily(
         "eb_garamond", "EB Garamond", True, True, "SIL Open Font License 1.1", "eb_garamond/OFL.txt"
     ),
+    "liberation_serif": FontFamily(
+        "liberation_serif", "Liberation Serif", True, True, "SIL Open Font License 1.1", "liberation_serif/OFL.txt"
+    ),
 }
 
 FACES: dict[str, FontFace] = {
@@ -77,6 +82,27 @@ FACES: dict[str, FontFace] = {
     # Voor titels het halfvette gewicht: duidelijk een titel, zonder de fijne vormen dicht te smeren.
     "eb_garamond-bold": FontFace(
         "eb_garamond-bold", "EBGaramond-SemiBold", "eb_garamond/EBGaramond-SemiBold.ttf", "eb_garamond", "bold"
+    ),
+    "liberation_serif-regular": FontFace(
+        "liberation_serif-regular",
+        "LiberationSerif",
+        "liberation_serif/LiberationSerif-Regular.ttf",
+        "liberation_serif",
+        "regular",
+    ),
+    "liberation_serif-italic": FontFace(
+        "liberation_serif-italic",
+        "LiberationSerif-Italic",
+        "liberation_serif/LiberationSerif-Italic.ttf",
+        "liberation_serif",
+        "italic",
+    ),
+    "liberation_serif-bold": FontFace(
+        "liberation_serif-bold",
+        "LiberationSerif-Bold",
+        "liberation_serif/LiberationSerif-Bold.ttf",
+        "liberation_serif",
+        "bold",
     ),
 }
 
@@ -137,6 +163,22 @@ def ascent_mm(key: str, size_pt: float) -> float:
 def descent_mm(key: str, size_pt: float) -> float:
     """Hoe ver staartletters (g, j, p) onder de regel uitkomen, als positief getal."""
     return abs(_face(key).descent) / 1000 * size_pt / MM
+
+
+@lru_cache(maxsize=None)
+def line_extent(key: str) -> tuple[float, float]:
+    """Hoe ver een regel boven en onder de schrijflijn reikt, als deel van de lettergrootte (twee positieve getallen).
+
+    Dit zijn de regelmaten uit het lettertype zelf (tabel ``hhea``), de maten waarmee gewone zetprogramma's een
+    regel hoog maken. Standaard V2 zet er de regels mee (``typeset.set_sized_text``). Gebruik hiervoor niet
+    ``ascent_mm``: ReportLab geeft daar een andere maat (uit de tabel ``OS/2``), en dan komen de regels van Standaard
+    V2 niet op de afstand van de goedgekeurde platen.
+    """
+    data = (FONT_DIR / FACES[key].filename).read_bytes()
+    head, hhea = _PairKerning._table(data, b"head"), _PairKerning._table(data, b"hhea")
+    units = _u16(head, 18)
+    ascent, descent = struct.unpack_from(">hh", hhea, 4)
+    return ascent / units, -descent / units
 
 
 def unprintable_characters(text: str, key: str) -> list[str]:

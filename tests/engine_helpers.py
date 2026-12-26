@@ -20,8 +20,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 from kinderboek import engine
 from kinderboek.core import Backend, BookExport, ImageRecord, Project, Scene
-from kinderboek.core.taxonomy import DEFAULT_BOOK_LAYOUT
-from kinderboek.engine import DEFAULT_SPEC, fonts, master_layout
+from kinderboek.core.books import v2_page_kinds
+from kinderboek.core.taxonomy import DEFAULT_BOOK_LAYOUT, V2_PAPER_COLOR
+from kinderboek.engine import DEFAULT_SPEC, fonts, master_layout, v2_layout
 
 #: Pixelmaten die bij 150 DPI (het minimum) precies een pagina of een dubbele pagina vullen.
 PAGE_150 = (1276, 1276)
@@ -126,6 +127,30 @@ def master_artwork(size: tuple[int, int] = MASTER_150, *, quiet_until: float = 3
     return buffer.getvalue()
 
 
+@lru_cache(maxsize=None)
+def v2_artwork(size: tuple[int, int] = MASTER_150, *, variant: int = 0, empty_until: float = 34.0) -> bytes:
+    """Een zelfgemaakt PROEFBEELD voor een boek in Standaard V2: duidelijk géén echte illustratie.
+
+    Links (tot ``empty_until`` procent van de breedte) precies de papierkleur, rechts een gekleurd vlak met een cirkel
+    precies in het midden van dat vlak. ``variant`` geeft een andere kleur, en daarmee een ander bestand.
+    """
+    width, height = size
+    image = Image.new("RGB", size, V2_PAPER_COLOR)
+    draw = ImageDraw.Draw(image)
+    color = ("#C9D6C0", "#D9C7A8", "#BFCBD8", "#E0C0B0", "#D6D2E0", "#CFE0DC", "#E6D3B3", "#C8C4B0", "#DDBFC4", "#B9CDB9")[
+        variant % 10
+    ]
+    left = round(width * empty_until / 100)
+    draw.rectangle((left, round(height * 0.06), round(width * 0.98), round(height * 0.94)), fill=color)
+    middle, radius = (left + round(width * 0.98)) // 2, height // 12
+    draw.ellipse((middle - radius, height // 2 - radius, middle + radius, height // 2 + radius), fill="#8A4B2A")
+    font = ImageFont.truetype(str(fonts.FONT_DIR / "Andika-Bold.ttf"), round(height * 0.06))
+    draw.text((middle, round(height * 0.80)), "PROEFBEELD", font=font, fill="#27231E", anchor="mm")
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG", compress_level=1)
+    return buffer.getvalue()
+
+
 def encoded(image: Image.Image, image_format: str = "PNG", **options) -> bytes:
     buffer = io.BytesIO()
     image.save(buffer, image_format, **options)
@@ -188,7 +213,7 @@ def add_scene(
     color: str = "#2F5D3A",
     data: bytes | None = None,
 ) -> tuple[Scene, ImageRecord | None]:
-    """Voeg een scène toe met (tenzij ``size=None``) een gekozen illustratie van de gevraagde maat."""
+    """Voeg een scène toe met (tenzij ``size=None``) een gekozen, goedgekeurde illustratie van de gevraagde maat."""
     scene = backend.scenes.create(project.id, title, text)
     if size is None and data is None:
         return scene, None
@@ -199,7 +224,18 @@ def add_scene(
         scene_id=scene.id,
         status="selected",
     )
-    return scene, image
+    return scene, approve_image(backend, image)
+
+
+def approve_image(backend: Backend, image: ImageRecord) -> ImageRecord:
+    """Een mens (fictief) keurt dit beeld goed.
+
+    Sinds Standaard V2 (ronde 5a) is geen oordeel ook stop: een gedrukt beeld zonder goedkeurende laatste beoordeling
+    houdt een vrijgegeven boek en de drukklare bestanden tegen, bij elk boek. Een testboek zonder fouten heeft dus voor
+    elk gedrukt beeld een beoordeling. Geeft hetzelfde beeld terug.
+    """
+    backend.reviews.add_review(image.id, "approved", reviewer=TEST_REVIEWER)
+    return image
 
 
 def set_layout(backend: Backend, project: Project, scenes: dict[int, dict] | None = None, **settings) -> None:
@@ -234,6 +270,7 @@ def make_book(
         scenes.append(scene)
         layouts[scene.id] = {"template": template}
     cover = backend.images.import_generated(project.id, picture(sizes[2], "#1B2A4E"), "omslag.png")
+    approve_image(backend, cover)
     set_layout(backend, project, layouts, cover={"image_id": cover.id}, **settings)
     if confirm:
         confirm_spec(backend)
@@ -269,7 +306,68 @@ def make_master_book(
     for index, zone in (zones or {}).items():
         layout["scenes"][str(scenes[index].id)]["text_zone"] = zone
     cover = backend.images.import_generated(project.id, picture(cover_size, "#1B2A4E"), "omslag.png")
+    approve_image(backend, cover)
     backend.books.save_layout(project.id, {**layout, "cover": {"image_id": cover.id}, **settings})
+    if confirm:
+        confirm_spec(backend)
+    return scenes
+
+
+#: Acht korte teksten voor een testboek in Standaard V2 (over het testgezin van Lucas; geen verhaal van de eigenaar).
+V2_TEXTS = (
+    "BOEM!\n\nLucas schopt de bal\nover het gras.",
+    "Mama zit op de bank.\nLucas klimt erbij.",
+    "‘Ik ook!’ roept Lucas.",
+    "De bal past onder zijn trui.\n\nMooi rond.",
+    "Schuif. Schuif. Duw.\n\nBOINK!\n\nDaar rolt de bal.",
+    "Lucas pakt zijn bal van het kleed.",
+    "Lucas kruipt onder de arm van mama.",
+    "‘Ik ook,’ fluistert Lucas.",
+)
+
+
+def make_v2_book(
+    backend: Backend,
+    project: Project,
+    texts: Sequence[str] = V2_TEXTS,
+    *,
+    confirm: bool = True,
+    emphasis: dict[int, list[dict]] | None = None,
+    artwork: bytes | None = None,
+    **settings,
+) -> list[Scene]:
+    """Een compleet boek in Standaard V2 zonder blokkerende fouten: 24 pagina's, met proefbeelden van 2:1.
+
+    Per tekst een scène met een goedgekeurde proefplaat (150 ppi, het minimum van de drukker), een gezinsportret met
+    namen, een kaft, vijf dingen om te zoeken (het midden van het gekleurde vlak op de eerste vijf platen), vragen, een
+    tekenopdracht en het voorgestelde colofon. ``emphasis`` geeft een scène (op volgorde, vanaf 0) harde of
+    fluisterwoorden, ``artwork`` elke plaat een ander beeld, en ``settings`` wijkt af van de opmaak (``portrait={}``
+    haalt bijvoorbeeld het portret weg).
+    """
+    scenes: list[Scene] = []
+    for index, text in enumerate(texts):
+        data = v2_artwork(variant=index) if artwork is None else artwork
+        scene, _image = add_scene(backend, project, f"Plaat {index + 1}", text, data=data)
+        scenes.append(scene)
+    portrait = approve_image(backend, backend.images.import_generated(project.id, v2_artwork(variant=8), "portret.png"))
+    cover = approve_image(backend, backend.images.import_generated(project.id, picture(COVER_150, "#E0C0B0"), "kaft.png"))
+    layout = v2_layout(scene.id for scene in scenes)
+    for index, words in (emphasis or {}).items():
+        layout["scenes"][str(scenes[index].id)]["emphasis"] = words
+    layout.update(
+        title="Lucas en de bal",
+        dedication="Voor Lucas",
+        portrait={"image_id": portrait.id, "names": ["mama", "Lucas", "mami"]},
+        search={
+            "items": [
+                {"text": f"ding {number}", "scene_id": scene.id, "x": 0.66, "y": 0.5}
+                for number, scene in enumerate(scenes[:5], start=1)
+            ]
+        },
+        talk={"questions": ["Wat zie jij?", "Wie zit er op de bank?"], "drawing_prompt": "Teken jouw eigen bal."},
+        cover={**layout["cover"], "image_id": cover.id},
+    )
+    backend.books.save_layout(project.id, {**layout, **settings})
     if confirm:
         confirm_spec(backend)
     return scenes
@@ -284,16 +382,20 @@ def stored_layouts(backend: Backend, project_id: int) -> list[dict]:
     return [json.loads(row["data"]) for row in rows]
 
 
-def insert_old_layout(backend: Backend, project_id: int, data: dict) -> None:
+def insert_old_layout(backend: Backend, project_id: int, data: dict, *, keep_typography: bool = False) -> None:
     """Zet een opmaak in de database zoals die er van vóór de typografie-instellingen uitziet.
 
     De backend schrijft zo'n versie niet meer (opslaan maakt hem altijd compleet); in een bestaande
-    database staan ze wel.
+    database staan ze wel. Met ``keep_typography`` is het een opmaak van ná de typografie-instellingen, maar van vóór
+    Standaard V2: zonder boekvorm, en zonder de onderdelen van een V2-boek.
     """
-    new_keys = ("font_family", "text_color", "text_align", "line_spacing", "text_zone")
+    v2_keys = ("format", "portrait", "search", "talk", "colophon")  # ronde 5a: Standaard V2
+    new_keys = v2_keys + (() if keep_typography else ("font_family", "text_color", "text_align", "line_spacing", "text_zone"))
+    new_scene_keys = ("emphasis",) + (() if keep_typography else ("text_zone",))
     old = {key: value for key, value in data.items() if key not in new_keys}
     old["scenes"] = {
-        key: {name: value for name, value in scene.items() if name != "text_zone"} for key, scene in data["scenes"].items()
+        key: {name: value for name, value in scene.items() if name not in new_scene_keys}
+        for key, scene in data["scenes"].items()
     }
     with backend.db.write() as conn:
         version_no = conn.execute(
@@ -417,7 +519,11 @@ def gate_parts(
     chosen = {image.scene_id: image for image in backend.images.list(project_id, kind="generated", status="selected")}
     cover_id = data["cover"]["image_id"]
     cover = backend.images.get(cover_id) if cover_id is not None else None  # geen terugval op een scène (N3)
+    portrait_id = data["portrait"]["image_id"]  # het gezinsportret van Standaard V2
+    portrait = backend.images.get(portrait_id) if portrait_id is not None else None
     page_count = int(data.get("page_count", 24))
+    # In Standaard V2 ligt de volgorde van de pagina's vast, en die rekent de kern na.
+    kinds = v2_page_kinds(len(scenes)) if data["format"] == "v2" else ("scene",) * page_count
     reading = kind in ("review", "released")
     printer = {key: float(spec_data.get(key, getattr(DEFAULT_SPEC, key))) for key in (
         "page_width_mm", "page_height_mm", "cover_base_width_mm", "cover_height_mm", "cover_wrap_mm"
@@ -448,9 +554,10 @@ def gate_parts(
         },
         "layout": data,
         "page_plan": {
+            "format": data["format"],
             "page_target": page_count,
             "natural_page_count": page_count,
-            "pages": [{"page": number, "kind": "scene"} for number in range(1, page_count + 1)],
+            "pages": [{"page": number, "kind": kind} for number, kind in enumerate(kinds, start=1)],
             "empty_pages": [],
             "below_printer_minimum": page_count < DEFAULT_SPEC.min_pages,
             "layout_version_id": layout.id if layout is not None else None,
@@ -472,6 +579,11 @@ def gate_parts(
             "width_mm": wrap[0],
             "height_mm": wrap[1],
             "spine_mm": GATE_SPINE[2],
+        },
+        "portrait": {
+            "image_id": portrait.id if portrait is not None else None,
+            "image_sha256": portrait.sha256 if portrait is not None else None,
+            "names": list(data["portrait"]["names"]),
         },
         "interior_pdf": {"bytes": len(interior), "pages": interior_pages, "page_sizes_mm": [list(page)]},
         "cover_pdf": {"bytes": len(cover_pdf), "pages": 1, "page_sizes_mm": [list(wrap)]},
