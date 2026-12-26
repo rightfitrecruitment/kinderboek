@@ -19,6 +19,7 @@ de reservering van de productie nog van deze runner is.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import sqlite3
@@ -127,15 +128,24 @@ def split_sql(script: str) -> list[str]:
     We laten SQLite zelf bepalen wanneer een statement compleet is. Dat gaat ook goed bij
     triggers, die puntkomma's *binnen* hun ``BEGIN … END`` hebben.
 
+    Staat er commentaar achter een statement (``SELECT 1; -- klaar``), dan loopt dat commentaar door tot
+    het einde van de regel. Nieuwere versies van SQLite noemen het statement pas compleet als dat regeleinde
+    er ook staat, oudere versies al eerder. Daarom krijgt SQLite de tekst hier altijd mét een regeleinde
+    erachter: elke versie geeft dan hetzelfde antwoord. Zo'n statement houdt zijn eigen regeleinde, zodat
+    het ook los van de rest compleet is.
+
+    Een regel eindigt zoals in een tekstbestand van Linux, Windows of een oude Mac. Andere tekens die op een
+    regeleinde lijken (zoals U+2028) zijn voor SQLite gewone tekst, en dus hier ook.
+
     Waarom niet ``executescript``? Die doet stilletjes een COMMIT vóór hij begint, en dan
     is een migratie niet meer "alles of niets".
     """
     statements: list[str] = []
     buffer = ""
-    for line in script.splitlines(keepends=True):
+    for line in io.StringIO(script, newline=""):
         buffer += line
-        if sqlite3.complete_statement(buffer):
-            statements.append(buffer.strip())
+        if sqlite3.complete_statement(buffer + "\n"):
+            statements.append(buffer.strip() + ("\n" if "--" in line else ""))
             buffer = ""
     if _SQL_LINE_COMMENT_RE.sub("", buffer).strip():
         raise KinderboekError("Het SQL-script eindigt met een onvolledig statement.")
