@@ -64,10 +64,12 @@ Alle bronnen zijn geraadpleegd op 18-12-2026.
 | [GH-G] | `https://raw.githubusercontent.com/googleapis/python-genai/main/README.md` en `.../CHANGELOG.md`. Verwijzing = regelnummer. |
 | [CB] | Het officiële cookbook: `https://raw.githubusercontent.com/google-gemini/cookbook/main/<pad>`. Verwijzing = notebook en celnummer (cellen geteld vanaf 0). `quickstarts/…` en `examples/…` zijn mappen in die repository. |
 | [SDK-A] | Het PyPI-pakket `anthropic` 2.22.0, geïnstalleerd in dezelfde werkomgeving. Verwijzing = bestand en regel binnen `anthropic/`. Versie 2.23.0 (verschenen op 18-12-2026) is daarna ook geprobeerd, zie 3.6 en 4.1. |
+| [SDK-O] | Het PyPI-pakket `openai` 3.76.1, op 26-12-2026 geïnstalleerd in een eigen map (alleen voor hoofdstuk 10). Verwijzing = bestand binnen `openai/`. |
 | [DOC-A] | De officiële documentatie van Claude op `https://platform.claude.com/docs/en/…`. De pagina staat er steeds bij; de verwijzing is de naam van de pagina plus het kopje. De pagina `about-claude/models/overview` verwijst door naar `models/overview`; dat is dezelfde pagina. Aangehaalde zinnen zijn letterlijk, op één ding na: waar de pagina een gekrulde apostrof gebruikt (bijvoorbeeld in "isn't"), staat hier een rechte. Gelezen op 18-12-2026; op 19-12-2026 opnieuw opgehaald, en alle aangehaalde zinnen staan er nog. Op 19-12 is `build-with-claude/structured-outputs` opgesplitst: de grenzen van een schema staan sindsdien op `build-with-claude/structured-outputs/schema-rules` en de foutgevallen op `build-with-claude/structured-outputs/troubleshooting` (zie 3.2). |
 | [SKILL] | De werkafspraken voor Claude: de skill-tekst `claude-api` zoals die in deze werkomgeving is meegeleverd. De hoofdtekst kwam als bericht binnen (zonder regelnummers); de bijbehorende bestanden staan in de map `claude-api/` (`python/claude-api/*.md`, `shared/*.md`). Verwijzing = bestand en regel, in versie 2.1.352. Op 19-12-2026 werd versie 2.1.353 meegeleverd; daarin staan enkele regels op een andere plek of zijn ze anders verwoord (zie 8.1). Dit is geen openbare bron; hoofdstuk 8 legt hem naast het geïnstalleerde pakket. |
 | [PoC-…] | Een proef die vandaag is uitgevoerd, zie hoofdstuk 4. Antwoorden zijn gesimuleerd. |
 | [PoC-CK 1-9] | Een aanvullende proef van de controleur, zie het eind van 4.4. Ook hier zijn de antwoorden gesimuleerd en is er geen verbinding gemaakt. |
+| [PoC-O 1-22] | De proeven met het pakket van OpenAI van 26-12-2026, zie 10.2. Antwoorden zijn verzonnen, zonder netwerkverbinding. |
 | [ZOEK] | Een zoekresultaat. Altijd UNVERIFIED (zoekfragment). |
 | [REPO] | Een bestand in deze repository. De opdracht van de eigenaar staat in `docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md` (hierna: de opdracht, met regelnummer). |
 
@@ -2464,18 +2466,27 @@ proefplaat maken; daarna kiest de eigenaar één vast model. De goedgekeurde Noa
 een vaste kamer wordt alleen een vlak beschilderd: een basisbeeld plus een masker. Wat de engine daarvoor vraagt, staat
 in het ontwerp (§17.6).
 
-**Hoe zeker is dit?** Alles in dit hoofdstuk is **UNVERIFIED (zoekfragment)**. De sites `developers.openai.com` en
-`platform.openai.com` zijn vanuit deze werkomgeving niet te openen; gelezen zijn alleen zoekresultaten van 26-12-2026.
-Er is niets aangeroepen, geen sleutel gebruikt en geen proef gedaan, ook niet met een nepserver. Vóór de eerste
-betaalde aanroep leest een mens (of een sessie die er wel bij kan) deze pagina's één keer na.
+**Hoe zeker is dit?** De sites `developers.openai.com` en `platform.openai.com` zijn vanuit deze werkomgeving niet te
+openen. Er zijn twee bronnen: zoekresultaten van 26-12-2026 ([ZOEK], dus UNVERIFIED) en het officiële Python-pakket
+`openai` 3.76.1 van PyPI, op 26-12-2026 geïnstalleerd in een eigen map en gelezen (**[SDK-O]**, VERIFIED; de teksten in
+dat pakket komen uit de officiële API-beschrijving). Met dat pakket zijn twee kleine proeven gedaan zonder
+netwerkverbinding, met verzonnen antwoorden (**[PoC-O]**, 10.2). Er is geen model aangeroepen, geen sleutel gebruikt en
+niets betaald. In de `.venv` van het project is niets geïnstalleerd.
 
-| Feit | Bron |
+| Feit | Bron en status |
 |---|---|
-| Modellen: `gpt-image-2.6-sunburst` en `gpt-image-2.6-flare` | [ZOEK] `https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst` |
-| Prijs per miljoen tokens: tekst in $5, beeld in $8, beeld uit $30 | [ZOEK] `https://developers.openai.com/api/docs/pricing` |
-| Maten: elke zijde een veelvoud van 16, hooguit 3.840 pixels, verhouding van 1:3 tot 3:1, samen 655.360 tot 8.294.400 pixels | [ZOEK] `https://developers.openai.com/api/docs/guides/image-generation` |
-| Bewerken met een masker: een PNG kleiner dan 4 MB, even groot als het beeld. Volledig doorzichtig is het vlak dat opnieuw wordt gemaakt. Het masker hoort bij het eerste beeld | [ZOEK] `https://developers.openai.com/api/reference/resources/images/methods/edit/` |
-| Het masker is een aanwijzing, geen harde grens | [ZOEK] `https://developers.openai.com/api/docs/guides/image-generation` |
+| Modellen: `gpt-image-2.6-sunburst` ("for fine detail") en `gpt-image-2.6-flare` ("for quick iterations"). Voor `gpt-image-1.5` en `chatgpt-image-latest` is 1-12-2026 als stopdatum aangekondigd, voor `gpt-image-2` 10-2-2027 | [SDK-O] `types/image_model.py`, `types/image_edit_params.py`; VERIFIED |
+| Prijs per miljoen tokens: tekst in $5, beeld in $8, beeld uit $30 | [ZOEK] `https://developers.openai.com/api/docs/pricing`; UNVERIFIED |
+| Maten: elke zijde een veelvoud van 16, hooguit 3.840 pixels, verhouding van 1:3 tot 3:1, samen 655.360 tot 8.294.400 pixels. Alleen bij GPT Image 2.5 heet alles boven 2560 × 1440 nog een proef | [SDK-O] `types/image_edit_params.py`, `size`; VERIFIED |
+| Bewerken met een masker: een geldige PNG kleiner dan 4 MB, even groot als het beeld. Volledig doorzichtig (alfa 0) is het vlak dat opnieuw wordt gemaakt. Bij meer beelden hoort het masker bij het eerste | [SDK-O] zelfde bestand, `mask`; VERIFIED |
+| Het masker is een aanwijzing, geen harde grens | [ZOEK] `https://developers.openai.com/api/docs/guides/image-generation`; UNVERIFIED |
+| Hooguit 16 beelden per bewerking, elk PNG, WebP of JPEG en kleiner dan 50 MB | [SDK-O] zelfde bestand, `image`; VERIFIED |
+| De beeldopdracht mag 32.000 tekens lang zijn | [SDK-O] zelfde bestand, `prompt`; VERIFIED |
+| Kwaliteit: `low`, `medium`, `high`, en bij 2.6 ook `xhigh` en `max`; zonder keuze `auto` | [SDK-O] zelfde bestand, `quality`; VERIFIED |
+| Uitvoer: standaard PNG, altijd als base64 in het antwoord | [SDK-O] zelfde bestand, `output_format` en `response_format`; VERIFIED |
+| Het filter heeft twee standen: `auto` (gewoon) en `low` (minder streng) | [SDK-O] zelfde bestand, `moderation`; VERIFIED |
+| Eerste bewerkingen met `gpt-image-2.6-sunburst` kunnen standaard 30 dagen worden bewaard, zodat je erop kunt doorgaan. `store=false` zet dat uit | [SDK-O] zelfde bestand, `store` en `previous_request_id`; VERIFIED |
+| Het antwoord noemt het model dat werkelijk antwoordde (soms met een datum erachter), de maat, de kwaliteit en het aantal tokens: tekst in, beeld in, beeld uit | [SDK-O] `types/images_response.py`; VERIFIED |
 
 **Wat hieruit volgt (eigen rekenwerk):**
 
@@ -2483,21 +2494,83 @@ betaalde aanroep leest een mens (of een sessie die er wel bij kan) deze pagina's
   dubbele pagina met afloop (432 × 216 mm) is dat ongeveer 226 ppi. De goede ondergrens is 150 ppi, de streefwaarde 300.
 - Het model kan buiten het masker iets veranderen. Daarom plakt de software de rest van de kamer altijd zelf terug
   (ontwerp §17.6). Dat is gewone code en hangt niet af van de dienst.
-- Hoeveel tokens een beeld van 3.840 × 1.920 kost, staat in geen enkel zoekfragment. Zonder dat getal is er geen prijs
-  per beeld, en zonder prijs weigert de kostenraming. Er staat dus geen geraden bedrag in de prijslijst.
+- Hoeveel tokens een beeld van 3.840 × 1.920 kost, staat in geen enkel zoekfragment en ook niet in het pakket. Zonder dat
+  getal is er geen prijs per beeld, en zonder prijs weigert de kostenraming. Er staat dus geen geraden bedrag in de
+  prijslijst. Na de eerste echte proef is het bekend: het antwoord noemt het aantal tokens.
+
+### 10.1 Regels voor de adapter
+
+1. **Pakket.** Het officiële pakket, net als bij de andere twee (6.1): `openai>=3.76.1,<4`. Het gebruikt dezelfde
+   HTTP-onderlaag (`httpx2`) en past naast `anthropic` en `google-genai`: een proefoplossing op papier
+   (`pip install --dry-run` in de projectomgeving) verandert geen enkele bestaande versie. VERIFIED.
+2. **Eén vraag, één aanroep.** Het pakket herhaalt zelf twee keer, ook na een time-out ([PoC-O 14, 15]). Bij een beeld
+   kan dat drie keer betaald zijn. Dus `max_retries=0`; de gateway herhaalt en legt elke poging vast (zoals bij Google).
+3. **Volgorde.** Eerst de basisplaat, dan de voorbeelden in de volgorde van de opdracht, dan het masker. In een proef gaan
+   ze precies zo de deur uit ([PoC-O 1]).
+4. **Het masker.** Ons masker is een PNG in grijstinten: wit = mag, zwart = blijft (ontwerp §17.6). Overal waar het niet
+   zwart is, wordt alfa 0 (doorzichtig); de rest is dekkend. De zachte rand hoort dus bij het vlak dat het model
+   schildert. Onze eigen software plakt daarna met de zachte rand terug.
+5. **Altijd vast meegeven:** `size`, `n=1`, `output_format="png"`, `background="opaque"`, `moderation="auto"` (nooit `low`), en
+   `store=False`. Nooit: `previous_request_id`, `encrypted_edit_state` (elke poging begint op de schone kamer), `input_fidelity` (verouderd), `stream`.
+6. **Omgeving.** Het pakket leest `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, `OPENAI_ADMIN_KEY`, `OPENAI_CUSTOM_HEADERS` en `OPENAI_LOG`
+   ([SDK-O] `lib/_client_auth.py`, `_utils/_logs.py`; [PoC-O 17, 18]). De adapter geeft sleutel en adres zelf mee, weigert te
+   starten als `OPENAI_CUSTOM_HEADERS` is gezet, en meldt het als organisatie of project gezet zijn: die bepalen wie de
+   rekening krijgt.
+7. **De sleutel controleren we zelf vooraf.** Een sleutel met een letter met accent geeft een `UnicodeEncodeError` waarin de
+   sleutel staat ([PoC-O 20]).
+
+**Indeling van fouten (voorstel, in de woorden van 5.1).**
+
+| Wat er binnenkomt | Klasse in het pakket | Indeling |
+|---|---|---|
+| Geen verbinding gemaakt | `APIConnectionError` met oorzaak `httpx2.ConnectError` | `temporary_not_sent` |
+| Time-out, of verbroken tijdens het antwoord | `APITimeoutError`; `APIConnectionError` met een andere oorzaak | `temporary_outcome_unknown` (mogelijk betaald) |
+| 408, 500, 502, 503, 504 | `InternalServerError`, bij 408 `APIStatusError` | `temporary` |
+| 429 met code `rate_limit_exceeded` | `RateLimitError` | `temporary` |
+| 429 met code `insufficient_quota` of een code die wij niet kennen | `RateLimitError` | `stop_and_ask_human` |
+| 401, 403, 404 | `AuthenticationError`, `PermissionDeniedError`, `NotFoundError` | `stop_and_ask_human` |
+| 400 met code `moderation_blocked` of `image_content_policy_violation` | `BadRequestError` | uitkomst `blocked`: nooit opnieuw, nooit naar een ander model, naar een mens |
+| Andere 400, 409, 413, 422 | `BadRequestError` enzovoort | `permanent` |
+| 200 met een lege lijst beelden, of een antwoord zonder de verwachte velden | geen fout ([PoC-O 12, 13]) | uitkomst `no_image` of `unexpected` |
+| 200 met kapotte JSON of geen JSON | `json.JSONDecodeError`, `AttributeError` ([PoC-O 21, 22]) | `permanent`, mogelijk betaald |
+
+De code `moderation_blocked` staat in het pakket bij de andere ingang (Responses), met de fase (`input` of `output`) en
+soorten erbij. Dat de beeldingang dezelfde code gebruikt, is aannemelijk maar **UNVERIFIED**. Daarom telt een 400 waarvan
+de code of het soort `moderation`, `policy` of `safety` noemt ook als blokkade, en gaat elke onbekende 400 naar een mens:
+nooit naar een ander model.
+
+### 10.2 De proeven zonder netwerk
+
+Uitgevoerd op 26-12-2026 met Python 3.13, `openai` 3.76.1 en `httpx2.MockTransport`. Alle antwoorden zijn verzonnen; de
+proeven laten alleen zien wat het pakket doet.
+
+| Nr | Proef | Uitkomst |
+|---|---|---|
+| 1 | bewerken met basisplaat, voorbeeld en masker | `POST /v1/images/edits`, `multipart/form-data`; de beelden als `image[]` in de gegeven volgorde, het masker als `mask`; het verzoeknummer uit de kop `x-request-id` |
+| 2-8 | fouten 400, 401, 403, 429, 500, 503 | de klassen uit de tabel hierboven; `code` en `type` zijn uit te lezen; de sleutel staat niet in de melding |
+| 9-11 | time-out, geen verbinding, verbroken | `APITimeoutError` of `APIConnectionError`; de oorzaak zegt welke van de drie |
+| 12, 13 | lege lijst; onbekende vorm | geen fout: velden zijn leeg of `None` |
+| 14, 15 | standaardinstelling bij een 500 en bij een time-out | 3 verzoeken in plaats van 1 |
+| 16 | beelden als tekst in JSON in plaats van als bestand | ook mogelijk; `store` gaat mee als veld |
+| 17, 18 | variabelen uit de omgeving | `OPENAI_BASE_URL` verandert het adres, tenzij de code het zelf meegeeft; organisatie, project en eigen koppen gaan altijd mee |
+| 19 | lege sleutel | `OpenAIError` bij het maken van de client; er gaat niets uit |
+| 20 | sleutel met een letter met accent | `UnicodeEncodeError` met de sleutel in de tekst |
+| 21, 22 | 200 met kapotte JSON; 200 met een webpagina | `json.JSONDecodeError`; `AttributeError` |
 
 **Na te lezen op de site zelf, of te zien bij de eerste echte proef:**
 
-1. de juiste modelnamen, en of ze voor het account beschikbaar zijn;
+1. of de twee modellen voor het account beschikbaar zijn (de namen zelf staan in het pakket);
 2. het aantal tokens (en dus de prijs) voor 3.840 × 1.920 per kwaliteitsstand, en wat basisbeeld, masker en
    voorbeelden kosten;
-3. hoeveel voorbeelden er mee mogen (kamer, gezinsportret, vorige plaat, een figuur), en in welke volgorde;
+3. of het model de voorbeelden na de kamer (gezinsportret, vorige plaat, een figuur) goed gebruikt; er mogen er samen 16 mee;
 4. hoe een weigering om veiligheidsredenen eruitziet, en hoe een storing: dat verschil bepaalt of een ander model mag
    (hoofdstuk 5);
 5. welke modelversie het antwoord noemt;
 6. of een beeld een watermerk of herkomstgegevens krijgt;
 7. de voorwaarden: gebruik en bewaartermijn van gegevens, en wat geldt voor beelden van (verzonnen) kinderen;
 8. of de stijl gelijk is aan die van ChatGPT Images. Dat is *nog onbewezen productkwaliteit*.
+
+### 10.3 Prijzen
 
 De prijzen staan als `unverified` in `pricing@0.2`. Het nameten van de Google-prijzen van 26-12-2026 gaf hetzelfde beeld
 als 2.4, met één aanvulling: voor `gemini-nano-banana-3` noemt een zoekfragment nu ook een invoerprijs, $1,50 per miljoen
