@@ -1,0 +1,32 @@
+{
+ "id": "V2-BEELD",
+ "title": "Beeld: basisplaat en masker, 2 op 1, vaste kamers en kijkhoeken, terugplakken en pixels tellen",
+ "round": "5a",
+ "depends_on": [
+  "ronde 4"
+ ],
+ "files_owned": [
+  "src/kinderboek/services/types.py",
+  "src/kinderboek/services/painter.py",
+  "src/kinderboek/services/mock.py",
+  "src/kinderboek/services/faults.py",
+  "src/kinderboek/services/settings.py",
+  "src/kinderboek/services/testing.py",
+  "src/kinderboek/engine/context.py",
+  "src/kinderboek/engine/rooms.py",
+  "src/kinderboek/engine/plates.py",
+  "src/kinderboek/engine/standards/data/rooms@0.1.json",
+  "src/kinderboek/engine/standards/data/reference_roles@0.2.json",
+  "tests/test_services_painter.py",
+  "tests/test_services_mock.py",
+  "tests/test_services_settings.py",
+  "tests/test_context.py",
+  "tests/test_rooms.py",
+  "tests/test_plates.py",
+  "docs/ONTWERP-PRODUCTIE-ENGINE.md (alleen de regels van §4.5 en §4.6 die de aanwijzingen letterlijk noemen)"
+ ],
+ "migration": "none",
+ "design_sections": "§17.1, §17.2, §17.6, §17.8, §4.12, §4.5, §4.6, §5.4, §8.3, §8.5; Standaard V2 deel 2, 3, 7 (stap 'Meten met code') en 12.",
+ "delivers": "`ImageRequest.base_image` en `.mask`, beeldverhouding 2:1, `paint_on_base`, de fout `paint_outside_mask`, provider `openai` in de instellingen, `rooms@0.1`, `reference_roles@0.2`, `engine/rooms.py` (kijkhoeken en de keuze ervan) en `engine/plates.py` (basis, papier, proefkamer, masker, terugplakken, tellen).",
+ "acceptance": "`test_plates.py::test_paste_back_changes_nothing_outside_the_zone`, `::test_count_reads_the_stored_png`, `::test_model_changes_outside_are_reported`, `::test_paste_back_refuses_wrong_ratio_and_too_small`, `::test_mask_edge_is_soft_and_inside_the_zone`, `::test_mask_refuses_the_quiet_zone`, `::test_base_image_never_enlarges`, `::test_paper_plate_is_plain_paper`, `::test_proof_plate_is_recognisable_and_has_an_empty_text_zone`, `::test_mock_marks_survive_the_paste`; `test_rooms.py::test_rooms_standard_matches_standaard_v2`, `::test_every_view_has_a_unique_plate_key`, `::test_choose_views_keeps_every_limit` (veel gevallen), `::test_choose_views_is_exact` (vergeleken met alles proberen, bij kleine gevallen), `::test_deviation_has_a_reason`, `::test_impossible_book_gives_problems`, `::test_available_plates_only`, `::test_view_problems`; `test_services_mock.py::test_painter_stays_in_the_zone_but_not_exactly`, `::test_paint_outside_mask_fault`; `test_services_painter.py::test_two_to_one_sizes`; `test_services_settings.py::test_openai_key_follows_the_same_rules`; `test_context.py::test_live_illustrator_may_use_openai`, `::test_old_job_configs_still_load`; bestaande hashes van beeldvragen zonder basis blijven gelijk (`::test_request_hash_unchanged_without_base`)."
+}

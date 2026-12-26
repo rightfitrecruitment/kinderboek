@@ -3774,8 +3774,8 @@ oudere baby.
 
 - **`ImageRequest`** krijgt achteraan `base_image: ImageInput | None = None` en `mask: ImageInput | None = None`. Het masker is
   een PNG in grijstinten, even groot als de basisplaat: wit = mag beschilderd worden, zwart = blijft. Een masker zonder basis
-  wordt geweigerd. `request_summary` en `request_hash` noemen ze alleen als ze er zijn, zodat bestaande hashes gelijk blijven. De
-  adapter zet het masker om naar wat zijn provider wil (bij OpenAI: doorzichtig = beschilderen; SV2).
+  wordt geweigerd, en een basis zonder masker ook: een vergeten masker mag nooit de hele kamer laten overschilderen.
+  `request_summary` en `request_hash` noemen ze alleen als ze er zijn, zodat bestaande hashes gelijk blijven. De adapter zet het masker om naar wat zijn provider wil (bij OpenAI: doorzichtig = beschilderen; SV2).
 - **2:1** met de maten 1K = 1152 × 576, 2K = 2048 × 1024 en 4K = 3840 × 1920. Alle randen zijn een veelvoud van 16 (eis van
   OpenAI). Een provider die geen 2:1 kent, vraagt 16:9 en snijdt boven en onder bij (SV2).
 - **`rooms@0.1`**: één huis (`house-1`) met de kamers `living_room`, `kitchen`, `child_room`, `hall_nursery`, `garden` en `none` (zonder
@@ -3792,7 +3792,8 @@ oudere baby.
   `build_mask` maakt het vlak uit de gekozen `paint_zones`, ruim genoeg voor schaduw, met een zachte rand **binnen** het vlak; het
   model schildert; `paste_back` legt overal buiten het vlak de basis terug; `count_changed_outside` telt daarna de
   afwijkende pixels buiten het vlak in het opgeslagen PNG-bestand. Niet 0 = stop. `PasteReport` bewaart ook hoeveel het
-  model zelf buiten het vlak had veranderd: is dat veel, dan liep er waarschijnlijk iemand over de rand (vraag 16).
+  model zelf buiten het vlak had veranderd: is dat veel, dan liep er waarschijnlijk iemand over de rand (vraag 16). Een
+  geschilderd beeld dat niet 2 op 1 is of kleiner is dan de basis, wordt geweigerd: er wordt nooit vervormd of vergroot.
 - **Zonder kamer** gaat dezelfde weg, met effen papier `#FDEBD4` als basis (`paper_plate`). Zo is de lege zone links altijd echt leeg.
   Het gezinsportret gaat ook zo: mensen op papier, 2 op 1, links leeg voor de opdracht en de namen.
 - **Proefkamers:** `proof_plate(view, maat)` tekent een herkenbare proefkamer (‘PROEFKAMER’, met de naam van de kijkhoek). Alleen

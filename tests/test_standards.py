@@ -224,7 +224,9 @@ def test_load_set_rejects_changed_sha(tmp_path: Path, monkeypatch: pytest.Monkey
 
     # Dezelfde inhoud, anders opgemaakt: dezelfde standaard (de sha256 gaat over de inhoud, sha256_json). Dat een
     # eigen bestand ook geen spatie verandert, bewaakt test_own_files_pinned met de sha256 van de bytes.
-    path = copied / "pricing@0.1.json"
+    # De versies komen uit de vastlegging, niet uit deze test: elk pakket mag een hogere versie toevoegen.
+    pricing = f"pricing@{pins['pricing']['version']}"
+    path = copied / f"{pricing}.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps(document, indent=4), encoding="utf-8")
     assert load_set(pins).pins() == pins
@@ -235,12 +237,13 @@ def test_load_set_rejects_changed_sha(tmp_path: Path, monkeypatch: pytest.Monkey
     with pytest.raises(ValidationError) as caught:
         load_set(pins)
     message = str(caught.value)
-    assert "pricing@0.1 is veranderd" in message
+    assert f"{pricing} is veranderd" in message
     assert pins["pricing"]["sha256"] in message
     assert "maak een nieuwe versie" in message
 
-    # Een vastgelegde versie die weg is: ook geweigerd, met de sleutel in de melding.
-    (copied / "page_plan@0.1.json").rename(copied / "page_plan@0.1.json.weg")
+    # Een vastgelegde standaard die weg is (elke versie ervan): ook geweigerd, met de sleutel in de melding.
+    for page_plan in list(copied.glob("page_plan@*.json")):
+        page_plan.rename(page_plan.with_suffix(".json.weg"))
     with pytest.raises(ValidationError, match="Er is geen standaard 'page_plan'"):
         load_set({"page_plan": pins["page_plan"]})
 

@@ -1,0 +1,23 @@
+{
+ "package_id": "V2-OPM",
+ "package_file": "bouw/rondes/r5a/V2-OPM.json",
+ "worktree": "<WERKMAP>/wt/r5a-opm",
+ "branch": "wt/r5a-opm",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r5a/stand.txt",
+ "extra_file": "bouw/rondes/r5a/extra-V2-OPM.txt",
+ "extra_attacks_file": "bouw/rondes/r5a/attacks-V2-OPM.txt",
+ "parts": [
+  {
+   "name": "zetwerk",
+   "focus": "fonts, typesetting, measure_story, emphasis, the 24 pages, PDF and preview, the new print checks, NOT_SQUARE, and that every old book keeps its exact pages; look at every page yourself"
+  },
+  {
+   "name": "poort",
+   "focus": "layout data and its versions, normalize_layout, the core gate and the manifest with the portrait, the rule that no verdict is a stop, back-up references, the Lab screen in a real browser, demo_book and demo_v2, page_plan@0.2, and tests that were weakened"
+  }
+ ],
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}
