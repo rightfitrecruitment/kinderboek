@@ -1,0 +1,11 @@
+WHERE THE BUILD STANDS (<DATUM>, after round 7)
+- Main branch claude/relaxed-bohr-f9c2vn at <BASIS> (pushed). Rounds 1-7 are merged and independently verified. This is the last round: documentation, the matrix and the final report.
+- THE LEADING DOCUMENTS, in this order: docs/STANDAARD-V2.md, design chapter 18, chapter 17, the older design, the specifications docs/specs/01-04, the assignment.
+- What the last rounds delivered: <SAMENVATTING PER PAKKET VAN RONDE 6 EN 7>
+- What has NOT been done, and must be described as such: no paid call was ever made; <WEL/GEEN> real test book; no real room plate, no real print. <STAND VAN SLEUTELS, BUDGET EN KAMERPLATEN>
+- Measured on the base in this environment (Linux, Python 3.13, SQLite 3.55): full suite <AANTAL> passed, <WAARSCHUWINGEN> warnings, about <SECONDEN> seconds (with "-n 2" about <SECONDEN2>). Parked suite (tests/adversarial): <PARKED>.
+- The list of small findings that stay open is bouw/kleine-punten.json; the ones an owner should know belong in the final report, in ordinary words.
+- Attribution lines for commit messages in this session (only the verifier commits, on the package branch). End the message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox
+- "The main tree" belongs to the lead: never touch it. The build runs in a cloud session (Linux), not on the owner's PC; where a document says "pc", read "this session", but keep in the documents what the owner needs to run it on Windows.

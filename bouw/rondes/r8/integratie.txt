@@ -1,0 +1,9 @@
+Round 8: one package, DOC (README.md, CLAUDE.md, the matrix, the architecture, the examples, the final report, tests/test_docs.py). After the merge this is the last check of the whole program, not only of this package.
+
+For the independent coherence checker, in particular:
+- Start as a stranger: clone the branch into a new empty folder, make a new virtual environment, install as README.md says, run the full suite, the parked suite, every demo and every command there. Nothing may depend on this machine, on the build folder or on files that are not in git.
+- One complete mock production from the Lab in a real headless browser, by following docs/EINDRAPPORT.md only: start, follow, approve the portrait, read, send back with a reason, approve, release. Screenshots.
+- Read docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md §4-§15 and docs/STANDAARD-V2.md once more with fresh eyes, requirement by requirement, and look for one that is neither in the matrix nor in the list of what is open. That list has to be complete: a missing requirement is a finding, an honest 'not done' is not.
+- Money and keys one last time: no entrance of the program can make a paid call without everything that has to be there; nothing secret in git history of this branch (search the diffs since the first commit of round 5a).
+- Everything mock is recognisable as mock, in the program, the files and the documents.
+- docs/IMPLEMENTATIELOGBOEK.md, docs/START-HIER.md and bouw/LEESMIJ.md belong to the lead and are updated after this check: say what has to change in them.

@@ -1,6 +1,6 @@
 {
  "id": "DOC",
- "title": "Documentatie en dekkingsmatrix",
+ "title": "Documentatie, dekkingsmatrix en eindrapport",
  "round": 8,
  "depends_on": [
   "S0",
@@ -10,6 +10,10 @@
   "SV1",
   "ST",
   "L2",
+  "V2-STD",
+  "V2-KERN",
+  "V2-BEELD",
+  "V2-OPM",
   "EF",
   "E-IN",
   "E-STORY1",
@@ -23,18 +27,22 @@
   "E-BOOK",
   "E-FB",
   "SV2",
+  "PROEF",
   "LAB",
-  "T14"
+  "T14",
+  "KERN2"
  ],
  "files_owned": [
   "README.md",
   "CLAUDE.md",
   "docs/DEKKINGSMATRIX.md",
   "docs/ARCHITECTUUR-PRODUCTIE.md",
+  "docs/EINDRAPPORT.md",
+  "docs/voorbeelden-productie/",
   "tests/test_docs.py"
  ],
  "migration": "none",
- "design_sections": "dit hele document, §10, de opdracht §16.",
- "delivers": "de architectuur zoals gebouwd, de matrix eis → mechanisme → test (uit §10), de commando's, de grens tussen bewezen, gesimuleerd en onbewezen.",
- "acceptance": "`test_docs.py::test_matrix_tests_exist` (elke genoemde test bestaat, via AST), `::test_every_requirement_has_a_test`, `::test_readme_commands_importable`, `::test_no_secrets_or_contact_data`."
+ "design_sections": "dit hele document, vooral §10, §13, §18.16, §18.17 en §18.18; de opdracht §16; Standaard V2 helemaal.",
+ "delivers": "de architectuur zoals gebouwd; de matrix eis → mechanisme → test met een eerlijk label per regel (uit §10 en §18.18); de commando's; vier voorbeelden (productieopdracht, manuscript, beeldmanifest, review-PDF); het eindrapport volgens §16 van de opdracht; de grens tussen bewezen, gesimuleerd en onbewezen.",
+ "acceptance": "`test_docs.py::test_matrix_tests_exist` (elke genoemde test bestaat, via AST), `::test_every_requirement_has_a_test` (of het label mens, budget of vervallen, met de reden), `::test_every_v2_row_is_in_the_matrix`, `::test_readme_commands_importable`, `::test_links_and_paths_in_docs_exist`, `::test_examples_are_marked_mock`, `::test_no_secrets_or_contact_data`."
 }

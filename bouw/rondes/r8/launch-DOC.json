@@ -1,0 +1,13 @@
+{
+ "package_id": "DOC",
+ "package_file": "bouw/rondes/r8/DOC.json",
+ "worktree": "<WERKMAP>/wt/r8-doc",
+ "branch": "wt/r8-doc",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r8/stand.txt",
+ "extra_file": "bouw/rondes/r8/extra-DOC.txt",
+ "extra_attacks_file": "bouw/rondes/r8/attacks-DOC.txt",
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}
