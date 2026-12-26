@@ -1,11 +1,12 @@
 """Back-up, terugzetten en controle met de bestanden en verwijzingen van de productie-engine (ontwerp §4.2).
 
-Een merkmaster en het beeld in het antwoord van een aanroep staan in dezelfde bestandsopslag als de
-afbeeldingen. ``create_backup`` neemt ze mee, ``restore_backup`` zet ze terug en ``check_integrity`` meldt een
-ontbrekend, beschadigd of ongeldig bestand (bevinding S0-F7). Een verwijzing van een nieuwe tabel naar iets
+Een merkmaster, een kamerplaat (migratie 0007) en het beeld in het antwoord van een aanroep staan in dezelfde
+bestandsopslag als de afbeeldingen. ``create_backup`` neemt ze mee, ``restore_backup`` zet ze terug en
+``check_integrity`` meldt een ontbrekend, beschadigd of ongeldig bestand (bevinding S0-F7). Een back-up van vóór
+de kamerplaten blijft te controleren en terug te zetten. Een verwijzing van een nieuwe tabel naar iets
 van een ander project wordt gemeld, ook als hij buiten de bewaking om is geschreven. En ``Backend`` heeft de
 productie en de luie eigenschappen ``artifacts``, ``ledger``, ``decisions``, ``improvements``, ``intake``,
-``references`` en ``qa``.
+``references``, ``rooms`` en ``qa``.
 
 Sinds de integratie van ronde 4 komen merkmasters, inzendingen, documenten, uitkomsten van controles,
 referenties, review-PDF's en beoordelingen van de echte services. Wat nog van een later pakket moet komen (een
@@ -33,6 +34,7 @@ from PIL import Image
 
 import schema_rows as rows
 from kinderboek.core import Backend
+from kinderboek.core import db as db_module
 from kinderboek.core.backend import _PRODUCTION_CROSS_PROJECT_CHECKS
 from kinderboek.core.db import utc_now
 from kinderboek.core.filestore import StoredFile
@@ -42,6 +44,7 @@ from test_production import BOOK_V1, HUMAN, RUNNER, finish, new_job, new_project
 
 MASTER_COLOR = "#2f6f4f"
 RESPONSE_COLOR = "#c9a227"
+PLATE_COLOR = "#8a9a80"
 #: Waarom een bestand niet in de back-up zit (``backend._NOT_SAVED_REASONS``).
 NOT_THERE = "het ontbrak al in de gegevensmap toen de back-up werd gemaakt"
 NOT_OF_THIS_JOB = "die niet bij de productie van dit document hoort"
@@ -66,6 +69,15 @@ def add_master(backend: Backend, stored: StoredFile, key: str = "STYLE-FICTIEF")
     )
     assert (master.sha256, master.file_ext) == (stored.sha256, stored.ext)
     return master.id
+
+
+def add_plate(backend: Backend, view: str = "whole", color: str = PLATE_COLOR) -> int:
+    """Een vrijgegeven kamerplaat van 2 op 1, via de echte ``RoomPlateService`` (een effen vlak, geen echte kamer)."""
+    plate = backend.rooms.import_plate(
+        "living_room", view, "day", png(color, (80, 40)), "kamer.png",
+        source_note="Fictief proefbeeld (test)", imported_by=HUMAN,
+    )
+    return backend.rooms.release_plate(plate.id, released_by=HUMAN).id
 
 
 def add_image_call(backend: Backend, stored: StoredFile) -> int:
@@ -169,6 +181,90 @@ def test_backup_restore_includes_ledger_and_master_files(backend: Backend, tmp_p
     assert call_id > 0
 
 
+def test_backup_restore_includes_the_files_of_room_plates(backend: Backend, tmp_path: Path) -> None:
+    """Een kamerplaat hoort bij geen project en staat in geen boek: juist daarom moet de back-up haar zelf noemen."""
+    plate = backend.rooms.get_plate(add_plate(backend))
+    other = backend.rooms.get_plate(add_plate(backend, "sofa_front", "#8b9b81"))
+    events_before = event_count(backend)
+    report = backend.create_backup()
+    assert report.ok, report.problems
+    assert (report.file_count, report.file_bytes) == (2, plate.byte_size + other.byte_size)
+    manifest = json.loads((report.path / "manifest.json").read_text(encoding="utf-8"))
+    assert sorted(entry["sha256"] for entry in manifest["files"]) == sorted([plate.sha256, other.sha256])
+    assert manifest["not_saved"] == [] and manifest["row_counts"]["room_plates"] == 2
+    assert Backend.verify_backup(report.path) == []
+    assert event_count(backend) == events_before  # een back-up schrijft bewust geen logregel
+
+    restored = Backend.restore_backup(report.path, tmp_path / "teruggezet")
+    assert restored.ok, (restored.backup_problems, restored.problems)
+    copy = Backend(restored.data_dir)
+    assert copy.rooms.plates() == backend.rooms.plates()  # elke versie, met wie en wanneer
+    assert copy.rooms.plate_bytes(copy.rooms.released_plate("LIVING-ROOM-WHOLE-DAY")) == png(PLATE_COLOR, (80, 40))
+    assert copy.check_integrity() == []
+
+    # Beschadigd in de back-up: het narekenen noemt de kamerplaat, en er wordt niets kapots teruggezet.
+    (report.path / "files" / plate.sha256[:2] / f"{plate.sha256}.png").write_bytes(b"kapot")
+    damaged = f"Bestand van kamerplaat #{plate.id} is beschadigd in de back-up (hash klopt niet)."
+    assert Backend.verify_backup(report.path) == [damaged]
+    partial = Backend.restore_backup(report.path, tmp_path / "half")
+    assert partial.backup_problems == (damaged,) and partial.file_count == 1
+    assert partial.problems == (f"Bestand van kamerplaat #{plate.id} ontbreekt.",)
+
+    # Ontbreekt het bestand al in de gegevensmap, dan zegt een nieuwe back-up dat.
+    backend.files.path(other.sha256, other.file_ext).unlink()
+    incomplete = backend.create_backup()
+    assert incomplete.file_count == 1
+    assert incomplete.problems == (f"Bestand van kamerplaat #{other.id} zit niet in de back-up: {NOT_THERE}.",)
+
+
+def test_database_and_backup_of_before_the_room_plates_keep_working(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Schema 6 (ronde 4) en een back-up daarvan: controleren, bijwerken naar 0007 en de oude back-up terugzetten.
+
+    De back-up van vóór het bijwerken is het vangnet: hij moet daarna nog steeds in orde zijn, en na het terugzetten
+    krijgt hij vanzelf ook de nieuwe tabel.
+    """
+    migrations = db_module.load_migrations()
+    monkeypatch.setattr(db_module, "load_migrations", lambda: migrations[:6])
+    old = Backend(data_dir)
+    project = old.projects.create("Mila en de verdwenen ster", "Fictief testproject")
+    picture = old.images.import_reference(project.id, png("#aa3333"), "mila.png", title="Mila (fictief)")
+    master_file = old.files.put_image(png(MASTER_COLOR))
+    with old.db.write() as conn:
+        # Met gewone SQL: de import van een master kijkt ook naar de kamerplaten, en die tabel is er hier nog niet.
+        master_id = rows.brand_master(
+            conn, "STYLE-FICTIEF", "style_master", status="released", sha256=master_file.sha256, file_ext="png",
+            byte_size=master_file.byte_size, width=master_file.width, height=master_file.height,
+        )
+    assert old.db.schema_version() == 6
+    # De controle en de back-up kennen de tabel, maar vragen er niet naar als ze er (nog) niet is.
+    assert old.check_integrity() == []
+    before = old.create_backup()
+    assert before.ok and (before.schema_version, before.file_count) == (6, 2)
+    assert "room_plates" not in before.row_counts
+
+    monkeypatch.setattr(db_module, "load_migrations", lambda: migrations)
+    new = Backend(data_dir)
+    assert new.db.schema_version() == len(migrations) >= 7
+    assert new.check_integrity() == [] and new.rooms.plates() == []
+    assert (new.images.get(picture.id), new.references.get_master(master_id).status) == (picture, "released")
+    plate_id = add_plate(new)
+    after = new.create_backup()
+    assert after.ok and (after.schema_version, after.file_count) == (len(migrations), 3)
+
+    # De oude back-up: nog steeds in orde, en terug te zetten. De teruggezette map krijgt 0007 erbij.
+    assert Backend.verify_backup(before.path) == []
+    restored = Backend.restore_backup(before.path, tmp_path / "van-voor-0007")
+    assert restored.ok, (restored.backup_problems, restored.problems)
+    copy = Backend(restored.data_dir)
+    assert copy.db.schema_version() == len(migrations)
+    assert copy.rooms.plates() == [] and copy.images.get(picture.id) == picture
+    assert copy.references.get_master(master_id).sha256 == master_file.sha256
+    assert add_plate(copy) == plate_id  # en er kan gewoon een kamerplaat bij
+    assert copy.check_integrity() == []
+
+
 # ----------------------------------------------------------------------------
 # De controle: bestanden
 # ----------------------------------------------------------------------------
@@ -210,6 +306,34 @@ def test_check_integrity_reports_missing_response_file(backend: Backend) -> None
     assert report.problems == (
         f"Bestand van merkmaster #{probe_id}: de database bevat een ongeldige bestandsverwijzing.",
         f"Bestand van merkmaster #{missing_id} zit niet in de back-up: {NOT_THERE}.",
+    )
+
+
+def test_check_integrity_reports_the_file_of_a_room_plate(backend: Backend) -> None:
+    """Ontbrekend, beschadigd, of een verwijzing die geen bestand kan zijn: de controle noemt de kamerplaat."""
+    plate = backend.rooms.get_plate(add_plate(backend))
+    assert backend.check_integrity() == []
+    path = backend.files.path(plate.sha256, plate.file_ext)
+    path.unlink()
+    assert backend.check_integrity() == [f"Bestand van kamerplaat #{plate.id} ontbreekt."]
+    path.write_bytes(png("#000000"))  # andere bytes onder dezelfde naam
+    assert backend.check_integrity() == [f"Bestand van kamerplaat #{plate.id} is beschadigd (hash klopt niet)."]
+    path.unlink()
+    backend.files.put_image(png(PLATE_COLOR, (80, 40)))  # hersteld met precies dezelfde bytes
+    assert backend.check_integrity() == []
+
+    # Een rij die buiten de service om is geschreven: een extensie met een punt, en een hash zonder bestand.
+    with backend.db.write() as conn:
+        probe_id = rows.room_plate(conn, "kitchen", "table", sha256="ab" * 32, file_ext=".png")
+        missing_id = rows.room_plate(conn, "bathroom", "mirror", sha256="cd" * 32)
+    assert backend.check_integrity() == [
+        f"Bestand van kamerplaat #{probe_id}: de database bevat een ongeldige bestandsverwijzing.",
+        f"Bestand van kamerplaat #{missing_id} ontbreekt.",
+    ]
+    report = backend.create_backup()
+    assert report.problems == (
+        f"Bestand van kamerplaat #{probe_id}: de database bevat een ongeldige bestandsverwijzing.",
+        f"Bestand van kamerplaat #{missing_id} zit niet in de back-up: {NOT_THERE}.",
     )
 
 
@@ -439,10 +563,12 @@ LAZY_SERVICES = {
     "improvements": ("improvements", "ImprovementService", ("db",), "E-FB"),
     "intake": ("intake", "IntakeService", ("db",), "C2"),
     "references": ("references", "ReferenceService", ("db", "files"), "C2"),
+    "rooms": ("rooms", "RoomPlateService", ("db", "files"), "V2-KERN"),
     "qa": ("qa", "QAService", ("db",), "C2"),
 }
-#: De pakketten waarvan de module na de integratie van ronde 4 bestaat: de test gebruikt hun echte klasse.
-BUILT_LAZY = frozenset({"artifacts", "intake", "references", "qa"})
+#: De pakketten waarvan de module bestaat (na de integratie van ronde 4, en V2-KERN uit ronde 5a): de test gebruikt
+#: hun echte klasse.
+BUILT_LAZY = frozenset({"artifacts", "intake", "references", "rooms", "qa"})
 
 
 def test_lazy_properties(data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -450,7 +576,7 @@ def test_lazy_properties(data_dir: Path, tmp_path: Path, monkeypatch: pytest.Mon
     # De productie is er meteen, op dezelfde database.
     assert isinstance(backend.production, ProductionService) and backend.production.list_jobs() == []
 
-    # De modules van ronde 4 bestaan (CTX, C2); verdwijnt er een, dan faalt deze test.
+    # De modules van ronde 4 (CTX, C2) en ronde 5a (V2-KERN) bestaan; verdwijnt er een, dan faalt deze test.
     built = {name for name, (module, *_rest) in LAZY_SERVICES.items()
              if importlib.util.find_spec(f"kinderboek.core.{module}") is not None}
     assert built >= BUILT_LAZY
@@ -460,7 +586,7 @@ def test_lazy_properties(data_dir: Path, tmp_path: Path, monkeypatch: pytest.Mon
             with pytest.raises(ImportError):
                 getattr(backend, name)
 
-    # Een echte service (ronde 4): pas bij het eerste gebruik gemaakt, één keer per Backend, met de database
+    # Een echte service: pas bij het eerste gebruik gemaakt, één keer per Backend, met de database
     # (en de bestandsopslag) van die Backend.
     fresh = Backend(tmp_path / "andere-datamap")
     for name in sorted(built):

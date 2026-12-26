@@ -15,7 +15,8 @@ Hier staan ook de back-ups. Een volledige back-up is een map met dezelfde indeli
         manifest.json        de inhoudsopgave: wat erin zit, met van elk bestand de hash
         kinderboek.db        een consistente kopie van de database
         files/ab/abcd….png   elk bestand waar die database naar verwijst: afbeeldingen, PDF's, de
-                             bestanden van de merkmasters en de beelden in de antwoorden van aanroepen
+                             bestanden van de merkmasters en de kamerplaten, en de beelden in de
+                             antwoorden van aanroepen
 
 ``create_backup`` maakt hem, ``verify_backup`` rekent hem na en ``restore_backup`` zet hem terug in
 een nieuwe, lege map en bewijst het resultaat door die map als ``Backend`` te openen.
@@ -65,6 +66,7 @@ if TYPE_CHECKING:  # alleen voor de typen; deze modules komen van andere pakkett
     from .ledger import LedgerService
     from .qa import QAService
     from .references import ReferenceService
+    from .rooms import RoomPlateService
 
 #: STRICT-tabellen bestaan sinds 3.37, ingebouwde JSON-functies sinds 3.38.
 MIN_SQLITE_VERSION = (3, 38, 0)
@@ -515,6 +517,13 @@ class Backend:
         return ReferenceService(self.db, self.files)
 
     @functools.cached_property
+    def rooms(self) -> RoomPlateService:
+        """De kamerplaten: de vaste kamers waarin elk boek speelt (``core/rooms.py``, pakket V2-KERN)."""
+        from .rooms import RoomPlateService
+
+        return RoomPlateService(self.db, self.files)
+
+    @functools.cached_property
     def qa(self) -> QAService:
         """Uitkomsten van controles en de oordelen van een mens erover (``core/qa.py``, pakket C2)."""
         from .qa import QAService
@@ -542,9 +551,9 @@ class Backend:
     def backup_database(self) -> Path:
         """Maak een kopie van alléén de database in ``<datamap>/backups/`` (één ``.db``-bestand).
 
-        De afbeeldingen en PDF-bestanden (en de bestanden van de merkmasters en de antwoorden van
-        aanroepen) zitten daar niet in. Voor een back-up waarmee alles terug te zetten is: gebruik
-        ``create_backup``.
+        De afbeeldingen en PDF-bestanden (en de bestanden van de merkmasters, de kamerplaten en de
+        antwoorden van aanroepen) zitten daar niet in. Voor een back-up waarmee alles terug te zetten
+        is: gebruik ``create_backup``.
 
         Net als ``create_backup`` bewust zonder logregel: een back-up verandert niets aan de gegevens
         (besluit van de eigenaar).
@@ -560,9 +569,9 @@ class Backend:
         """Maak een volledige back-up: de database én elk bestand waar die database naar verwijst.
 
         De back-up komt in een nieuwe map onder ``<datamap>/backups/``. "Elk bestand" is: elke
-        afbeelding, elk PDF-bestand van een export, het bestand van elke merkmaster en het beeld in het
-        antwoord van een aanroep (``_referenced_files``). Elk bestand wordt tijdens het kopiëren
-        nagerekend (SHA-256). Een bestand dat ontbreekt of beschadigd is, wordt níet
+        afbeelding, elk PDF-bestand van een export, het bestand van elke merkmaster en elke kamerplaat,
+        en het beeld in het antwoord van een aanroep (``_referenced_files``). Elk bestand wordt tijdens
+        het kopiëren nagerekend (SHA-256). Een bestand dat ontbreekt of beschadigd is, wordt níet
         gekopieerd maar gemeld: de back-up is dan onvolledig en het rapport zegt precies wat er mist.
         Na afloop wordt de hele back-up nagerekend met ``verify_backup``; de uitkomst staat in
         ``BackupReport.problems`` (leeg = volledig en in orde).
@@ -572,8 +581,9 @@ class Backend:
         uitzondering op "elke bewerking krijgt een logregel": een logregel schrijven vraagt het
         schrijfslot van de database. Een back-up moet ook lukken terwijl een andere bewerking dat slot
         vasthoudt; met een logregel zou hij dan wachten en na de wachttijd mislukken
-        (tests/test_integrity_db.py legt dit vast). Dat blijft zo nu ook het grootboek en de merkmasters
-        erin zitten: geen logregel, ook niet in het project van een aanroep (besluit van de eigenaar).
+        (tests/test_integrity_db.py legt dit vast). Dat blijft zo nu ook het grootboek, de merkmasters en
+        de kamerplaten erin zitten: geen logregel, ook niet in het project van een aanroep (besluit van
+        de eigenaar).
         """
         work, final = _reserve_backup_dir(self.data_dir / BACKUP_DIRNAME, datetime.now().strftime("%Y%m%d-%H%M%S"))
         try:
@@ -709,8 +719,8 @@ class Backend:
         return problems
 
     def _file_problems(self) -> list[str]:
-        """Van elk beeld, elke export, elke merkmaster en elk antwoord van een aanroep met een bestand: is
-        het bestand er nog, en is het nog precies dat bestand?
+        """Van elk beeld, elke export, elke merkmaster, elke kamerplaat en elk antwoord van een aanroep met
+        een bestand: is het bestand er nog, en is het nog precies dat bestand?
 
         Elke rij wordt apart bekeken. Een rij met een verwijzing die geen geldige hash is (dat kan
         alleen als iets buiten de services om in de database schreef) wordt gemeld en houdt de rest
@@ -719,10 +729,15 @@ class Backend:
         with self.db.read() as conn:
             images = conn.execute("SELECT id, sha256, file_ext FROM images ORDER BY id").fetchall()
             exports = conn.execute("SELECT id, interior_sha256, cover_sha256 FROM book_exports ORDER BY id").fetchall()
-            tables = _table_names(conn)  # een oudere datamap (schema van vóór 0006) heeft deze tabellen niet
+            tables = _table_names(conn)  # een oudere datamap (van vóór 0006 of 0007) heeft deze tabellen niet
             masters = (
                 conn.execute("SELECT id, sha256, file_ext FROM brand_masters ORDER BY id").fetchall()
                 if "brand_masters" in tables
+                else []
+            )
+            plates = (
+                conn.execute("SELECT id, sha256, file_ext FROM room_plates ORDER BY id").fetchall()
+                if "room_plates" in tables
                 else []
             )
             responses = (
@@ -762,6 +777,10 @@ class Backend:
             state = state_of(row["sha256"], row["file_ext"])
             if state != "ok":
                 problems.append(f"Bestand van merkmaster #{row['id']}{_FILE_PROBLEMS[state]}.")
+        for row in plates:
+            state = state_of(row["sha256"], row["file_ext"])
+            if state != "ok":
+                problems.append(f"Bestand van kamerplaat #{row['id']}{_FILE_PROBLEMS[state]}.")
         for row in responses:
             state = state_of(row["response_sha256"], row["response_ext"])
             if state != "ok":
@@ -1030,9 +1049,9 @@ def _describe_database(conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
 def _referenced_files(conn: sqlite3.Connection) -> dict[tuple[str, str], list[str]]:
     """Elk bestand waar de database naar verwijst: ``(sha256, extensie)`` -> wie het gebruikt.
 
-    Afbeeldingen, de PDF-bestanden van exports, en sinds migratie 0006 ook het bestand van elke merkmaster
-    en het beeld in het antwoord van een aanroep (ontwerp §4.2). Een back-up van vóór 0006 heeft die
-    tabellen niet; dan horen ze er ook niet bij.
+    Afbeeldingen, de PDF-bestanden van exports, sinds migratie 0006 ook het bestand van elke merkmaster en
+    het beeld in het antwoord van een aanroep (ontwerp §4.2), en sinds 0007 het bestand van elke kamerplaat.
+    Een oudere back-up heeft die tabellen niet; dan horen ze er ook niet bij.
     """
     tables = _table_names(conn)
     wanted: dict[tuple[str, str], list[str]] = {}
@@ -1045,6 +1064,9 @@ def _referenced_files(conn: sqlite3.Connection) -> dict[tuple[str, str], list[st
     if "brand_masters" in tables:
         for row in conn.execute("SELECT id, sha256, file_ext FROM brand_masters ORDER BY id"):
             wanted.setdefault((row["sha256"], row["file_ext"]), []).append(f"merkmaster #{row['id']}")
+    if "room_plates" in tables:
+        for row in conn.execute("SELECT id, sha256, file_ext FROM room_plates ORDER BY id"):
+            wanted.setdefault((row["sha256"], row["file_ext"]), []).append(f"kamerplaat #{row['id']}")
     if "provider_calls" in tables:
         for row in conn.execute(
             "SELECT id, response_sha256, response_ext FROM provider_calls"

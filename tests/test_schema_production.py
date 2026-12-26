@@ -1,8 +1,9 @@
-"""Proef van het schema van de productie-engine (migratie 0006; ontwerp §16 en bijlage A).
+"""Proef van het schema van de productie-engine (migratie 0006 en 0007; ontwerp §16, bijlage A en §17.5).
 
 Wat deze tests bewijzen, op een database met de echte migraties en fictieve gegevens:
 
-1. **Elke trigger van 0006 weigert met zijn eigen melding** (115 triggers, samen 206 meldingen). Per
+1. **Elke trigger van 0006 en 0007 weigert met zijn eigen melding** (0006: 115 triggers, samen 206
+   meldingen; 0007: 17 triggers, samen 23 meldingen). Per
    melding een proef: eerst een geldige uitgangssituatie, dan één opdracht die precies die regel
    overtreedt. Daarna gaat de trigger binnen de proef weg en volgt dezelfde opdracht nog eens: dan komt
    die melding niet meer. Zo is zeker dat juist deze trigger weigerde. Elke regel van deel 7 die het doel
@@ -22,7 +23,7 @@ Wat deze tests bewijzen, op een database met de echte migraties en fictieve gege
    andere kolom met een standaardwaarde leest geen trigger vóór het schrijven, of NULL laat daar niets door
    wat de standaardwaarde zelf niet doorlaat (in alle tabellen, ook die van ronde 1).
 5. **De database blijft heel**: ``integrity_check``, ``foreign_key_check`` en ``Backend.check_integrity``,
-   op een nieuwe database, op een gevulde database en na de migratie van een database van ronde 1.
+   op een nieuwe database, op een gevulde database en na de migratie van een database van ronde 1 en van ronde 4.
 
 De rijen komen uit ``schema_rows`` (gewone SQL; de services van de productie-engine komen pas in ronde
 4). Alle proeven draaien in één transactie die aan het eind wordt teruggedraaid, op een verbinding met de
@@ -57,11 +58,14 @@ from kinderboek.core import Backend, ValidationError, canonical, taxonomy
 from kinderboek.core import db as db_module
 from kinderboek.core.canonical import canonical_json, sha256_bytes, sha256_json, sha256_text
 from kinderboek.core.db import utc_now
+from kinderboek.core.filestore import prepare_image
 
 
 MIGRATION_NAME = "0006_production_engine.sql"
+#: De kamerplaten, het gezinsportret en de projectgrens van een V2-opmaak (ontwerp §17.5).
+ROOM_PLATES_MIGRATION = "0007_room_plates.sql"
 
-#: De veertien tabellen van de productie-engine; ze hebben allemaal geschiedenis.
+#: De veertien tabellen van de productie-engine (0006) en de kamerplaten (0007); ze hebben allemaal geschiedenis.
 PRODUCTION_TABLES = (
     "intake_submissions",
     "production_jobs",
@@ -77,16 +81,18 @@ PRODUCTION_TABLES = (
     "brand_masters",
     "project_references",
     "improvement_candidates",
+    "room_plates",
 )
 
-#: De migraties van vóór de productie-engine liggen vast: sha256 van de tekst (regeleinden als "\n"),
-#: gelijk aan de basis van ronde 3 (0f080d3).
+#: De migraties van vóór de kamerplaten liggen vast: sha256 van de tekst (regeleinden als "\n"). 0001-0005 zijn
+#: gelijk aan de basis van ronde 3 (0f080d3), 0006 aan de basis van ronde 5a (6acd0ba).
 EARLIER_MIGRATIONS = {
     "0001_initial.sql": "253990dae3c67637d768148e8c7133ae4a0be27cd4013239d57df4d90dac53b4",
     "0002_book_layout.sql": "072fd5d68f06db564871577830e23bdfaf80e5442c3f5712a57d7a65e8645582",
     "0003_integrity_guards.sql": "2df188a2f53060e6a76c8ff5d94accb1c59297a3b9b22d8fa23b9fa3bd50e518",
     "0004_status_rules.sql": "c32c22b3a12f80e6de4d9f75463fe73dd1411de53a094d2793967090d47e21fc",
     "0005_export_attempts.sql": "d3c2eb4476e88d76a5a50ffe1a60034e80414498ae140b7b8efb4b862ba832d8",
+    "0006_production_engine.sql": "59bdd9164f87752937b25bf172329f42118184f4585113a183b78a64105513a2",
 }
 
 #: Hoe een rij van elke tabel heet in "een bestaande ... kan niet worden vervangen".
@@ -105,6 +111,7 @@ EXISTING_NOUN = {
     "brand_masters": "een bestaande master",
     "project_references": "een bestaande referentie",
     "improvement_candidates": "een bestaande kandidaat",
+    "room_plates": "een bestaande kamerplaat",
 }
 
 #: De melding van ``<tabel>_no_delete``.
@@ -123,6 +130,7 @@ NO_DELETE = {
     "brand_masters": "verwijderen is niet toegestaan, trek de master in",
     "project_references": "verwijderen is niet toegestaan, archiveer in plaats daarvan",
     "improvement_candidates": "verwijderen is niet toegestaan, archiveer in plaats daarvan",
+    "room_plates": "verwijderen is niet toegestaan, trek de kamerplaat in",
 }
 
 #: De melding van ``<tabel>_no_update``: deze tabellen zijn helemaal onveranderlijk.
@@ -145,6 +153,7 @@ ID_IMMUTABLE = (
     "brand_masters",
     "project_references",
     "improvement_candidates",
+    "room_plates",
 )
 
 _RAISE_RE = re.compile(r"RAISE\(ABORT, '([^']*)'\)")
@@ -257,8 +266,10 @@ def _production_b(conn: sqlite3.Connection, b: SimpleNamespace) -> None:
     b.review = rows.book_review(conn, b.project, "changes_requested", b.fingerprint)
 
 
-def build_world(backend: Backend) -> SimpleNamespace:
-    """Project A (vol), project B (het andere project), project C (leeg) en drie merkmasters."""
+def build_world(backend: Backend, *, with_plates: bool = True) -> SimpleNamespace:
+    """Project A (vol), project B (het andere project), project C (leeg), drie merkmasters en drie kamerplaten.
+
+    Zonder ``with_plates``: dezelfde wereld in een database van vóór migratie 0007, zonder kamerplaten."""
     a = _content(backend, "Mila en de verdwenen ster", "Mila", "#336699")
     b = _content(backend, "Noor en de draak", "Noor", "#993366")
     c = SimpleNamespace(project=backend.projects.create("Lucas en de maan", "Fictief testproject").id)
@@ -280,7 +291,35 @@ def build_world(backend: Backend) -> SimpleNamespace:
             imported=rows.brand_master(conn, "PROEF-STIJL", "style_master", **master_file),
             retired=rows.brand_master(conn, "PROEF-LAYOUT", "layout_master", status="retired", **master_file),
         )
-    return SimpleNamespace(backend=backend, a=a, b=b, c=c, masters=masters)
+        plates = _room_plates(backend, conn) if with_plates else None
+    return SimpleNamespace(backend=backend, a=a, b=b, c=c, masters=masters, plates=plates)
+
+
+def _room_plates(backend: Backend, conn: sqlite3.Connection) -> SimpleNamespace:
+    """Twee versies van de hele kamer (de eerste vrijgegeven) en een ingetrokken kijkhoek bij avondlicht.
+
+    Eén bestand is nooit twee kamerplaten en nooit ook een merkmaster (0007): elke kijkhoek een eigen bestand."""
+    room_file, view_file = (_room_file(backend, color) for color in ("#88aa77", "#c8d8c0"))
+    return SimpleNamespace(
+        file=room_file,
+        view_file=view_file,
+        released=rows.room_plate(conn, "living_room", "whole", status="released", **room_file),
+        imported=rows.room_plate(conn, "living_room", "whole", **room_file),
+        retired=rows.room_plate(conn, "living_room", "sofa_front", "evening", status="retired", **view_file),
+    )
+
+
+def _room_file(backend: Backend, color: str) -> dict[str, object]:
+    """Een proefkamer van 2 op 1 in de bestandsopslag: de kolommen die bij het bestand horen."""
+    stored = backend.files.put_image(prepare_image(png_bytes(color, (96, 48))))
+    return {
+        "sha256": stored.sha256,
+        "file_ext": stored.ext,
+        "mime_type": stored.mime_type,
+        "byte_size": stored.byte_size,
+        "width": stored.width,
+        "height": stored.height,
+    }
 
 
 @pytest.fixture
@@ -361,21 +400,22 @@ def schema_sql(conn: sqlite3.Connection, kind: str, name: str) -> str:
     return row[0]
 
 
-def migration_0006() -> db_module.Migration:
-    (migration,) = [migration for migration in db_module.load_migrations() if migration.name == MIGRATION_NAME]
-    return migration
+def triggers_of(migration_name: str) -> list[str]:
+    """De namen van de triggers die een migratie aanmaakt (ook een trigger die zij opnieuw aanmaakt)."""
+    (migration,) = [migration for migration in db_module.load_migrations() if migration.name == migration_name]
+    return re.findall(r"^CREATE TRIGGER (\w+)", migration.sql, flags=re.MULTILINE)
 
 
-def triggers_of_0006() -> list[str]:
-    """De namen van de triggers die migratie 0006 aanmaakt (ook de twee die zij opnieuw aanmaakt)."""
-    return re.findall(r"^CREATE TRIGGER (\w+)", migration_0006().sql, flags=re.MULTILINE)
+def triggers_under_test() -> list[str]:
+    """De triggers van 0006 en 0007, elk één keer (beide maken ``id_watermarks_no_insert`` opnieuw aan)."""
+    return list(dict.fromkeys([*triggers_of(MIGRATION_NAME), *triggers_of(ROOM_PLATES_MIGRATION)]))
 
 
 def trigger_messages(conn: sqlite3.Connection) -> set[tuple[str, str]]:
-    """Elke (trigger, melding) van migratie 0006, gelezen uit de triggers zoals SQLite ze bewaart."""
+    """Elke (trigger, melding) van migratie 0006 en 0007, gelezen uit de triggers zoals SQLite ze bewaart."""
     return {
         (name, message)
-        for name in triggers_of_0006()
+        for name in triggers_under_test()
         for message in _RAISE_RE.findall(schema_sql(conn, "trigger", name))
     }
 
@@ -432,7 +472,7 @@ def free_running_step(c: sqlite3.Connection, w: SimpleNamespace) -> int:
     return rows.step(c, w.a.job, "references", scope=scope, status="running")
 
 
-#: Een nieuwe rij die elke regel van 0006 doorlaat. Extra kolommen (zoals ``id``) gaan mee.
+#: Een nieuwe rij die elke regel van 0006 en 0007 doorlaat. Extra kolommen (zoals ``id``) gaan mee.
 #: Een nieuwe productie begint in de wachtrij (migratie 0006); A heeft al een lopende, dus komt hij in C.
 #: Een nieuwe uitvoering begint als 'running' bij een stap zonder lopende uitvoering: een eigen, nieuwe stap.
 FRESH: dict[str, Callable[..., int]] = {
@@ -456,6 +496,7 @@ FRESH: dict[str, Callable[..., int]] = {
         c, w.a.project, "PROEF-NIEUW", "character", w.a.ref_image, **k
     ),
     "improvement_candidates": lambda c, w, **k: rows.improvement(c, w.a.project, **k),
+    "room_plates": lambda c, w, **k: rows.room_plate(c, "kitchen", "table", **k),
 }
 
 #: Per tabel een kolom met een standaardwaarde die de bouwer van ``FRESH`` in de eerste INSERT zet (bij een
@@ -475,6 +516,7 @@ NULL_PROBE_COLUMN = {
     "brand_masters": "rights_note",
     "project_references": "created_by",
     "improvement_candidates": "target_ref",
+    "room_plates": "rights_note",
 }
 
 #: Een bestaande rij per tabel. Waar de stand nog mag wijzigen, is het een open rij (een lopende
@@ -494,6 +536,7 @@ EXISTING: dict[str, Callable[[SimpleNamespace], int]] = {
     "brand_masters": lambda w: w.masters.released,
     "project_references": lambda w: w.a.ref,
     "improvement_candidates": lambda w: w.a.improvement,
+    "room_plates": lambda w: w.plates.released,
 }
 
 
@@ -1580,8 +1623,143 @@ def confirmed_print_spec_without_a_name_through_null(c, w):
     return lambda: write_row(c, "INSERT OR REPLACE", "print_spec_versions", print_spec(created_by=None))
 
 
+# --- migratie 0007: de kamerplaten -----------------------------------------------------------------
+
+
+@probe(
+    "room_plates_no_replace",
+    "room_plates: deze versie bestaat al; een bestaande kamerplaat kan niet worden vervangen",
+)
+def same_plate_version_again(c, w):
+    return lambda: rows.room_plate(c, "living_room", "whole", version_no=1, **w.plates.file)
+
+
+@probe("room_plates_no_replace", "room_plates: deze kamerplaat heeft al een vrijgegeven versie")
+def second_released_version_of_a_plate(c, w):
+    # Een kale INSERT van een vrijgegeven versie, zoals second_released_version_of_a_master hierboven.
+    return lambda: rows.room_plate(c, "living_room", "whole", status="released", direct=True, **w.plates.file)
+
+
+@probe(
+    "room_plates_initial_status",
+    "room_plates: een nieuwe kamerplaat begint altijd als geïmporteerd; vrijgeven of intrekken is een aparte"
+    " wijziging",
+)
+def plate_released_on_import(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "counter", status="released", direct=True)
+
+
+@probe("room_plates_one_released_on_update", "room_plates: deze kamerplaat heeft al een vrijgegeven versie")
+def release_a_second_plate_version_later(c, w):
+    return lambda: c.execute(
+        "UPDATE room_plates SET status = 'released', released_by = ?, released_at = ? WHERE id = ?",
+        (rows.TESTER, utc_now(), w.plates.imported),
+    )
+
+
+@probe(
+    "room_plates_file_immutable",
+    "room_plates: het bestand, de kamer en de herkomst van een kamerplaat liggen vast",
+)
+def move_a_plate_to_another_view(c, w):
+    return lambda: c.execute("UPDATE room_plates SET view = 'rug_close' WHERE id = ?", (w.plates.released,))
+
+
+@probe("room_plates_status_transition", "room_plates: deze statusovergang is niet toegestaan")
+def retired_plate_back_to_imported(c, w):
+    return lambda: c.execute("UPDATE room_plates SET status = 'imported' WHERE id = ?", (w.plates.retired,))
+
+
+@probe("room_plates_key_fixed", "room_plates: deze sleutel hoort al bij een andere kamer, kijkhoek of stand")
+def another_view_under_the_same_key(c, w):
+    # living + room_whole geeft dezelfde sleutel als living_room + whole: LIVING-ROOM-WHOLE-DAY.
+    return lambda: rows.room_plate(c, "living", "room_whole", **w.plates.file)
+
+
+@probe(
+    "room_plates_one_key_per_file",
+    "room_plates: dit bestand is al een andere kamerplaat; één beeld kan geen twee kamerplaten zijn",
+)
+def one_file_as_two_plates(c, w):
+    return lambda: rows.room_plate(c, "living_room", "rug_close", **w.plates.file)
+
+
+@probe(
+    "room_plates_not_a_master",
+    "room_plates: dit bestand is al een merkmaster; één beeld kan niet allebei zijn",
+)
+def brand_master_as_a_plate(c, w):
+    return lambda: rows.room_plate(c, "living_room", "rug_close", **w.masters.file)
+
+
+@probe(
+    "brand_masters_not_a_room_plate",
+    "brand_masters: dit bestand is al een kamerplaat; één beeld kan niet allebei zijn",
+)
+def plate_as_a_brand_master(c, w):
+    return lambda: rows.brand_master(c, "PROEF-NIEUW", "style_master", **w.plates.file)
+
+
+# --- migratie 0007: het gezinsportret en de opmaak van een V2-boek ---------------------------------
+
+
+@probe(
+    "project_references_family_portrait_role",
+    "project_references: het gezinsportret heeft altijd de rol character (personage)",
+)
+def family_portrait_as_an_object(c, w):
+    return lambda: rows.project_reference(c, w.a.project, "FAMILY-PORTRAIT", "object", w.a.ref_image)
+
+
+@probe(
+    "project_references_family_portrait_not_provisional",
+    "project_references: het gezinsportret wordt nooit voorlopig; een mens keurt het goed of af",
+)
+def family_portrait_accepted_for_now(c, w):
+    portrait = rows.project_reference(c, w.a.project, "FAMILY-PORTRAIT", "character", w.a.ref_image)
+    return lambda: rows.advance(c, "project_references", portrait, "provisional")
+
+
+@probe(
+    "project_references_family_portrait_human_decides",
+    "project_references: over het gezinsportret beslist alleen een mens, nooit de engine",
+)
+def family_portrait_rejected_by_the_engine(c, w):
+    portrait = rows.project_reference(c, w.a.project, "FAMILY-PORTRAIT", "character", w.a.ref_image)
+    return lambda: rows.advance(c, "project_references", portrait, "rejected", decided_by=rows.RUNNER)
+
+
+def layout(c: sqlite3.Connection, project_id: int, data: object) -> int:
+    """Een nieuwe opmaakversie met gewone SQL; ``data`` is een JSON-waarde of kant-en-klare tekst."""
+    return rows.insert(
+        c,
+        "book_layout_versions",
+        {
+            "project_id": project_id,
+            "version_no": rows.next_number(c, "book_layout_versions", "version_no", project_id=project_id),
+            "data": data if isinstance(data, str) else canonical_json(data),
+            "created_at": utc_now(),
+        },
+    )
+
+
+PORTRAIT_ELSEWHERE = "book_layout_versions: het gezinsportret hoort niet bij het project van deze opmaak"
+SEARCH_ELSEWHERE = "book_layout_versions: een scène van Zoek mee hoort niet bij het project van deze opmaak"
+
+
+@probe("book_layout_versions_same_project_v2", PORTRAIT_ELSEWHERE)
+def layout_with_the_family_portrait_of_another_project(c, w):
+    return lambda: layout(c, w.a.project, {"portrait": {"image_id": w.b.ref_image, "names": ["Mila"]}})
+
+
+@probe("book_layout_versions_same_project_v2", SEARCH_ELSEWHERE)
+def layout_that_searches_in_a_scene_of_another_project(c, w):
+    items = [{"text": "de bal", "scene_id": scene, "x": 0.5, "y": 0.5} for scene in (w.a.scene, w.b.scene)]
+    return lambda: layout(c, w.a.project, {"search": {"items": items}})
+
+
 def test_every_trigger_hit_with_own_message(world: SimpleNamespace) -> None:
-    """Elke trigger van 0006 weigert met zijn eigen melding, en zonder die trigger komt die melding niet."""
+    """Elke trigger van 0006 en 0007 weigert met zijn eigen melding, en zonder die trigger komt die melding niet."""
     problems: list[str] = []
     hit: set[tuple[str, str]] = set()
     with probing(world.backend) as conn:
@@ -1609,15 +1787,23 @@ def test_every_trigger_hit_with_own_message(world: SimpleNamespace) -> None:
     # één melding erbij, voor NULL in een kolom met een standaardwaarde, en (bevinding N3) deel 10 drie nieuwe
     # triggers met elk één melding, voor NULL bij een regel van ronde 1: 115 triggers en 206 meldingen. Dat het
     # er precies zoveel zijn als sqlite_master bevat, en dat elke melding hieronder is geraakt, blijft gelden.
-    assert len(triggers_of_0006()) == len(set(triggers_of_0006())) == 115
-    assert {trigger for trigger, _ in expected} == set(triggers_of_0006())
-    assert len(expected) == 206
+    of_0006, of_0007 = triggers_of(MIGRATION_NAME), triggers_of(ROOM_PLATES_MIGRATION)
+    assert len(of_0006) == len(set(of_0006)) == 115
+    # Migratie 0007 (ronde 5a): 11 triggers op room_plates (dezelfde 9 als op brand_masters, met _key_fixed in plaats
+    # van _role_fixed, en 2 voor "één beeld heeft één betekenis"), 1 op brand_masters, 3 voor het gezinsportret, 1 op
+    # de opmaak van een boek, en id_watermarks_no_insert opnieuw.
+    assert len(of_0007) == len(set(of_0007)) == 17
+    assert set(of_0006) & set(of_0007) == {"id_watermarks_no_insert"}
+    assert {trigger for trigger, _ in expected} == set(triggers_under_test())
+    messages_of_0007 = {(trigger, message) for trigger, message in expected if trigger in of_0007}
+    assert len(messages_of_0007) == 23
+    assert len(expected) == 206 + 23 - 1  # id_watermarks_no_insert staat in allebei
     assert sorted(trigger for trigger, message in expected if "NULL" in message) == sorted(
         [f"{table}_no_replace" for table in PRODUCTION_TABLES]
         + ["book_exports_kind_rules"]
         + [trigger for trigger, _ in ROUND_1_NULL_GUARDS.values()]
     )
-    assert sorted(name for name in triggers_of_0006() if name.endswith("_initial_status")) == sorted(
+    assert sorted(name for name in triggers_under_test() if name.endswith("_initial_status")) == sorted(
         f"{table}_initial_status" for table in taxonomy.INITIAL_STATUSES
     )
     assert sorted(expected - hit) == []  # elke melding van elke trigger is geraakt
@@ -2189,6 +2375,92 @@ def brand_master_released_without_a_moment(c, w):
     )
 
 
+@check("plate_key NOT LIKE 'MOCK%'")
+def room_plate_that_is_a_stand_in(c, w):
+    return lambda: rows.room_plate(c, "mock", "table")
+
+
+@check("plate_key = upper(plate_key)")
+def room_plate_with_a_key_in_small_letters(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", plate_key="Kitchen-Table-Day")
+
+
+@check("light IN ('day', 'evening')")
+def room_plate_at_an_unknown_moment(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", "noon")
+
+
+@check("length(trim(room)) > 0")
+def room_plate_without_a_room(c, w):
+    return lambda: rows.room_plate(c, " ", "table", plate_key="KITCHEN-TABLE-DAY")
+
+
+@check("length(trim(view)) > 0")
+def room_plate_without_a_view(c, w):
+    return lambda: rows.room_plate(c, "kitchen", " ", plate_key="KITCHEN-TABLE-DAY")
+
+
+@check("length(trim(source_note)) > 0")
+def room_plate_without_a_source(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", source_note=" ")
+
+
+@check("imported_by NOT LIKE 'engine:%'")
+def room_plate_imported_by_the_engine(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", imported_by=rows.RUNNER)
+
+
+@check("released_by NOT LIKE 'engine:%'")
+def room_plate_released_by_the_engine(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", status="released", released_by=rows.RUNNER)
+
+
+@check("status <> 'released' OR (length(trim(released_by)) > 0 AND released_at IS NOT NULL)")
+def room_plate_released_without_a_name(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", status="released", released_by=" ")
+
+
+@check("status <> 'released' OR (length(trim(released_by)) > 0 AND released_at IS NOT NULL)")
+def room_plate_released_without_a_moment(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", status="released", released_at=None)
+
+
+@check("retired_by NOT LIKE 'engine:%'")
+def room_plate_retired_by_the_engine(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", status="retired", retired_by=rows.RUNNER)
+
+
+@check("status <> 'retired' OR (length(trim(retired_by)) > 0 AND retired_at IS NOT NULL)")
+def room_plate_retired_without_a_name(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", status="retired", retired_by=" ")
+
+
+@check("status <> 'retired' OR (length(trim(retired_by)) > 0 AND retired_at IS NOT NULL)")
+def room_plate_retired_without_a_moment(c, w):
+    return lambda: rows.room_plate(c, "kitchen", "table", status="retired", retired_at=None)
+
+
+def _plate_with(column: str, value: object):
+    def build(c, w):
+        return lambda: rows.room_plate(c, "kitchen", "table", **{column: value})
+
+    build.__name__ = f"room_plate_with_{column}_{value}"
+    return build
+
+
+for _fragment, _column, _value in (
+    ("length(trim(plate_key)) > 0", "plate_key", " "),
+    ("version_no >= 1", "version_no", 0),
+    ("length(sha256) = 64", "sha256", "abc"),
+    ("byte_size > 0", "byte_size", 0),
+    ("width > 0", "width", 0),
+    ("height > 0", "height", -1),
+    ("json_valid(properties)", "properties", "{half"),
+    ("length(trim(imported_by)) > 0", "imported_by", " "),
+):
+    check(_fragment)(_plate_with(_column, _value))
+
+
 @check("ref_key NOT LIKE 'VIS-%'")
 def project_reference_named_like_a_brand_master(c, w):
     return lambda: rows.project_reference(c, w.a.project, "VIS-S01", "character", w.a.ref_image)
@@ -2260,6 +2532,54 @@ def test_checks(world: SimpleNamespace) -> None:
     assert len(CHECKS) >= 24  # de proef van het ontwerp (§16) had er 24; hier staan er meer
 
 
+def test_every_table_is_strict_and_never_reuses_an_id(world: SimpleNamespace) -> None:
+    """STRICT: in een kolom voor een getal past geen woord. Zonder STRICT neemt SQLite de breedte 'breed' gewoon aan,
+    want elke tekst telt als "groter dan 0". AUTOINCREMENT: een nummer dat ooit is uitgegeven, komt nooit terug."""
+    with probing(world.backend) as conn:
+        strict = {row["name"]: row["strict"] for row in conn.execute("PRAGMA table_list")}
+        assert [table for table in PRODUCTION_TABLES if not strict[table]] == []
+        definitions = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'").fetchall())
+        reused = [
+            table for table in PRODUCTION_TABLES
+            if not re.search(r"\bid\s+INTEGER PRIMARY KEY AUTOINCREMENT\b", definitions[table])
+        ]
+        assert reused == []
+        assert refusal(lambda: rows.room_plate(conn, "kitchen", "table", width="breed")) == (
+            "cannot store TEXT value in INTEGER column room_plates.width"
+        )
+
+
+@pytest.mark.parametrize("key", ["FAMILY-PORTRAIT", "Family-Portrait", "family-portrait"])
+def test_family_portrait_rules_hold_for_every_spelling_of_the_key(world: SimpleNamespace, key: str) -> None:
+    """De service schrijft de sleutel altijd in hoofdletters. Doet een los script dat anders, dan gelden in de
+    database dezelfde regels. En ze gaan alleen over een besluit: opbergen kan altijd."""
+    always_a_character = "project_references: het gezinsportret heeft altijd de rol character (personage)"
+    never_provisional = "project_references: het gezinsportret wordt nooit voorlopig; een mens keurt het goed of af"
+    a_human_decides = "project_references: over het gezinsportret beslist alleen een mens, nooit de engine"
+    with probing(world.backend) as conn:
+
+        def add(role: str) -> int:
+            return rows.project_reference(conn, world.a.project, key, role, world.a.ref_image)
+
+        def decide(status: str, name: str) -> str | None:
+            return refusal(lambda: rows.advance(conn, "project_references", portrait, status, decided_by=name))
+
+        assert refusal(lambda: add("object")) == always_a_character
+        portrait = add("character")
+        assert decide("provisional", rows.TESTER) == never_provisional  # ook een mens zet haar niet op voorlopig
+        assert decide("rejected", rows.RUNNER) == a_human_decides
+        name_only = "UPDATE project_references SET decided_by = ? WHERE id = ?"
+        assert refusal(lambda: conn.execute(name_only, (rows.RUNNER, portrait))) == a_human_decides
+        assert decide("rejected", rows.TESTER) is None
+        assert refusal(lambda: conn.execute(name_only, (rows.RUNNER, portrait))) == a_human_decides
+        conn.execute("UPDATE project_references SET is_archived = 1 WHERE id = ?", (portrait,))
+        # Stond de naam van de engine er bij het toevoegen al, dan telt die net zo goed.
+        signed = {"decided_by": rows.RUNNER, "decided_at": utc_now()}
+        early = rows.project_reference(conn, world.a.project, key, "character", world.a.ref_image, **signed)
+        status_only = "UPDATE project_references SET status = 'rejected' WHERE id = ?"
+        assert refusal(lambda: conn.execute(status_only, (early,))) == a_human_decides
+
+
 # ----------------------------------------------------------------------------
 # Het schema tegen de taxonomie
 # ----------------------------------------------------------------------------
@@ -2317,6 +2637,8 @@ def test_taxonomy_mirrors_checks(backend: Backend) -> None:
         ("improvement_candidates", "target_kind"): t.IMPROVEMENT_TARGETS,
         ("improvement_candidates", "basis"): t.EVIDENCE_BASES,
         ("improvement_candidates", "status"): t.IMPROVEMENT_STATUSES,
+        ("room_plates", "light"): t.ROOM_PLATE_LIGHTS,
+        ("room_plates", "status"): t.MASTER_STATUSES,
     }
     with closing(backend.db.connect()) as conn:
         mismatches = {
@@ -2369,6 +2691,7 @@ def test_taxonomy_mirrors_checks(backend: Backend) -> None:
             "brand_masters_status_transition": (t.MASTER_STATUSES, t.MASTER_TRANSITIONS),
             "project_references_status_transition": (t.REFERENCE_STATUSES, t.REFERENCE_TRANSITIONS),
             "improvement_candidates_status_transition": (t.IMPROVEMENT_STATUSES, t.IMPROVEMENT_TRANSITIONS),
+            "room_plates_status_transition": (t.MASTER_STATUSES, t.MASTER_TRANSITIONS),
         }
         for trigger, (statuses, transitions) in machines.items():
             assert sorted(transitions) == sorted(statuses), trigger  # elke status staat erin, ook een eindtoestand
@@ -2386,6 +2709,7 @@ def test_taxonomy_mirrors_checks(backend: Backend) -> None:
             "brand_masters": t.MASTER_STATUSES,
             "project_references": t.REFERENCE_STATUSES,
             "improvement_candidates": t.IMPROVEMENT_STATUSES,
+            "room_plates": t.MASTER_STATUSES,
         }
         assert list(t.INITIAL_STATUSES) == list(statuses_of)
         for table, initial in t.INITIAL_STATUSES.items():
@@ -2395,7 +2719,7 @@ def test_taxonomy_mirrors_checks(backend: Backend) -> None:
             (default,) = [row[4] for row in conn.execute(f"PRAGMA table_info({table})") if row[1] == "status"]
             assert default == f"'{initial}'", table
         # Elke tabel met een statuskolom heeft een begintoestand, behalve de tabellen van 0001 tot en met 0005:
-        # die blijven zoals ronde 1 ze maakte (de herstelronde van S0 gaat alleen over 0006).
+        # die blijven zoals ronde 1 ze maakte (de herstelronde van S0 gaat alleen over 0006; 0007 volgt haar).
         with_status = {
             name
             for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -2442,6 +2766,8 @@ def test_taxonomy_has_the_keys_of_the_design() -> None:
         "cover_choice",
         "system",
     ]
+    # De stand van een kamerplaat (ontwerp §17.5); de sleutel van een plaat eindigt daarop.
+    assert list(t.ROOM_PLATE_LIGHTS) == ["day", "evening"]
     # Standaard V2 (ontwerp §17.6): de kamerplaat als basis voorop, daarna het gezinsportret.
     assert list(t.PROMPT_REFERENCE_ROLES) == [
         "ROOM_PLATE",
@@ -2489,8 +2815,12 @@ def test_taxonomy_has_the_keys_of_the_design() -> None:
         "improvement.archived",
         "book.reviewed",
         "book.output_exported",
+        # Standaard V2 (ontwerp §17.5): de kamerplaten.
+        "room_plate.imported",
+        "room_plate.released",
+        "room_plate.retired",
     }
-    assert len(new_events) == 34
+    assert len(new_events) == 37
     assert new_events <= set(t.EVENT_LABELS)
     # Elke sleutel heeft een Nederlands label, en geen label is leeg.
     for name in (
@@ -2525,6 +2855,7 @@ def test_taxonomy_has_the_keys_of_the_design() -> None:
         "CHANGE_KINDS",
         "MASTER_ROLES",
         "MASTER_STATUSES",
+        "ROOM_PLATE_LIGHTS",
         "REFERENCE_ROLES",
         "PROMPT_REFERENCE_ROLES",
         "REFERENCE_STATUSES",
@@ -2664,6 +2995,25 @@ def test_status_transitions_follow_the_taxonomy(world: SimpleNamespace) -> None:
                         lambda: conn.execute(sql, (new, rows.TESTER, utc_now(), evidence, candidate)),
                     )
 
+        for old in t.MASTER_STATUSES:  # een kamerplaat heeft dezelfde statussen en overgangen als een merkmaster
+            for new in t.MASTER_STATUSES:
+                if new == old:
+                    continue
+                with undone(conn):
+                    plate = rows.room_plate(conn, "kitchen", "table", status=old)
+                    sql = (
+                        "UPDATE room_plates SET status = ?, released_by = ?, released_at = ?, retired_by = ?,"
+                        " retired_at = ? WHERE id = ?"
+                    )
+                    now = utc_now()
+                    attempt(
+                        "room_plates",
+                        old,
+                        new,
+                        new in t.MASTER_TRANSITIONS[old],
+                        lambda: conn.execute(sql, (new, rows.TESTER, now, rows.TESTER, now, plate)),
+                    )
+
     assert problems == []
     machines = (
         (t.JOB_STATUSES, t.JOB_TRANSITIONS),
@@ -2671,11 +3021,12 @@ def test_status_transitions_follow_the_taxonomy(world: SimpleNamespace) -> None:
         (t.MASTER_STATUSES, t.MASTER_TRANSITIONS),
         (t.REFERENCE_STATUSES, t.REFERENCE_TRANSITIONS),
         (t.IMPROVEMENT_STATUSES, t.IMPROVEMENT_TRANSITIONS),
+        (t.MASTER_STATUSES, t.MASTER_TRANSITIONS),
     )
     allowed = sum(len(targets) for _, transitions in machines for targets in transitions.values())
     pairs = sum(len(statuses) * (len(statuses) - 1) for statuses, _ in machines)
-    # 20 + 21 + 3 + 6 + 5 toegestane overgangen (productie, stap, master, referentie, verbetering).
-    assert (len(outcome["lukte"]), len(outcome["geweigerd"])) == (allowed, pairs - allowed) == (55, 103)
+    # 20 + 21 + 3 + 6 + 5 + 3 toegestane overgangen (productie, stap, master, referentie, verbetering, kamerplaat).
+    assert (len(outcome["lukte"]), len(outcome["geweigerd"])) == (allowed, pairs - allowed) == (58, 106)
 
 
 # ----------------------------------------------------------------------------
@@ -2691,6 +3042,7 @@ STATUSES: dict[str, dict[str, str]] = {
     "brand_masters": taxonomy.MASTER_STATUSES,
     "project_references": taxonomy.REFERENCE_STATUSES,
     "improvement_candidates": taxonomy.IMPROVEMENT_STATUSES,
+    "room_plates": taxonomy.MASTER_STATUSES,
 }
 
 
@@ -2699,7 +3051,7 @@ def inserted_as(c: sqlite3.Connection, w: SimpleNamespace, table: str, status: s
 
     Een productie in C (daar loopt niets), een stap in de geannuleerde productie van A (zoals in F1), een
     uitvoering bij een lopende stap zonder lopende uitvoering, een aanroep in de lopende uitvoering van A,
-    en een master, referentie en verbeterkandidaat met een eigen, nieuwe sleutel.
+    en een master, referentie, verbeterkandidaat en kamerplaat met een eigen, nieuwe sleutel.
     """
     if table == "production_jobs":
         return rows.job(c, w.c.project, _submission_of(c, w.c.project), status=status, direct=True)
@@ -2715,6 +3067,8 @@ def inserted_as(c: sqlite3.Connection, w: SimpleNamespace, table: str, status: s
         return rows.project_reference(
             c, w.a.project, "PROEF-BEGIN", "character", w.a.ref_image, status=status, direct=True
         )
+    if table == "room_plates":
+        return rows.room_plate(c, "kitchen", "table", status=status, direct=True)
     assert table == "improvement_candidates", table
     return rows.improvement(c, w.a.project, status=status, direct=True)
 
@@ -2725,7 +3079,7 @@ def test_every_new_row_starts_in_the_initial_state(world: SimpleNamespace) -> No
     Per tabel en per latere status een kale INSERT die verder elke regel doorstaat: de database weigert hem
     met de eigen melding van de begintoestand. Haal je die ene trigger binnen de proef weg, dan neemt de
     database precies dezelfde rij wél aan: alleen de begintoestand hield hem tegen. Zo lag het vóór de
-    herstelronde (53a8b2b) bij alle zeven tabellen. In de begintoestand lukt dezelfde INSERT gewoon.
+    herstelronde (53a8b2b) bij alle zeven tabellen van 0006. In de begintoestand lukt dezelfde INSERT gewoon.
     """
     w = world
     problems: list[str] = []
@@ -2755,7 +3109,7 @@ def test_every_new_row_starts_in_the_initial_state(world: SimpleNamespace) -> No
                     if got is not None:
                         problems.append(f"{table} als {status}: ook zonder {trigger} geweigerd ({got})")
     assert problems == []
-    assert refused_count == sum(len(statuses) - 1 for statuses in STATUSES.values()) == 32
+    assert refused_count == sum(len(statuses) - 1 for statuses in STATUSES.values()) == 34
 
 
 def test_no_work_in_a_production_that_does_not_run(world: SimpleNamespace) -> None:
@@ -2899,6 +3253,18 @@ OTHER_KEYS: dict[str, list[tuple[Callable[[SimpleNamespace], int], dict[str, obj
             "project_references: deze versie bestaat al; een bestaande referentie kan niet worden vervangen",
         )
     ],
+    "room_plates": [
+        (
+            lambda w: w.plates.imported,
+            {},
+            "room_plates: deze versie bestaat al; een bestaande kamerplaat kan niet worden vervangen",
+        ),
+        (
+            lambda w: w.plates.released,
+            {"version_no": NEXT},
+            "room_plates: deze kamerplaat heeft al een vrijgegeven versie",
+        ),
+    ],
 }
 
 
@@ -2984,6 +3350,17 @@ def test_history_tables_guarded(world: SimpleNamespace) -> None:
                     "UPDATE OR REPLACE artifacts SET version_no = 1 WHERE id = ?",
                     (w.a.decision,),
                     "artifacts: versies zijn onveranderlijk",
+                ),
+                (
+                    "UPDATE OR REPLACE room_plates SET status = 'released', released_by = ?, released_at = ?"
+                    " WHERE id = ?",
+                    (rows.TESTER, now, w.plates.imported),
+                    "room_plates: deze kamerplaat heeft al een vrijgegeven versie",
+                ),
+                (
+                    "UPDATE OR REPLACE room_plates SET version_no = 1 WHERE id = ?",
+                    (w.plates.imported,),
+                    "room_plates: het bestand, de kamer en de herkomst van een kamerplaat liggen vast",
                 ),
             ]
             for sql, params, message in updates:
@@ -3103,7 +3480,7 @@ DEFAULT_BREAKS_A_CHECK = {("qa_labels", "description")}
 
 
 def test_null_in_a_column_with_a_default_is_refused(world: SimpleNamespace) -> None:
-    """Bevinding N1, voor elke kolom met een standaardwaarde van elke nieuwe tabel (87 kolommen).
+    """Bevinding N1, voor elke kolom met een standaardwaarde van elke nieuwe tabel (94 kolommen; 0007 voegt er 7 toe).
 
     Per kolom een nieuwe, verder geldige rij met NULL in die kolom, met een gewone INSERT en met INSERT OR
     REPLACE, op een verbinding van de applicatie en op een kale verbinding: de database weigert met de melding
@@ -3144,7 +3521,7 @@ def test_null_in_a_column_with_a_default_is_refused(world: SimpleNamespace) -> N
                                 breaks_a_check.add((table, column))
                         checked += 1
     assert breaks_a_check == DEFAULT_BREAKS_A_CHECK
-    assert checked == 2 * 2 * 87
+    assert checked == 2 * 2 * 94
 
 
 def _null_attacks(conn: sqlite3.Connection, w: SimpleNamespace) -> list[tuple[str, int, dict[str, object]]]:
@@ -3374,6 +3751,8 @@ def row_in_status(conn: sqlite3.Connection, w: SimpleNamespace, table: str, stat
         return rows.brand_master(conn, "PROEF-NUL", "style_master", status=status, **w.masters.file)
     if table == "project_references":
         return rows.project_reference(conn, w.a.project, "PROEF-NUL", "character", w.a.ref_image, status=status)
+    if table == "room_plates":
+        return rows.room_plate(conn, "kitchen", "table", status=status)
     assert table == "improvement_candidates", table
     return rows.improvement(conn, w.a.project, status=status)
 
@@ -3385,6 +3764,7 @@ TRANSITIONS = {
     "brand_masters": taxonomy.MASTER_TRANSITIONS,
     "project_references": taxonomy.REFERENCE_TRANSITIONS,
     "improvement_candidates": taxonomy.IMPROVEMENT_TRANSITIONS,
+    "room_plates": taxonomy.MASTER_TRANSITIONS,
 }
 
 
@@ -3420,8 +3800,9 @@ def test_a_status_cannot_become_null(world: SimpleNamespace) -> None:
                                 problems.append(f"{where}: {got!r}, nu {now!r}")
                         assert table_rows(conn, table) == before, (connect.__name__, table, status)
     assert problems == []
-    # Twee verbindingen, twee opdrachten, 28 statussen (productie 9, stap 8, master 3, referentie 4, verbetering 4).
-    assert refused == 2 * 2 * sum(len(STATUSES[table]) for table in TRANSITIONS) == 112
+    # Twee verbindingen, twee opdrachten, 31 statussen (productie 9, stap 8, master 3, referentie 4, verbetering 4,
+    # kamerplaat 3).
+    assert refused == 2 * 2 * sum(len(STATUSES[table]) for table in TRANSITIONS) == 124
 
 
 def test_without_the_null_rule_a_status_went_back_to_the_start(world: SimpleNamespace) -> None:
@@ -3430,8 +3811,8 @@ def test_without_the_null_rule_a_status_went_back_to_the_start(world: SimpleName
 
     Binnen de proef gaat die regel weg, zoals vóór deze herstelronde. Dan glipt UPDATE OR REPLACE ... SET status
     = NULL door bij elke status waar een overgang uit vertrekt (behalve waar de begintoestand een CHECK breekt),
-    en staat de rij daarna in de begintoestand. Bij zes daarvan is dat geen toegestane overgang: precies wat de
-    controle vond.
+    en staat de rij daarna in de begintoestand. Bij zeven daarvan is dat geen toegestane overgang: de zes die de
+    controle vond, en een vrijgegeven kamerplaat (0007).
     """
     w = world
     slipped: set[tuple[str, str]] = set()
@@ -3475,13 +3856,14 @@ def test_without_the_null_rule_a_status_went_back_to_the_start(world: SimpleName
         ("brand_masters", "released"),
         ("project_references", "provisional"),
         ("project_references", "approved"),
+        ("room_plates", "released"),
     }
 
 
 #: Per verbinding: elke status van elke tabel met een statusmachine, maal de kolommen met een standaardwaarde
 #: van die tabel (productie 9 x 6, stap 8 x 5, uitvoering 6 x 6, aanroep 5 x 24, master 3 x 7,
-#: referentie 4 x 7, verbeterkandidaat 4 x 8).
-COMBINATIONS_PER_CONNECTION = 331
+#: referentie 4 x 7, verbeterkandidaat 4 x 8, kamerplaat 3 x 7).
+COMBINATIONS_PER_CONNECTION = 352
 
 
 def test_update_or_replace_with_null_writes_only_what_the_default_would(world: SimpleNamespace) -> None:
@@ -3590,8 +3972,8 @@ def test_every_trigger_sees_what_is_written(backend: Backend) -> None:
             assert set(columns) <= set(defaulted_columns(conn, table)), trigger
         read: dict[tuple[str, str], set[str]] = {}
         triggers = conn.execute("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall()
-        # Alle triggers van de database, niet alleen die van 0006: ook die van ronde 1 op haar eigen tabellen.
-        assert {name for name, _, _ in triggers} > set(triggers_of_0006())
+        # Alle triggers van de database, niet alleen die van 0006 en 0007: ook die van ronde 1 op haar eigen tabellen.
+        assert {name for name, _, _ in triggers} > set(triggers_under_test())
         assert {"projects", "scenes", "images", "prompt_versions", "print_spec_versions", "export_attempts"} <= {
             table for _, table, _ in triggers
         }
@@ -3641,12 +4023,14 @@ def test_every_trigger_sees_what_is_written(backend: Backend) -> None:
         ("INSERT", "brand_masters"): {"status"},
         ("INSERT", "project_references"): {"status"},
         ("INSERT", "improvement_candidates"): {"status"},
+        ("INSERT", "room_plates"): {"status"},
         ("INSERT", "book_exports"): {"kind", "fingerprint"},
         ("UPDATE", "production_jobs"): {"status"},
         ("UPDATE", "production_steps"): {"status"},
         ("UPDATE", "brand_masters"): {"status"},
         ("UPDATE", "project_references"): {"status"},
         ("UPDATE", "improvement_candidates"): {"status"},
+        ("UPDATE", "room_plates"): {"status"},
     }
 
 
@@ -3987,6 +4371,7 @@ def test_a_locked_project_keeps_only_the_production_history_open(world: SimpleNa
         rows.book_review(conn, a.project, "approved", a.fingerprint)
         rows.improvement(conn, a.project)
         rows.brand_master(conn, "PROEF-NA-AFRONDEN", "style_master", **world.masters.file)
+        rows.room_plate(conn, "kitchen", "table", status="released")
         conn.execute("UPDATE step_runs SET status = 'succeeded', finished_at = ? WHERE id = ?", (utc_now(), a.run))
 
 
@@ -4006,7 +4391,7 @@ def assert_whole(backend: Backend) -> None:
 def test_integrity_and_foreign_keys(tmp_path: Path, world: SimpleNamespace) -> None:
     """Een nieuwe database en een gevulde database: heel, verwijzingen kloppen, ``check_integrity`` is leeg."""
     fresh = Backend(tmp_path / "nieuw")
-    assert fresh.db.schema_version() == len(db_module.load_migrations()) >= 6
+    assert fresh.db.schema_version() == len(db_module.load_migrations()) >= 7
     assert_whole(fresh)
     with closing(fresh.db.connect()) as conn:
         assert {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in PRODUCTION_TABLES} == (
@@ -4022,14 +4407,15 @@ def test_integrity_and_foreign_keys(tmp_path: Path, world: SimpleNamespace) -> N
     assert all(counts.values()), counts  # de controles hierboven liepen ook over rijen in elke nieuwe tabel
 
 
-def test_migrations_before_0006_are_unchanged() -> None:
-    """Een toegepaste migratie wordt nooit aangepast; 0006 is de eerstvolgende in de rij."""
+def test_applied_migrations_are_unchanged() -> None:
+    """Een toegepaste migratie wordt nooit aangepast; de kamerplaten (0007) komen na de productie-engine (0006)."""
     migrations = db_module.load_migrations()
-    texts = {migration.name: migration.sql.replace("\r\n", "\n") for migration in migrations[:5]}
+    texts = {migration.name: migration.sql.replace("\r\n", "\n") for migration in migrations[:6]}
     assert {name: sha256_text(text) for name, text in texts.items()} == EARLIER_MIGRATIONS
     assert migrations[5].name == MIGRATION_NAME
+    assert (migrations[6].version, migrations[6].name) == (7, ROOM_PLATES_MIGRATION)
     # 105 uit bijlage A + 7 voor de begintoestand (herstel F1/F2) + 3 in deel 10 tegen NULL bij ronde 1 (herstel N3)
-    assert len(triggers_of_0006()) == 115
+    assert len(triggers_of(MIGRATION_NAME)) == 115
 
 
 def dump(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
@@ -4043,7 +4429,7 @@ def dump(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
 
 
 def test_migration_0006_applies_to_a_database_of_round_1(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Een database van ronde 1 (schema 5) met een geëxporteerd boek: 0006 voegt alleen toe en het boek blijft."""
+    """Een database van ronde 1 (schema 5) met een geëxporteerd boek: 0006 en 0007 voegen alleen iets toe."""
     migrations = db_module.load_migrations()
     monkeypatch.setattr(db_module, "load_migrations", lambda: migrations[:5])
     old = Backend(data_dir)
@@ -4066,7 +4452,7 @@ def test_migration_0006_applies_to_a_database_of_round_1(data_dir: Path, monkeyp
         after = dump(conn)
     assert [row[1] for row in after.pop("schema_migrations")] == list(range(1, len(migrations) + 1))
     before.pop("schema_migrations")
-    # Nieuw: veertien lege tabellen met elk een regel in de hulptabel van de bewaking.
+    # Nieuw: vijftien lege tabellen met elk een regel in de hulptabel van de bewaking.
     assert {table: after.pop(table) for table in PRODUCTION_TABLES} == dict.fromkeys(PRODUCTION_TABLES, [])
     watermarks_before, watermarks_after = before.pop("id_watermarks"), after.pop("id_watermarks")
     assert watermarks_after[: len(watermarks_before)] == watermarks_before
@@ -4082,6 +4468,68 @@ def test_migration_0006_applies_to_a_database_of_round_1(data_dir: Path, monkeyp
     assert new.books.read_export(exported, "interior").startswith(b"%PDF-")
     second = core_export(new, project.id)
     assert (second.kind, second.id > first.id) == ("final", True)
+    assert new.check_integrity() == []
+
+
+def test_migration_0007_applies_to_a_database_of_round_4(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Een database van ronde 4 (schema 6) met een gevulde productie en een boek: 0007 voegt alleen een lege tabel toe.
+
+    Ook een referentie die toevallig al FAMILY-PORTRAIT heette (vóór 0007 was dat een gewone sleutel, met elke rol en
+    ook 'voorlopig') blijft precies zoals ze was. Pas haar volgende besluit volgt de nieuwe regel: alleen een mens.
+    """
+    migrations = db_module.load_migrations()
+    monkeypatch.setattr(db_module, "load_migrations", lambda: migrations[:6])
+    old = Backend(data_dir)
+    assert old.db.schema_version() == 6
+    world = build_world(old, with_plates=False)
+    book = old.projects.create("Lucas en de regenboog", "Fictief testproject")
+    make_book(old, book, ("spread", "page"))
+    first = core_export(old, book.id)
+    with old.db.write() as conn:
+        portrait = rows.project_reference(
+            conn, world.a.project, "FAMILY-PORTRAIT", "object", world.a.ref_image, status="provisional"
+        )
+    assert old.check_integrity() == []
+    with closing(sqlite3.connect(old.db.path)) as conn:
+        before = dump(conn)
+
+    monkeypatch.setattr(db_module, "load_migrations", lambda: migrations)
+    new = Backend(data_dir)
+    assert new.db.schema_version() == len(migrations)
+    assert (data_dir / "kinderboek.voor-migratie-0007.db").is_file()  # de kopie van vóór de migratie
+    assert_whole(new)
+    with closing(sqlite3.connect(new.db.path)) as conn:
+        after = dump(conn)
+    assert [row[1] for row in after.pop("schema_migrations")] == list(range(1, len(migrations) + 1))
+    before.pop("schema_migrations")
+    # Nieuw: één lege tabel, met haar regel in de hulptabel van de bewaking.
+    assert after.pop("room_plates") == []
+    watermarks_before, watermarks_after = before.pop("id_watermarks"), after.pop("id_watermarks")
+    assert watermarks_after[: len(watermarks_before)] == watermarks_before
+    assert [row[1:] for row in watermarks_after[len(watermarks_before) :]] == [("room_plates", 0)]
+    assert after == before  # verder is geen rij gewijzigd of verdwenen
+    assert all(before[table] for table in PRODUCTION_TABLES if table != "room_plates")  # en er stond echt iets in
+
+    # Wat er al stond, werkt door: het boek, de productie en de merkmasters; en een kamerplaat kan er nu bij.
+    exported = new.books.get_export(first.id)
+    assert new.books.read_export(exported, "interior").startswith(b"%PDF-")
+    second = core_export(new, book.id)
+    assert (second.kind, second.id > first.id) == ("final", True)
+    # Opbergen en terugzetten is geen besluit: dat kan nog gewoon, ook al staat er 'voorlopig, door de engine' bij.
+    for archived in (True, False):
+        assert new.references.set_reference_archived(portrait, archived, actor=rows.TESTER).is_archived is archived
+    with probing(new) as conn:
+        rows.call(conn, world.a.run, role="na-de-migratie")
+        assert refusal(lambda: rows.room_plate(conn, "living_room", "whole", **world.masters.file)) == (
+            "room_plates: dit bestand is al een merkmaster; één beeld kan niet allebei zijn"
+        )
+        assert rows.room_plate(conn, "living_room", "whole", status="released") == 1
+        decide = "UPDATE project_references SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ?"
+        with undone(conn):
+            assert refusal(lambda: conn.execute(decide, (rows.RUNNER, utc_now(), portrait))) == (
+                "project_references: over het gezinsportret beslist alleen een mens, nooit de engine"
+            )
+        conn.execute(decide, (rows.TESTER, utc_now(), portrait))
     assert new.check_integrity() == []
 
 
