@@ -1,0 +1,11 @@
+- 'Never on top of a rejected picture': after a failed attempt compare the request of the next one: same base, same mask, no rejected picture among the references, all found errors as instructions, most serious first.
+- Pasting: change one pixel outside the area in a copy of the stored picture and prove that every later check sees it; the stored picture is the pasted one, never the raw answer.
+- A stale manifest (room plate replaced, zones changed) costs no paid call and sends only that scope back.
+- Three attempts, then blocked; retry, accept_findings and brief_change each do what §18.9 point 6 and §6.8 say; an accepted finding selects the rejected attempt without a call and without new results; a critical finding can only be waived as a false alarm.
+- New wording of a plate: zero new pictures, two new readings; only a real 'no' starts an attempt. New title: nothing for the plates. A second run: nothing at all.
+- Resume at every point of §6.5: one picture per call, no double payment, no double findings.
+- comparative_qa: 'unknown' is no; a send-back touches only prompt_compile of the named scenes; the rounds are limited; two scenes in the same room are not reported as duplicates because of the room; the cover and the portrait are in the comparison; the portrait is never sent back.
+- No total score, no weighing, no 'best of three': the first attempt without a blocking finding; search the code for sums of findings.
+- A check that could not run never leads to a chosen picture; a picture without a verdict is never chosen.
+- The gate of round 5a: every chosen plate and the portrait have a verdict 'approved' of the newest run and are accepted by core.books.review_findings; a comparative reject reopens it.
+- A whole mock production at a small size and one at print size (4K): run time, memory, disk use; look at the eight plates and the cover.

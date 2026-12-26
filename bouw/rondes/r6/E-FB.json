@@ -5,16 +5,22 @@
  "depends_on": [
   "L2",
   "CTX",
-  "C1"
+  "C1",
+  "EF",
+  "O1",
+  "V2-STD",
+  "E-VIS1",
+  "E-BOOK (alleen de vorm van review_package; zelfde ronde, nepdeel volgens §9.4)"
  ],
  "files_owned": [
   "src/kinderboek/engine/feedback.py",
   "src/kinderboek/core/improvements.py",
+  "src/kinderboek/core/backend.py (alleen de service aansluiten)",
   "tests/test_feedback.py",
   "tests/test_improvements.py"
  ],
  "migration": "none",
- "design_sections": "§2.3, §3.7, §4.2 (improvements), §4.9 (E-FB), §5.9, §6.2.",
+ "design_sections": "§18.1, §18.6, §18.7, §18.12-18.15, §2.3, §3.7, §4.2 (improvements), §4.9 (E-FB), §5.9, §6.2.",
  "delivers": "`FEEDBACK_STEP`, `analyse_feedback`, `revision_plan`, `mock_classify`; `ImprovementService`.",
- "acceptance": "`test_feedback.py::test_text_comment_goes_through_manuscript`, `::test_image_comment_only_that_scope`, `::test_cover_choice_routes_layout`, `::test_system_comment_is_candidate_not_change`, `::test_minimal_stale_set`, `::test_inputs_pinned_to_reviewed_versions`, `::test_every_item_classified`, `::test_scene_comment_swapping_character_changes_brief`, `::test_doubt_takes_heaviest_route`, `::test_replaces_previous_correction`; `test_improvements.py::test_propose_idempotent`, `::test_release_needs_human_and_evidence`, `::test_engine_cannot_decide`."
+ "acceptance": "`test_feedback.py::test_every_item_classified`, `::test_text_comment_goes_through_manuscript`, `::test_image_comment_only_that_scope`, `::test_scene_comment_swapping_character_changes_brief`, `::test_room_of_one_plate_may_change_after_comment`, `::test_comment_about_the_room_itself_is_system`, `::test_cover_choice_routes_layout`, `::test_search_talk_colophon_dedication_route_layout`, `::test_portrait_route_only_when_explicit`, `::test_portrait_route_repaints_after_human_approval`, `::test_doubt_takes_heaviest_route_except_portrait`, `::test_message_names_number_of_new_pictures`, `::test_human_words_kept_literally_and_never_an_instruction`, `::test_minimal_stale_set[...]` (elke route), `::test_inputs_pinned_to_reviewed_versions`, `::test_replaces_previous_correction`, `::test_system_comment_is_candidate_not_change`, `::test_missed_error_becomes_candidate_question`; `test_improvements.py::test_propose_idempotent`, `::test_release_needs_human_and_evidence`, `::test_engine_cannot_decide`, `::test_transitions_of_design`."
 }

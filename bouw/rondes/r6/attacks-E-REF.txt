@@ -1,0 +1,10 @@
+- The engine never approves and never touches a master or a room plate: search the code and try it through every function of the package; a stand-in never carries the name VIS-S02, VIS-L02 or a plate_key without MOCK-.
+- Live without a released master, without a released room plate, with a room plate whose file is damaged: blocked master_missing before any paid call, with the exact names; the paper plate is always available.
+- The wait for a human: in mock AND in live-like mode the job ends in needs_input with exactly the status_detail of §18.8; the next runner pass asks nothing again; approve finishes without a call; change with a note gives a new attempt with that note as an English instruction and never one Dutch word in the prompt; change_refs repaints only that object and after it the portrait; three attempts per window.
+- paint_image is the only place that sends a base and a mask: search for others. Answers of a wrong ratio, too small, empty, not an image, bigger than asked: usable False or a clear error, never a crash; the raw answer is never an image of the project unless the design says so (§18.9 point 3); changed_outside is 0 for everything that is stored as pasted.
+- No double import: interrupt after the call, after the import and after the results; run again: one picture per call.
+- Invalidation: approving the portrait repaints no object; a changed object makes the portrait stale; a changed outfit makes the portrait stale and not the objects; a new intake version with the same content repaints nothing.
+- The order from left to right and names[]: one person, three persons, two mothers, grandfather without a pet, pet only, baby born, toy with and without a name, two people with the same name; plan, prompt, check and names agree.
+- A rejected reference is never used again as an example anywhere (search the manifests of the next attempts).
+- The findings of the checks are recorded per attempt with corrections; a rejection by a human is not undone by the engine.
+- Look at the portrait and the objects of three families in mock and describe them.

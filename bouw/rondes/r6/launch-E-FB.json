@@ -1,0 +1,13 @@
+{
+ "package_id": "E-FB",
+ "package_file": "bouw/rondes/r6/E-FB.json",
+ "worktree": "<WERKMAP>/wt/r6-e-fb",
+ "branch": "wt/r6-e-fb",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r6/stand.txt",
+ "extra_file": "bouw/rondes/r6/extra-E-FB.txt",
+ "extra_attacks_file": "bouw/rondes/r6/attacks-E-FB.txt",
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}

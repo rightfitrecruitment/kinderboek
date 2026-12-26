@@ -1,22 +1,30 @@
 {
  "id": "E-STORY2",
- "title": "Verhaalidee, schrijven, beoordelen, herzien",
+ "title": "Verhaalkaarten, schrijven, vijf controles, herzien",
  "round": 6,
  "depends_on": [
   "CTX",
   "ST",
   "SV1",
-  "E-STORY1"
+  "EF",
+  "V2-BEELD",
+  "E-IN",
+  "E-STORY1",
+  "E-BRIEF (alleen de vorm van story_brief; zelfde ronde, nepdeel volgens §9.4)"
  ],
  "files_owned": [
   "src/kinderboek/engine/story.py",
-  "src/kinderboek/engine/standards/data/writer_instructions@1.0.json",
-  "src/kinderboek/engine/standards/data/reviewer_instructions@1.0.json",
-  "src/kinderboek/engine/standards/data/story_concept@1.0.json",
-  "tests/test_story.py"
+  "src/kinderboek/engine/standards/data/story_concept@1.1.json",
+  "src/kinderboek/engine/standards/data/writer_instructions@1.1.json",
+  "src/kinderboek/engine/standards/data/reviewer_instructions@1.1.json",
+  "src/kinderboek/services/faults.py (alleen no_laughs, invented_fact, part_missing en weak_cards)",
+  "src/kinderboek/services/mock.py (alleen voor die vier fouten)",
+  "tests/test_story_cards.py",
+  "tests/test_story.py",
+  "de bestaande tests van faults en mock, alleen uitbreiden"
  ],
  "migration": "none",
- "design_sections": "§2.3, §4.9 (E-STORY2), §5.2, §8.2, spec 02 §2, §7-§8.",
- "delivers": "`CONCEPT_STEP`, `MANUSCRIPT_STEP`, `writer_request`, `reviewer_request`, `mock_concept`, `mock_write`, `mock_review`.",
- "acceptance": "`test_story.py::test_reviewer_sees_no_writer_self_assessment_or_concept`, `::test_mock_write_fixed_form_confirmed_facts_only`, `::test_revision_changes_only_scoped_spreads`, `::test_editorial_fail_revision_then_pass`, `::test_max_versions_then_editorial_not_passed`, `::test_technical_failure_not_an_attempt`, `::test_quote_must_be_in_text`, `::test_text_feedback_from_revision_plan`, `::test_requests_carry_usage_route`, `::test_reveal_violation_is_h3_blocker`, `::test_previous_findings_second_round`, `::test_live_like_writer_revision_outside_scope_is_failed_attempt`."
+ "design_sections": "§18.1, §18.4, §18.5, §18.13-18.15, §17.4 (`choose_views`), §2.3, §4.9 (E-STORY2), §5.2, §6.2, §6.8, §8.2, spec 02 §2, §7-§8 (voor zover hoofdstuk 18 niets anders zegt).",
+ "delivers": "`CONCEPT_STEP`, `MANUSCRIPT_STEP`, `cards_request`, `card_problems`, `choose_card_request`, `writer_request`, `facts_request`, `fresh_request`, `theme_request`, `followup_request`, `mock_concept`, `mock_choice`, `mock_write`, `mock_review`.",
+ "acceptance": "`test_story_cards.py::test_three_cards_in_one_question`, `::test_card_problem[...]` (elke regel van §18.4 een eigen geval), `::test_bad_card_gets_one_new_chance_with_reasons`, `::test_reader_does_not_hear_what_code_found`, `::test_unknown_drops_the_card`, `::test_no_card_left_blocks_after_one_new_question`, `::test_plates_fixed_by_choose_views`, `::test_available_plates_not_in_inputs`, `::test_live_without_room_plates_blocks_before_paid_call`, `::test_similarity_is_code_only_and_signal_in_mock`, `::test_no_other_family_in_any_request`, `::test_mock_bank_all_routes_and_families`; `test_story.py::test_fresh_reader_gets_title_text_and_age_only`, `::test_no_reader_hears_of_versions_or_other_readers`, `::test_followup_only_after_independent_readings`, `::test_all_checks_every_round`, `::test_straight_quotes_become_curly_before_saving`, `::test_writer_cannot_change_plate_fields`, `::test_revision_changes_only_scoped_spreads`, `::test_live_like_revision_outside_scope_is_failed_attempt`, `::test_three_versions_then_editorial_not_passed`, `::test_theme_doubt_only_needs_human_decision`, `::test_technical_failure_is_not_a_version`, `::test_quote_must_be_in_text`, `::test_requests_carry_the_route`, `::test_reveal_violation_is_blocker`, `::test_text_feedback_from_revision_plan_is_data`, `::test_resume_asks_nothing_twice`, `::test_mock_text_passes_the_real_checks` (zes gezinnen en vijf routes), `::test_each_scripted_fault_fails_one_check`; in de bestaande tests van de scriptfouten: de vier nieuwe soorten."
 }

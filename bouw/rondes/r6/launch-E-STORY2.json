@@ -1,0 +1,23 @@
+{
+ "package_id": "E-STORY2",
+ "package_file": "bouw/rondes/r6/E-STORY2.json",
+ "worktree": "<WERKMAP>/wt/r6-e-story2",
+ "branch": "wt/r6-e-story2",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r6/stand.txt",
+ "extra_file": "bouw/rondes/r6/extra-E-STORY2.txt",
+ "extra_attacks_file": "bouw/rondes/r6/attacks-E-STORY2.txt",
+ "parts": [
+  {
+   "name": "verhaalkaart",
+   "focus": "the STORY CARD: CONCEPT_STEP, cards_request, card_problems, choose_card_request, mock_concept, mock_choice in src/kinderboek/engine/story.py with tests/test_story_cards.py, and the standard story_concept@1.1 (three really different cards in one question, the code checks with a separate case per rule, one new chance with reasons, the separate reader who does not hear what code found, unknown is no, the plates fixed by choose_views, the available room plates, the similarity with earlier books, the mock bank for five routes and six families, the fault weak_cards)"
+  },
+  {
+   "name": "manuscript",
+   "focus": "the MANUSCRIPT: MANUSCRIPT_STEP, writer_request, facts_request, fresh_request, theme_request, followup_request, mock_write, mock_review in src/kinderboek/engine/story.py with tests/test_story.py, the standards writer_instructions@1.1 and reviewer_instructions@1.1, and the faults no_laughs, invented_fact and part_missing in services/faults.py and services/mock.py (the separation of the readers, all checks in every round, three versions, the revision scope, theme doubt, curly quotes before saving, resume, human feedback as data, the mock text through the real checks of engine/editorial.py)"
+  }
+ ],
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}

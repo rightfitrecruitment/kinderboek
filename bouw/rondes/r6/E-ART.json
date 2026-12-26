@@ -1,13 +1,18 @@
 {
  "id": "E-ART",
- "title": "Illustraties, kaft, vergelijkende QA, gerichte correctie",
+ "title": "Platen en kaft schilderen, keuren, vergelijken, gericht opnieuw",
  "round": 6,
  "depends_on": [
   "CTX",
   "C2",
   "SV1",
+  "EF",
+  "V2-BEELD",
+  "V2-OPM",
   "E-VQA",
-  "E-VIS1"
+  "E-VIS1",
+  "O1",
+  "E-REF (zelfde ronde: deze tak begint op de goedgekeurde tak van E-REF)"
  ],
  "files_owned": [
   "src/kinderboek/engine/illustration.py",
@@ -16,7 +21,7 @@
   "tests/test_autorevise.py"
  ],
  "migration": "none",
- "design_sections": "§4.9 (E-ART), §5.4-5.6, §6.2 (twee stappen per poging), §6.5, §8.3-8.5, spec 03 §6-§8.",
- "delivers": "`ART_STEP` (scene-uitvoer `selected_image_id`; kaft `proposed_cover_image_id`), `COMPARE_STEP`, `correction_for`, `regression`, `choose`, `can_keep`.",
- "acceptance": "`test_illustration.py::test_selects_first_without_blocking`, `::test_failed_attempt_requests_correction`, `::test_attempt_limit_blocks`, `::test_resume_after_import_no_duplicate`, `::test_cover_proposed_not_chosen`, `::test_comparative_groups_of_four_overlap_one`, `::test_comparative_send_back_bounded`, `::test_artwork_only_request`, `::test_accept_findings_selects_rejected_attempt`, `::test_keep_image_when_only_title_changed`, `::test_kept_image_after_failed_first_attempt`, `::test_retry_starts_new_window`, `::test_compare_send_back_stales_prompt_compile_only`, `::test_revision_after_selected_image_imports_new_image`, `::test_resolve_superseded_issues_after_select`; `test_autorevise.py::test_correction_only_from_findings`, `::test_regression_vs10`, `::test_choose_without_total_score`."
+ "design_sections": "§18.1, §18.7, §18.9, §18.10, §18.13-18.15, §17.6-17.7, §4.9 (E-ART en E-REF), §5.4-5.6, §6.2 (twee stappen per poging), §6.5, §6.8, §8.3-8.5, spec 03 §6-§8 (voor zover hoofdstuk 18 niets anders zegt).",
+ "delivers": "`ART_STEP` (scène-uitvoer `selected_image_id`; kaft `proposed_cover_image_id`), `COMPARE_STEP`, `regression`, `choose`, `can_keep`.",
+ "acceptance": "`test_illustration.py::test_selects_first_without_blocking`, `::test_old_manifest_is_stale_without_a_call`, `::test_only_the_pasted_picture_is_stored`, `::test_failed_attempt_requests_all_corrections`, `::test_new_attempt_starts_from_the_clean_plate`, `::test_rejected_picture_is_never_base_or_example`, `::test_attempt_limit_blocks`, `::test_no_second_reading_after_critical_code_finding`, `::test_resume_after_call_import_and_results`, `::test_cover_proposed_not_chosen`, `::test_new_wording_keeps_the_picture_and_asks_again`, `::test_new_title_changes_nothing`, `::test_accept_findings_selects_rejected_attempt`, `::test_retry_starts_new_window`, `::test_retry_with_brief_change_goes_through_storyboard`, `::test_previous_spread_is_the_chosen_picture`, `::test_generation_settings_trace_the_picture`, `::test_comparative_unknown_is_no`, `::test_comparative_groups_of_four_overlap_one`, `::test_comparative_send_back_bounded_and_only_prompt_compile`, `::test_comparative_never_sends_the_portrait_back`, `::test_duplicates_only_inside_the_painted_area`, `::test_revision_after_selected_image_imports_new_image`, `::test_resolve_superseded_issues_after_select`, `::test_chosen_pictures_pass_the_gate`; `test_autorevise.py::test_correction_only_from_findings`, `::test_regression_vs10`, `::test_choose_without_total_score`, `::test_can_keep`."
 }

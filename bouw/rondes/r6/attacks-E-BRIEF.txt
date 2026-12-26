@@ -1,0 +1,9 @@
+- Every reference in card_frame and in the ten fields is a fact_id that really exists in the analysis; remove one fact from a copy and see what happens: nothing may point into the void and nothing may be filled in.
+- The brief invents nothing: compare every sentence it produces for the six families with the facts; a sentence that says more than a fact (a feeling, a habit, a relation, a sex) is a finding. Unknown sex, unknown moment, 'die' and name-only stay neutral in every sentence.
+- baby_in_book for all combinations of route and 'pregnant' ticks: never a baby before the birth, never a belly nobody ticked, at news the belly only as a silent hint.
+- Brands: a brand word in interests, in a toy name, in must_include, with a capital, in the plural, as a part of another word; the fact keeps the parent's words; the open decision appears only for must_include, with two understandable options; the answer keep and the answer plain both do what they say; an answer to an unknown question is refused; a second run asks nothing again.
+- must_avoid reaches avoid and rejection_criteria literally, with its fact_id; an ambiguous wish without a confirmed reading reaches nothing.
+- The Story Bible: every row of the table of §18.4 with a filled, an empty and an unknown answer; every key of the contract has a destination or a reason; a value changed by a human in between stays and is reported; a second run gives no new version, no second character, no second snapshot; a newer intake version gives exactly one new snapshot.
+- Only own keys: put a value in every other field of the entity first and prove that they are untouched.
+- Six families through the real runner up to and including story_bible; print the brief of one family and read it as the writer: is anything contradictory, missing or already decided that belongs to the writer?
+- Lone surrogates, very long answers, 0 persons, 3 persons, a pet without a name, a toy without a name.
