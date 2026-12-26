@@ -138,25 +138,28 @@ TABLE = (
     Entry("EF", "engine.gateway|engine.providers", "LedgerGateway idempotency_key ProviderSet MOCK_RESPONDERS "
           "resolve_responder build_provider_set make_gateway"),
     # §4.9
-    Entry("E-IN", "engine.intake", "VALIDATE_STEP IntakeFinding IntakeOutcome Judge validate mock_judgement"),
-    Entry("E-IN", "engine.personalization", "PERSONALIZATION_STEP analyse"),
+    Entry("E-IN", "engine.intake", "VALIDATE_STEP IntakeFinding IntakeOutcome Judge validate choose_route "
+          "mock_judgement"),
+    Entry("E-IN", "engine.personalization", "PERSONALIZATION_STEP build_figures analyse"),
     Entry("E-BRIEF", "engine.storybrief|engine.storybible", "BRIEF_STEP build_brief BIBLE_STEP "
           "personalization_fields character_entities"),
     Entry("E-STORY1", "engine.manuscript|engine.editorial", "LOCK_STEP fixed_form_problems spread_sha256 build_lock "
           "verify_lock count_words code_checks passes review_shape_problems changed_outside_scope revision_scope "
-          "fit_problems"),
-    Entry("E-STORY2", "engine.story", "CONCEPT_STEP MANUSCRIPT_STEP writer_request reviewer_request mock_concept "
+          "fit_problems phrase_problems reading_findings"),
+    Entry("E-STORY2", "engine.story", "CONCEPT_STEP MANUSCRIPT_STEP cards_request card_problems choose_card_request "
+          "writer_request facts_request fresh_request theme_request followup_request mock_concept mock_choice "
           "mock_write mock_review"),
-    Entry("E-VIS1", "engine.storyboard|engine.promptcompiler", "STORYBOARD_STEP brief_checks invalidation_scope "
-          "corrections_for mock_storyboard PROMPT_STEP ReferenceUse CompiledPrompt PromptCompileError "
+    Entry("E-VIS1", "engine.storyboard|engine.promptcompiler", "STORYBOARD_STEP brief_checks book_checks used_zones "
+          "invalidation_scope corrections_for mock_storyboard PROMPT_STEP ReferenceUse CompiledPrompt PromptCompileError "
           "compile_scene_prompt compile_cover_prompt compile_reference_prompt compile_for_scene save_prompt"),
-    Entry("E-REF", "engine.references", "PLAN_STEP REF_STEP plan_references resolve_masters"),
-    Entry("E-ART", "engine.illustration|engine.autorevise", "ART_STEP COMPARE_STEP correction_for regression choose "
-          "can_keep"),
+    Entry("E-REF", "engine.references", "PLAN_STEP REF_STEP plan_references portrait_order resolve_masters PlateUse "
+          "resolve_plate PaintedImage paint_image"),
+    Entry("E-ART", "engine.illustration|engine.autorevise", "ART_STEP COMPARE_STEP regression choose can_keep"),
     Entry("E-VQA", "engine.visualqa", "ImageCheckInput printed_region deterministic_checks vision_checks "
-          "findings_from_judgement detail_tiles perceptual_hash near_duplicates mock_judge"),
+          "findings_from_readings judge_image corrections_from detail_tiles perceptual_hash near_duplicates "
+          "mock_judge"),
     Entry("E-BOOK", "engine.bookflow|engine.bookreview", "LAYOUT_STEP ASSEMBLE_STEP AWAIT_STEP RELEASE_STEP "
-          "build_layout book_is_mock integral_check review_package notices_for"),
+          "build_layout back_pages_request back_page_problems places_request mock_back_pages mock_places book_is_mock integral_check review_package notices_for"),
     Entry("E-FB", "engine.feedback", "FEEDBACK_STEP analyse_feedback revision_plan mock_classify"),
     # §4.10
     Entry("CTX", "orchestrator.pipeline", "PipelineNode PIPELINE resolve initial_steps dependencies dependents"),
