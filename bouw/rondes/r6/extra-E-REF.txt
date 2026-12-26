@@ -19,6 +19,7 @@ Q. Do not over-build: what chapter 18 gives to another package or to round 7 (SV
 R. A step never contains a rule that already exists in a function of round 5: call it (engine/editorial.py, manuscript.py, visualqa.py, storyboard.py, promptcompiler.py, layout.py, plates.py, rooms.py). A copy of such a rule is a finding.
 S. Mock output must be good enough to test the chain honestly: it passes the real checks because it is right, not because a check is skipped for mock. A check that is switched off for is_mock is a finding (the only exceptions are written in chapter 18: the similarity with earlier books is only a signal in mock).
 T. No name of a child or a family member and no Dutch sentence ever reaches the image model (§18.7). Free text that a model or a human adds to a picture request goes through the one gate of engine/promptcompiler.py; do not build a second one.
+U. A question to a model never sets max_tokens or effort itself (the thinking of a real model counts in max_tokens; the default of 16000 is a safety net, not a way to get a short answer): say in the instruction how long the answer may be. A json_schema uses only plain JSON Schema words.
 
 NOTES FROM THE LEAD FOR E-REF:
 1. §18.8 is your chapter, together with §18.9 points 1 to 3 (paint_image and resolve_plate are yours, E-ART uses them), §18.10 (judge_image of E-VQA does the whole check) and §17.4, §17.5, §17.7.

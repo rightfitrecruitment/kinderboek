@@ -64,6 +64,7 @@ Alle bronnen zijn geraadpleegd op 18-12-2026.
 | [GH-G] | `https://raw.githubusercontent.com/googleapis/python-genai/main/README.md` en `.../CHANGELOG.md`. Verwijzing = regelnummer. |
 | [CB] | Het officiële cookbook: `https://raw.githubusercontent.com/google-gemini/cookbook/main/<pad>`. Verwijzing = notebook en celnummer (cellen geteld vanaf 0). `quickstarts/…` en `examples/…` zijn mappen in die repository. |
 | [SDK-A] | Het PyPI-pakket `anthropic` 2.22.0, geïnstalleerd in dezelfde werkomgeving. Verwijzing = bestand en regel binnen `anthropic/`. Versie 2.23.0 (verschenen op 18-12-2026) is daarna ook geprobeerd, zie 3.6 en 4.1. |
+| [SDK-A2] | Het PyPI-pakket `anthropic` 2.25.0, op 26-12-2026 opgehaald en alleen gelezen (alleen voor hoofdstuk 11). Verwijzing = bestand binnen `anthropic/`. |
 | [SDK-O] | Het PyPI-pakket `openai` 3.76.1, op 26-12-2026 geïnstalleerd in een eigen map (alleen voor hoofdstuk 10). Verwijzing = bestand binnen `openai/`. |
 | [DOC-A] | De officiële documentatie van Claude op `https://platform.claude.com/docs/en/…`. De pagina staat er steeds bij; de verwijzing is de naam van de pagina plus het kopje. De pagina `about-claude/models/overview` verwijst door naar `models/overview`; dat is dezelfde pagina. Aangehaalde zinnen zijn letterlijk, op één ding na: waar de pagina een gekrulde apostrof gebruikt (bijvoorbeeld in "isn't"), staat hier een rechte. Gelezen op 18-12-2026; op 19-12-2026 opnieuw opgehaald, en alle aangehaalde zinnen staan er nog. Op 19-12 is `build-with-claude/structured-outputs` opgesplitst: de grenzen van een schema staan sindsdien op `build-with-claude/structured-outputs/schema-rules` en de foutgevallen op `build-with-claude/structured-outputs/troubleshooting` (zie 3.2). |
 | [SKILL] | De werkafspraken voor Claude: de skill-tekst `claude-api` zoals die in deze werkomgeving is meegeleverd. De hoofdtekst kwam als bericht binnen (zonder regelnummers); de bijbehorende bestanden staan in de map `claude-api/` (`python/claude-api/*.md`, `shared/*.md`). Verwijzing = bestand en regel, in versie 2.1.352. Op 19-12-2026 werd versie 2.1.353 meegeleverd; daarin staan enkele regels op een andere plek of zijn ze anders verwoord (zie 8.1). Dit is geen openbare bron; hoofdstuk 8 legt hem naast het geïnstalleerde pakket. |
@@ -2575,6 +2576,44 @@ proeven laten alleen zien wat het pakket doet.
 De prijzen staan als `unverified` in `pricing@0.2`. Het nameten van de Google-prijzen van 26-12-2026 gaf hetzelfde beeld
 als 2.4, met één aanvulling: voor `gemini-nano-banana-3` noemt een zoekfragment nu ook een invoerprijs, $1,50 per miljoen
 tokens ([ZOEK] `https://ai.google.dev/gemini-api/docs/pricing`; UNVERIFIED (zoekfragment)).
+
+## 11. Aanvulling 26-12-2026: wat er bij Claude is veranderd
+
+**Bronnen.** De handleiding voor Claude die in deze werkomgeving is meegeleverd (**[SKILL]**, met een modellenlijst van
+10-12-2026) en het Python-pakket `anthropic` 2.25.0 van PyPI, op 26-12-2026 opgehaald en alleen gelezen, niet
+uitgevoerd (**[SDK-A2]**). Er is geen model aangeroepen. De regels van hoofdstuk 3, 5 en 6 blijven gelden, behalve waar
+dit hoofdstuk iets toevoegt.
+
+### 11.1 Een nieuwer model, met een andere bewaartermijn
+
+| Feit | Bron en status |
+|---|---|
+| Er is een nieuwer Opus-model dan `claude-opus-5-5`, met dezelfde prijs ($4 / $20 per miljoen tokens), hetzelfde venster en dezelfde standaard-effort (`medium`). De precieze naam staat bovenaan de modellenlijst van de dienst | [SKILL] hoofdtekst en `shared/model-migration.md`; [SDK-A2] `types/model.py`; VERIFIED dat het er staat |
+| Dat nieuwere model vraagt dat opdrachten en antwoorden **30 dagen worden bewaard**. `claude-opus-5-5` vraagt dat niet | [SKILL] `shared/model-migration.md`; VERIFIED dat het er staat; na te lezen op de officiële bewaarpagina voordat er geld wordt uitgegeven |
+
+**Gevolg.** De standaard blijft `claude-opus-5-5`: de verhalen gaan over een kind en een gezin, en dan is ‘standaard
+niets bewaren’ de voorzichtige keuze. Het model staat in de instellingen van een productie en niet in de code; wisselen
+kan later zonder nieuwe code. Kiest de eigenaar ooit het nieuwere model, dan hoort daar het besluit over die 30 dagen bij.
+
+### 11.2 Wat de adapter erbij moet kunnen
+
+| Regel | Bron en status |
+|---|---|
+| **`stop_reason = "schema_enforcement_failed"`.** Het antwoord past ook na alle pogingen van de dienst niet in het schema. Het is een gewoon antwoord (HTTP 200) en het wordt betaald. Niets van de inhoud gebruiken. Uitkomst: `malformed`; opnieuw vragen aan **hetzelfde** model mag, binnen de grens van de gateway. Het is geen weigering en geen reden voor een ander model | [SDK-A2] `types/stop_reason.py`, `types/message.py`; [SKILL] `shared/tool-use-concepts.md`, "When output doesn't match the schema"; VERIFIED |
+| JSON staat in het **laatste** tekstblok, en is pas bruikbaar bij `end_turn` | [SKILL] zelfde plek; VERIFIED als regel |
+| Woorden die geen JSON Schema zijn (`nullable`, `x-…`) geven bij de nieuwste modellen een 400: de adapter stuurt ze nooit mee | [SKILL] zelfde plek; VERIFIED als regel |
+| Ruimte: denken en niet-teruggegeven uitvoer tellen mee voor `max_tokens`. Reken op ongeveer het dubbele van de verwachte lengte | [SKILL] zelfde plek; VERIFIED als advies |
+| Een nieuw schema wordt één keer klaargemaakt; te vaak achter elkaar geeft een 429 of 529. Dat is een tijdelijke fout | [SKILL] zelfde plek; [SDK-A2] `types/schema_compilation_rate_limit_exceeded_error.py`; VERIFIED dat de foutcode bestaat |
+| **Hoe groot ziet het model een beeld?** Hooguit 2.576 beeldpunten aan de lange kant **en** hooguit 4.784 vakjes van 28 × 28 beeldpunten. De breedte en de hoogte worden elk naar boven afgerond op 28 voor die telling. Een plaat van 2:1 gaat zo op ongeveer 2.576 × 1.288 mee (92 × 46 = 4.232 vakjes) | [SKILL] `shared/vision-coordinates.md` (met de rekenregel); de som is van ons; VERIFIED als regel |
+| Zet bij elk beeld `transformations: {"oversized_image": "error"}`. Dan maakt de dienst een te groot beeld nooit stil kleiner, maar krijg je een 400 | [SDK-A2] `types/image_transformations_param.py`; VERIFIED |
+| **Een plek op een beeld vraag je in beeldpunten van het beeld zoals het is verstuurd**, met de maat erbij, nooit in procenten: "Claude does poorly with normalized ones". De adapter rekent daarna zelf om naar de procenten van de engine | [SKILL] `shared/vision-coordinates.md`; VERIFIED als advies; hoe nauwkeurig het bij onze platen is, is onbewezen |
+| Een fout tijdens een stream wordt niet herhaald en komt binnen als een algemene fout, soms met status 200: de adapter kijkt naar het type van de fout | [SKILL] `shared/error-codes.md`, "Errors in a stream"; VERIFIED als regel |
+
+### 11.3 Bewust anders dan de handleiding
+
+De handleiding raadt aan om bij deze modellen standaard `fallbacks` aan te zetten: dan gaat een geweigerde vraag vanzelf
+naar een ander model. Dat blijft **uit** (8.3): een weigering gaat in dit project altijd naar een mens. De handleiding
+kiest standaard het nieuwste model; waarom dit project dat niet doet, staat in 11.1.
 
 ## Bijlage A — De werkmap en de nieuwe pakketten
 
