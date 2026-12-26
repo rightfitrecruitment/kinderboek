@@ -29,6 +29,7 @@ Wat de engine moet weten om echte koppelingen (adapters) te bouwen voor (1) de b
 | 7 | De eerdere notities nagekeken | — |
 | 8 | De werkafspraken voor Claude naast het geïnstalleerde pakket | — |
 | 9 | Wat niet bewezen is en wat open staat | — |
+| 10 | Aanvulling 26-12-2026: de beeldmodellen van OpenAI (Standaard V2) | — |
 | Bijlage A en B | De werkmap en de nieuwe pakketten; het kleinste werkende voorbeeld | — |
 
 ## 0. Leeswijzer
@@ -2455,6 +2456,52 @@ die ze bekijkt.
 | 18 | Blijft status 409 bij Claude op de witte lijst voor het reservemodel? De officiële pagina beschrijft 409 als een conflict dat eerst moet worden opgelost, niet als een storing. Voorzichtig antwoord: nee. | ontwerp | 5.2 |
 | 19 | Vraagt de adapter om PNG (via `extra_body`, een veld dat bij deze ingang niet bevestigd is), of aanvaardt hij wat er komt, ook JPEG? Pas te beslissen na de eerste echte proef. | ontwerp, na de rookproef | 2.2, 9.4 |
 | 20 | Als `gemini-nano-banana-3` niet via `generate_content` blijkt te werken: `gemini-nano-banana-2.1` via dezelfde ingang, of het vlaggenschip via de Interactions-ingang (zonder gedocumenteerd veld voor een blokkade en voor de modelversie)? | eigenaar en ontwerp | 2.1, 2.2 |
+
+## 10. Aanvulling 26-12-2026: de beeldmodellen van OpenAI
+
+**Waarom dit erbij komt.** Standaard V2 (`docs/STANDAARD-V2.md`, deel 2 en 3) vraagt dat Google en OpenAI dezelfde
+proefplaat maken; daarna kiest de eigenaar één vast model. De goedgekeurde Noah-platen komen uit ChatGPT Images. In
+een vaste kamer wordt alleen een vlak beschilderd: een basisbeeld plus een masker. Wat de engine daarvoor vraagt, staat
+in het ontwerp (§17.6).
+
+**Hoe zeker is dit?** Alles in dit hoofdstuk is **UNVERIFIED (zoekfragment)**. De sites `developers.openai.com` en
+`platform.openai.com` zijn vanuit deze werkomgeving niet te openen; gelezen zijn alleen zoekresultaten van 26-12-2026.
+Er is niets aangeroepen, geen sleutel gebruikt en geen proef gedaan, ook niet met een nepserver. Vóór de eerste
+betaalde aanroep leest een mens (of een sessie die er wel bij kan) deze pagina's één keer na.
+
+| Feit | Bron |
+|---|---|
+| Modellen: `gpt-image-2.6-sunburst` en `gpt-image-2.6-flare` | [ZOEK] `https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst` |
+| Prijs per miljoen tokens: tekst in $5, beeld in $8, beeld uit $30 | [ZOEK] `https://developers.openai.com/api/docs/pricing` |
+| Maten: elke zijde een veelvoud van 16, hooguit 3.840 pixels, verhouding van 1:3 tot 3:1, samen 655.360 tot 8.294.400 pixels | [ZOEK] `https://developers.openai.com/api/docs/guides/image-generation` |
+| Bewerken met een masker: een PNG kleiner dan 4 MB, even groot als het beeld. Volledig doorzichtig is het vlak dat opnieuw wordt gemaakt. Het masker hoort bij het eerste beeld | [ZOEK] `https://developers.openai.com/api/reference/resources/images/methods/edit/` |
+| Het masker is een aanwijzing, geen harde grens | [ZOEK] `https://developers.openai.com/api/docs/guides/image-generation` |
+
+**Wat hieruit volgt (eigen rekenwerk):**
+
+- 3.840 × 1.920 pixels is precies 2:1, een veelvoud van 16 en 7.372.800 pixels: dat past binnen de grenzen. Op de
+  dubbele pagina met afloop (432 × 216 mm) is dat ongeveer 226 ppi. De goede ondergrens is 150 ppi, de streefwaarde 300.
+- Het model kan buiten het masker iets veranderen. Daarom plakt de software de rest van de kamer altijd zelf terug
+  (ontwerp §17.6). Dat is gewone code en hangt niet af van de dienst.
+- Hoeveel tokens een beeld van 3.840 × 1.920 kost, staat in geen enkel zoekfragment. Zonder dat getal is er geen prijs
+  per beeld, en zonder prijs weigert de kostenraming. Er staat dus geen geraden bedrag in de prijslijst.
+
+**Na te lezen op de site zelf, of te zien bij de eerste echte proef:**
+
+1. de juiste modelnamen, en of ze voor het account beschikbaar zijn;
+2. het aantal tokens (en dus de prijs) voor 3.840 × 1.920 per kwaliteitsstand, en wat basisbeeld, masker en
+   voorbeelden kosten;
+3. hoeveel voorbeelden er mee mogen (kamer, gezinsportret, vorige plaat, een figuur), en in welke volgorde;
+4. hoe een weigering om veiligheidsredenen eruitziet, en hoe een storing: dat verschil bepaalt of een ander model mag
+   (hoofdstuk 5);
+5. welke modelversie het antwoord noemt;
+6. of een beeld een watermerk of herkomstgegevens krijgt;
+7. de voorwaarden: gebruik en bewaartermijn van gegevens, en wat geldt voor beelden van (verzonnen) kinderen;
+8. of de stijl gelijk is aan die van ChatGPT Images. Dat is *nog onbewezen productkwaliteit*.
+
+De prijzen staan als `unverified` in `pricing@0.2`. Het nameten van de Google-prijzen van 26-12-2026 gaf hetzelfde beeld
+als 2.4, met één aanvulling: voor `gemini-nano-banana-3` noemt een zoekfragment nu ook een invoerprijs, $1,50 per miljoen
+tokens ([ZOEK] `https://ai.google.dev/gemini-api/docs/pricing`; UNVERIFIED (zoekfragment)).
 
 ## Bijlage A — De werkmap en de nieuwe pakketten
 

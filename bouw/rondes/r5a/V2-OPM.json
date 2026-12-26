@@ -33,7 +33,7 @@
   "tests/test_qa.py",
   "tests/test_ui.py",
   "tests/test_ui_master_layout.py",
-  "tests/test_coherence_round4.py (alleen het deel over de export van een boek)",
+  "tests/test_integrity_db.py (alleen de beoordeling in de testopbouw 'fill' en de tests die precies die beoordeling lezen)",
   "tests/test_v2_*.py"
  ],
  "migration": "none",

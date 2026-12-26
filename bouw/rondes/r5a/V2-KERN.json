@@ -16,9 +16,8 @@
   "tests/test_references.py",
   "tests/schema_rows.py",
   "tests/test_schema_production.py",
-  "tests/test_integrity_db.py",
+  "tests/test_integrity_db.py (niet: de beoordeling in de testopbouw 'fill', die is van V2-OPM)",
   "tests/test_integrity_services.py",
-  "tests/test_integrity_export.py",
   "tests/test_backend_files.py",
   "tests/test_db.py"
  ],

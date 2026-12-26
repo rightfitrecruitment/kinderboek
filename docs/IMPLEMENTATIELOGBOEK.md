@@ -457,3 +457,23 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
   geen masker en geen verhouding van 2 op 1.
 - Nog geen goedgekeurde manuscripten: het testverhaal van Lucas en de tekst van Noah 5 tot en met 8.
 - Er is geen code gewijzigd: alleen documenten.
+
+### 26-12-2026 — verder in een cloudsessie; ronde 5a voorbereid
+
+- **Weer in de cloud.** De eigenaar besloot dat de bouw verdergaat in een cloudsessie, niet op de eigen pc. De werkwijze
+  van `bouw/LEESMIJ.md` (deel B) blijft gelden; de Windows-stappen vervallen voorlopig. Op Windows is dus nog steeds
+  niets gemeten.
+- **Meting vooraf**, op Linux met Python 3.13.18 en op `4c3c3a6`:
+  - de volledige suite: 1435 geslaagd;
+  - de geparkeerde stresstests: 283 geslaagd, 80 verwacht-falend en 1 mislukt. Dat was er eerst geen. Het gaat om
+    `test_split_sql_counts_statements_in_edge_cases[line_comment_after_statement]`: een nieuwere SQLite (3.55) noemt een
+    opdracht met een los commentaar erachter niet meer "af". Het zit in het hulpmiddel dat migraties in opdrachten knipt,
+    niet in de gegevens. Pakket V2-KERN lost het op;
+  - `python -m kinderboek.demo_book` werkt, en alle 14 schermen van het Lab openen in een browser zonder fout.
+- **Ontwerp bijgewerkt** (`63dbb35`): hoofdstuk 17 en §4.12 van `docs/ONTWERP-PRODUCTIE-ENGINE.md` vertalen Standaard V2
+  naar bouwregels: wat er verandert, wie wat bouwt, vragenlijst 1.2, prijzen, kamers, opmaak, en wat aan de eigenaar is.
+- **Vier pakketten** (`bouw/rondes/r5a/`), in volgorde van samenvoegen: V2-STD (standaarden, vragenlijst 1.2, zes
+  testgezinnen), V2-KERN (nieuwe rollen voor vaste kamers in de opslag), V2-BEELD (basisbeeld, masker, terugplakken,
+  kamerstandaard) en V2-OPM (de boekvorm van Standaard V2).
+- **OpenAI als tweede beeldmodel:** wat we weten staat in `docs/specs/04-externe-diensten.md`, hoofdstuk 10. Het komt
+  alleen uit zoekresultaten en is dus onbevestigd. Er is niets aangeroepen en niets betaald.
