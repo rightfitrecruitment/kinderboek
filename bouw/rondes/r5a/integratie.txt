@@ -2,7 +2,7 @@ Round 5a: "Standaard V2" is worked into what exists. On 26-12-2026 the owner app
 
 The four packages, in merge order:
 - V2-STD: questionnaire 1.2 (intake_contract@1.2), style_profile@0.1, pricing@0.2, the six test families in version 1.2 (profiles/data/1.2/), old 1.1 files untouched.
-- V2-KERN: migration 0007 (room plates; also OpenAI as supplier), core/rooms.py, the masters VIS-S02 and VIS-L02, the rules for the family portrait and set_reference_status_in, a repair of one parked stress test.
+- V2-KERN: migration 0007 (room plates, family portrait, layout links of a V2 book; the supplier of a call was already free text, so OpenAI needed nothing there), core/rooms.py, the masters VIS-S02 and VIS-L02, the rules for the family portrait and set_reference_status_in, a repair of one parked stress test.
 - V2-BEELD: rooms@0.1 and reference_roles@0.2, engine/rooms.py, engine/plates.py (area, mask, paste back and measure), a picture request with a base picture and a mask, OpenAI in settings and types (no adapter).
 - V2-OPM: the V2 book (Liberation Serif, 21.4/30/19 pt, 24 pages, plate and facing text without a separate box, family portrait page, 'Zoek mee' and 'Samen praten', colophon), page_plan@0.2, "no judgement is a stop" for release and print, demo_v2.
 
