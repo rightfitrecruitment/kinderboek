@@ -32,3 +32,7 @@ For the independent coherence checker, in particular:
 - The rules for a sleeping baby (own empty cot, on its back, sleeping bag, no small toys within reach) in every place where they matter: the storyboard checks, the prompt, the questions of the picture check.
 - Nothing of what round 5a delivered changed by itself: the V2 demo book and the old demo book give the same pages, published standards are byte for byte the same, no migration was touched.
 - Say exactly which hand-overs round 6 still has to make, and which names of chapter 18 round 6 can count on now.
+
+Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox

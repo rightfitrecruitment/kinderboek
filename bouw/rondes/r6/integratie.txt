@@ -32,3 +32,7 @@ For the independent coherence checker, in particular:
 - Improvements and feedback never change a standard by themselves.
 - Nothing of earlier rounds changed by itself: the demo books, published standards, migrations.
 - Say exactly what round 7 still has to make: the screens, the scenarios of §9.6, the real adapters, the proof plate and the exam of the checker.
+
+Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox

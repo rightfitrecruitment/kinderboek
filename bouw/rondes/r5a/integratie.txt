@@ -31,3 +31,7 @@ For the independent coherence checker, in particular:
 - The changes (a)-(c) of the lead: read the whole diff of them; lay them next to Standaard V2 (deel 3, 4 and 5) and design 17 and 18; try to break them: an old configuration, a contract in which a card misses a looks field, a baby zone in another room, a master file used for two keys. The script is the lead's work, so it deserves the same distrust as the packages. Check that no other file still counts on the old contents (hashes in stored test data, demo_v2, the Lab).
 - LOOK at every page of the V2 demo book (python -m kinderboek.demo_v2 in a temporary data folder), in spreads, and describe it: text on the paper without a box, page numbers, portrait page, search and talk page, colophon, cover. And at the screens of the Lab that show the book, the masters and the pictures.
 - There is no orchestrator run in this round: the end-to-end part of your task is the chain "profile 1.2 -> check of the shape -> intake.receive -> production with its steps -> room plan -> mask and proof plate -> import -> V2 layout -> review PDF -> review -> released", done with a probe script and the real services. Say exactly which hand-overs a later round still has to make.
+
+Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox

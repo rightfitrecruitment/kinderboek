@@ -27,3 +27,7 @@ For the independent coherence checker, in particular:
 - Migration 0008 on databases of every earlier schema with data in them; back-up and restore over the versions.
 - For every rule of Standaard V2 (design §18.18): the test or the human who is responsible exists, by name.
 - What is left for the owner: a complete and honest list of what has to be given, chosen or approved before the real test book of Noah can be made, and in what order.
+
+Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox
