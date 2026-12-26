@@ -1,0 +1,8 @@
+- Is anything of a trial ever part of a book: a picture of the proof plate, a finding of the exam, a cost, a reference, a decision? Search the database after each trial next to a running production of a book.
+- The proof plate: same base, same mask, same prompt, same examples for both services (compare the bytes); the budget of one can never be used by the other; live refuses without keys, budget, switch, a name or a released room plate, with everything that is missing in one message; an interruption leaves nothing half-finished and a repeat costs nothing twice; it chooses nothing.
+- The exam: change the scripted answers so that a known fault is missed, found by one reading only, answered 'unknown', found under another question, or a good plate is refused: is every case in the right column, and is the summary still honest? Is the exam asked in exactly the same way as in a book (compare the requests with those of a real production)? Does the question give away which answer is expected or that it is an exam?
+- The set: read every known fault back in the source document; a fault that is not there, or a question number that does not fit, is a finding.
+- The series: count one production by hand (attempts, findings, calls, costs, human corrections) and compare; the same comment twice, a comment withdrawn, a finding labelled 'false_positive', a book that was never finished, a book of another mode in the same set.
+- 'Within the limit' may never be printed for a book that no human has looked at.
+- MOCK in every title, file and picture of a mock trial; no text that says that the checker 'works' or that a service is 'better'.
+- Look at the picture with the two plates and read the three reports as the owner.

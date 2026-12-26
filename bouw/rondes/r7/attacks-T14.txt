@@ -2,9 +2,8 @@
 - Mock is good for the right reason: search the tests and helpers for places that skip a check, patch a rule or write a row themselves.
 - Count again by hand for one book: steps, calls per role, pictures, versions; compare with the numbers in the test and with chapter 18.
 - The rehearsal of the real services: change one request (a mask of another size, a schema word that is not supported, a name in a picture prompt, 17 pictures) and prove that the rehearsal finds it; is EVERY recorded request really handed to an adapter (count them)?
-- The proof plate: same base, same mask, same prompt, same examples for both services (compare the bytes); the budget of one can never be used by the other; live refuses without keys, budget, switch or room plate; it leaves nothing half-finished after an interruption; it chooses nothing.
 - The CLI: every command with wrong, missing and strange input; exit codes; Windows-like paths and spaces in the data folder; no answers of a family and no key on the screen; a second start while a runner is busy.
 - The demo: in an empty folder, twice in a row, with a data folder that already has a book, interrupted half-way; does it ever touch the default data folder without being asked?
 - Honesty about the examples of the owner: does any test or text suggest that the system judged Noah A, B or C, while a mock answered?
 - Run time: which tests are slow, and does a shared production hide a dependency between tests (run them alone and in reverse order)?
-- Look at the pages of two books and at the proof-plate picture yourself and compare with the description of the builder.
+- Look at the pages of two books yourself and compare with the description of the builder.

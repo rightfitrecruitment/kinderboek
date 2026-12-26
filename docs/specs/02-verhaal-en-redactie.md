@@ -2203,7 +2203,7 @@ Notion noemt bij drie teksten een andere formulering. Geen ervan is doorgevoerd 
 | --- | --- | --- |
 | Sophie A, spread 2 | "Mogelijke revisie A spread 2: 'Een tijger met héél grote tanden.'" (EF§R01) | Mogelijk; de zin heet "stilistisch minder vloeiend" (EF§R01) |
 | Sophie B, spread 5 | "Mogelijke kleine revisie B spread 5: mama zegt bijvoorbeeld 'Ik wil je dierentuin heel graag zien. Zullen we hem hier maken?' of nodigt Sophie uit, waarna Sophie haar eigen idee uitwerkt; geen verplichting om het verhaal zo te herschrijven." (EF§R01) | Mogelijk; uitdrukkelijk geen verplichting |
-| Mila, spread 4 | "Voorgestelde vervanging: ‘Oei! Dan hebben we een véél grotere tas nodig!’" (EF§R03) | "Aanpassing spread 4 is de belangrijkste revisie; overige suggesties optioneel." (EF§R03) |
+| Mila, spread 4 | "Voorgestelde vervanging: ‘Oei! Dan hebben we een véél grotere tas nodig!’" (EF§R03) | "Aanpassing spread 4 is de belangrijkste revisie; overige suggesties optioneel." (EF§R03) Op 26-12-2026 door de eigenaar gekozen (Standaard V2, deel 12) en uitgevoerd als `voorbeelden/manuscript-mila-v2.md`; versie 1 blijft bewaard. |
 | Mila, spread 6 | "Optionele vervanging: ‘Hé, die heeft óók zes poten!’" (EF§R03) | Optioneel |
 | Mila, spread 7 | "Voorstel: ‘Als het bijna zover is, vertellen we je wanneer je naar oma gaat. Dan neemt Dikkie zijn recept mee!’" (EF§R03) | Optioneel |
 | Noah C, spread 3 en 4 | Geen nieuwe formulering. Wel: "spreads 3–4 bevatten relatief veel directe uitleg; garage wordt door papa voorgesteld, had ook uit Noahs spel kunnen voortkomen." (EF§R02C) | "Dit zijn redactionele voorkeuren, geen vastgestelde ernstige fouten." (EF§R02C) |

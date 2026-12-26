@@ -1,6 +1,6 @@
 {
  "id": "T14",
- "title": "De scenario's, de generale repetitie, de proefplaat, de CLI en de demo",
+ "title": "De scenario's, de generale repetitie, de CLI en de demo",
  "round": 7,
  "depends_on": [
   "SV2 (zelfde ronde: alleen voor de generale repetitie)",
@@ -24,7 +24,6 @@
  "files_owned": [
   "src/kinderboek/demo_production.py",
   "src/kinderboek/orchestrator/__main__.py",
-  "src/kinderboek/orchestrator/proofplate.py",
   "tests/test_scenarios_full.py",
   "tests/test_scenarios_intake.py",
   "tests/test_scenarios_faults.py",
@@ -33,13 +32,12 @@
   "tests/test_scenarios_examples.py",
   "tests/test_demo_production.py",
   "tests/test_orchestrator_cli.py",
-  "tests/test_proofplate.py",
   "tests/scenario_helpers.py",
   "tests/test_profiles.py (alleen ST-M7)",
   "tests/test_production.py (alleen C1-m6)"
  ],
  "migration": "none",
  "design_sections": "§4.10-4.11, §5, §6, §8, §9.5-9.6, hoofdstuk 18 volledig.",
- "delivers": "`python -m kinderboek.demo_production`, `python -m kinderboek.orchestrator`, `orchestrator/proofplate.py`, de scenario's van §9.6.",
- "acceptance": "elke test van §9.6 (aangepast aan hoofdstuk 18), `test_scenarios_full.py::test_book_rules[<gezin>]` (24 pagina's, 8 platen, 10 beelden, kamers, tekst, `changed_outside`, geen naam in een beeldopdracht), `::test_baby_joins_in`, `::test_one_book_at_print_size`; `test_scenarios_requests.py::test_every_request_of_a_full_book_is_accepted_by_the_real_adapters`; `test_scenarios_examples.py::test_noah_texts_code_checks`, `::test_approved_plates_code_checks`; `test_scenarios_review.py::test_counts_after_each_kind_of_comment[...]`, `::test_repeat_without_change_makes_no_call`; `test_proofplate.py::test_same_question_for_both_services`, `::test_own_budget_and_ledger`, `::test_live_refuses_until_everything_is_there`, `::test_report_and_side_by_side`; `test_orchestrator_cli.py::test_submit_run_status_review_outputs`, `::test_decide_budget_masters_proof`, `::test_wrong_use_exit_codes`; `test_demo_production.py::test_demo_stops_at_the_portrait`, `::test_demo_runs_to_awaiting_review`, `::test_demo_leaves_default_data_alone`."
+ "delivers": "`python -m kinderboek.demo_production`, `python -m kinderboek.orchestrator`, de scenario's van §9.6.",
+ "acceptance": "elke test van §9.6 (aangepast aan hoofdstuk 18), `test_scenarios_full.py::test_book_rules[<gezin>]` (24 pagina's, 8 platen, 10 beelden, kamers, tekst, `changed_outside`, geen naam in een beeldopdracht), `::test_baby_joins_in`, `::test_one_book_at_print_size`; `test_scenarios_requests.py::test_every_request_of_a_full_book_is_accepted_by_the_real_adapters`; `test_scenarios_examples.py::test_noah_texts_code_checks`, `::test_approved_plates_code_checks`; `test_scenarios_review.py::test_counts_after_each_kind_of_comment[...]`, `::test_repeat_without_change_makes_no_call`; `test_orchestrator_cli.py::test_submit_run_status_review_outputs`, `::test_decide_budget_masters`, `::test_wrong_use_exit_codes`; `test_demo_production.py::test_demo_stops_at_the_portrait`, `::test_demo_runs_to_awaiting_review`, `::test_demo_leaves_default_data_alone`."
 }

@@ -1,0 +1,29 @@
+{
+ "id": "PROEF",
+ "title": "De proefplaat, de proef van de controleur en de testreeks",
+ "round": 7,
+ "depends_on": [
+  "O1",
+  "V2-BEELD",
+  "V2-KERN",
+  "V2-STD",
+  "EF",
+  "E-VQA",
+  "E-VIS1",
+  "E-STORY1",
+  "E-STORY2",
+  "E-REF",
+  "E-ART",
+  "E-FB"
+ ],
+ "files_owned": [
+  "src/kinderboek/orchestrator/trials.py",
+  "src/kinderboek/orchestrator/data/checker_exam@0.1.json",
+  "tests/test_trials.py",
+  "pyproject.toml (alleen als het gegevensbestand anders niet meegaat in het pakket)"
+ ],
+ "migration": "none",
+ "design_sections": "Standaard V2 deel 2 (Scherpte), 4 en 7, §4.10, §6.3, §6.8, §18.9, §18.10, §18.16, docs/notion/08-visual-framework.md.",
+ "delivers": "`python -m kinderboek.orchestrator.trials plate | checker | series`.",
+ "acceptance": "`test_trials.py::test_plate_same_question_for_both_services`, `::test_plate_own_budget_and_ledger`, `::test_live_refuses_until_everything_is_there[...]`, `::test_plate_report_and_side_by_side`, `::test_checker_set_quotes_exist_in_the_sources`, `::test_checker_asks_exactly_like_a_book`, `::test_checker_found_missed_wrongly_refused[...]`, `::test_checker_sets_no_status`, `::test_series_counts_match_by_hand`, `::test_series_same_numbers_twice`, `::test_series_unseen_book_is_never_within_the_limit`, `::test_nothing_of_a_trial_reaches_a_book`, `::test_interrupted_trial_costs_nothing_twice`, `::test_mock_is_visible_everywhere`."
+}
