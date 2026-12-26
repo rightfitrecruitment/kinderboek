@@ -41,9 +41,15 @@ if TYPE_CHECKING:
 ROLES = ("writer", "editor", "storyboard", "illustrator", "vision")
 
 #: De diensten die een rol kan gebruiken. ``mock`` is de nepdienst van een proefproductie.
-_PROVIDERS = ("mock", "anthropic", "google")
+_PROVIDERS = ("mock", "anthropic", "google", "openai")
+#: Alleen de illustrator kan deze dienst kiezen (ontwerp §17.1 en §17.6): daar komt alleen beeld vandaan.
+_IMAGE_ONLY_PROVIDERS = ("openai",)
+#: Deze dienst kwam er in ronde 5a bij. Instellingen van een oudere productie noemen haar niet in ``temporary_retries``;
+#: zij laden ongewijzigd, zolang geen rol de dienst gebruikt.
+_PROVIDERS_ADDED_LATER = ("openai",)
 
-#: De standaardmodellen van een echte productie (open beslissing O-5).
+#: De standaardmodellen van een echte productie (open beslissing O-5). Voor de illustrator kiest de eigenaar na de
+#: proefplaat tussen Google en OpenAI; tot dan blijft het Google (ontwerp §17.6).
 _LIVE_ROLES: dict[str, tuple[str, str]] = {
     "writer": ("anthropic", "claude-opus-5-5"),
     "editor": ("anthropic", "claude-opus-5-5"),
@@ -62,8 +68,9 @@ _MOCK_ROLES: dict[str, str] = {
     "vision": "mock-vision-1",
 }
 
-#: Beeldinstellingen van de illustrator (O-20, O-24): 4K in 16:9; de scenario's kiezen zelf 2K.
-_ILLUSTRATOR_IMAGE = {"image_size": "4K", "aspect_ratio": "16:9"}
+#: Beeldinstellingen van de illustrator (O-20, O-24): 4K in 2:1, de vaste maat van een dubbele pagina (Standaard V2,
+#: ontwerp §17.6). De scenario's kiezen zelf 2K; een oudere productie houdt haar eigen 16:9.
+_ILLUSTRATOR_IMAGE = {"image_size": "4K", "aspect_ratio": "2:1"}
 
 _BOOK_KEYS = ("page_target", "product_id", "language")
 _MASTER_KEYS = ("style_master", "layout_master")
@@ -118,14 +125,14 @@ _MAX_ID = 2**63 - 1
 class RoleConfig:
     """Het model van één rol. Een reservemodel staat standaard uit (O-6)."""
 
-    provider: str  # "mock" | "anthropic" | "google"
+    provider: str  # "mock" | "anthropic" | "google" | "openai"
     model: str
     fallback_provider: str = ""
     fallback_model: str = ""
     max_tokens: int = 4096
     effort: str = ""
     image_size: str = ""  # alleen illustrator: bijvoorbeeld "4K"
-    aspect_ratio: str = ""  # alleen illustrator: bijvoorbeeld "16:9"
+    aspect_ratio: str = ""  # alleen illustrator: bijvoorbeeld "2:1"
     max_price_micros: int | None = None  # alleen live (O-12); telt nooit mee in config_part
 
     def __post_init__(self) -> None:
@@ -154,7 +161,7 @@ class RoleConfig:
         if not isinstance(self.aspect_ratio, str) or (
             self.aspect_ratio and not _ASPECT_RATIO_RE.fullmatch(self.aspect_ratio)
         ):
-            raise ValidationError(f"Ongeldige beeldverhouding: {self.aspect_ratio!r} (bijvoorbeeld '16:9').")
+            raise ValidationError(f"Ongeldige beeldverhouding: {self.aspect_ratio!r} (bijvoorbeeld '2:1').")
         if self.max_price_micros is not None:
             _require_int(self.max_price_micros, "max_price_micros van een rol", minimum=0)
 
@@ -177,14 +184,16 @@ class JobConfig:
     max_manuscript_versions: int = 3  # eerste versie + 2 revisies
     failed_output_attempts: int = 3
     max_comparative_rounds: int = 2
-    temporary_retries: Mapping[str, int] = field(default_factory=lambda: {"google": 2, "anthropic": 0, "mock": 2})
+    temporary_retries: Mapping[str, int] = field(
+        default_factory=lambda: {"google": 2, "openai": 2, "anthropic": 0, "mock": 2}
+    )
     retry_wait_seconds: tuple[float, float] = (1.0, 60.0)
     book: Mapping[str, Any] = field(
         default_factory=lambda: {"page_target": 24, "product_id": "boek_hc_21x21", "language": "nl"}
     )
     standards: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # key -> {"version", "sha256"}
     engine_version: int = 0  # engine.ENGINE_VERSION bij het aanmaken
-    masters: Mapping[str, str] = field(default_factory=lambda: {"style_master": "VIS-S01", "layout_master": "VIS-L01"})
+    masters: Mapping[str, str] = field(default_factory=lambda: {"style_master": "VIS-S02", "layout_master": "VIS-L02"})
     provisional_standards_accepted_by: str = ""  # alleen live: een mens aanvaardt voorlopige standaarden
     mock: Mapping[str, Any] = field(
         default_factory=lambda: {"faults": [], "seed": "dear-chapter", "simulated_cost_micros": 0}
@@ -199,7 +208,7 @@ class JobConfig:
         assign(self, "keep_image_on_slot_change", _check_slots(self.keep_image_on_slot_change))
         for name in ("max_image_attempts", "max_manuscript_versions", "failed_output_attempts", "max_comparative_rounds"):
             _require_int(getattr(self, name), name, minimum=1)
-        assign(self, "temporary_retries", _check_retries(self.temporary_retries))
+        assign(self, "temporary_retries", _check_retries(self.temporary_retries, self.roles))
         assign(self, "retry_wait_seconds", _check_wait(self.retry_wait_seconds))
         assign(self, "book", _check_book(self.book))
         assign(self, "standards", _check_standards(self.standards))
@@ -798,8 +807,15 @@ def _check_roles(roles: Any, mode: str) -> dict[str, RoleConfig]:
                 )
             if mode == "live" and provider == "mock":
                 raise ValidationError(f"Een echte productie (live) gebruikt geen nepdienst; rol {role!r} gebruikt 'mock'.")
+            if role != "illustrator" and provider in _IMAGE_ONLY_PROVIDERS:
+                raise ValidationError(f"De dienst {provider!r} maakt hier alleen beelden; rol {role!r} kan haar niet gebruiken.")
         if role != "illustrator" and (config.image_size or config.aspect_ratio):
             raise ValidationError(f"Beeldgrootte en beeldverhouding horen alleen bij de illustrator, niet bij {role!r}.")
+        if role == "illustrator" and config.fallback_provider not in ("", config.provider):
+            raise ValidationError(
+                f"Alle platen van een boek komen van dezelfde dienst: het reservemodel van de illustrator is van "
+                f"{config.fallback_provider!r}, het gewone model van {config.provider!r}."
+            )
         checked[role] = config
     return checked
 
@@ -842,10 +858,18 @@ def _check_slots(slots: Any) -> tuple[str, ...]:
     return tuple(slots)
 
 
-def _check_retries(retries: Any) -> dict[str, int]:
-    if not isinstance(retries, Mapping) or set(retries) != set(_PROVIDERS):
+def _check_retries(retries: Any, roles: Mapping[str, RoleConfig]) -> dict[str, int]:
+    """Het aantal herhalingen per dienst. Een dienst die er later bij kwam, mag ontbreken zolang geen rol haar gebruikt:
+    zo laden de instellingen van een oudere productie precies zoals ze zijn opgeslagen."""
+    if not isinstance(retries, Mapping):
+        raise ValidationError("temporary_retries is een tabel dienst -> aantal herhalingen.")
+    used = {provider for config in roles.values() for provider in (config.provider, config.fallback_provider)}
+    missing = [provider for provider in _PROVIDERS
+               if provider not in retries and (provider not in _PROVIDERS_ADDED_LATER or provider in used)]
+    if missing or not set(retries) <= set(_PROVIDERS):
         raise ValidationError(f"temporary_retries noemt het aantal herhalingen voor elke dienst: {', '.join(_PROVIDERS)}.")
-    return {provider: _require_int(retries[provider], f"temporary_retries[{provider!r}]", minimum=0) for provider in _PROVIDERS}
+    return {provider: _require_int(retries[provider], f"temporary_retries[{provider!r}]", minimum=0)
+            for provider in _PROVIDERS if provider in retries}
 
 
 def _check_wait(wait: Any) -> tuple[float, float]:

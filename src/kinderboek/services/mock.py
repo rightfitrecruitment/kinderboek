@@ -10,7 +10,8 @@ een verzonnen bedrag om budgetregels te testen (standaard 0).
   (``Responder``; de responders staan in de engine, ontwerp §4.8). Een responder leest de invoer met
   ``types.decode_input`` uit het laatste bericht en is deterministisch.
 - ``MockImageProvider`` schildert met ``painter.paint``; seed = ``idempotency_key#request_hash#attempt_no``, zodat elke
-  poging en elke andere vraag onder dezelfde sleutel een ander bestand geeft (ontwerp §8.3).
+  poging en elke andere vraag onder dezelfde sleutel een ander bestand geeft (ontwerp §8.3). Heeft de vraag een vaste
+  plaat met een masker, dan schildert hij daarop met ``painter.paint_on_base`` (ontwerp §17.6).
 
 Gescripte fouten (``faults.FaultScript``) werken hier zoals ontwerp §8.5 zegt; zie ``faults.FAULT_SITES``.
 """
@@ -30,7 +31,15 @@ from kinderboek.services.faults import (
     FaultScript,
     with_responder_faults,
 )
-from kinderboek.services.painter import MOCK_MARK, MOCK_MASTER_MARK, PaintSpec, mock_size, paint
+from kinderboek.services.painter import (
+    MOCK_MARK,
+    MOCK_MASTER_MARK,
+    QUIET_ZONE_V2,
+    PaintSpec,
+    mock_size,
+    paint,
+    paint_on_base,
+)
 from kinderboek.services.types import (
     CallContext,
     ImageRequest,
@@ -300,7 +309,11 @@ def scope_label(request: ImageRequest) -> str:
 
 
 def paint_spec_for(request: ImageRequest, context: CallContext, faults: tuple[Fault, ...] = ()) -> PaintSpec:
-    """Wat de mockschilder voor deze vraag en aanroep maakt (maat, seed, label, defect)."""
+    """Wat de mockschilder voor deze vraag en aanroep maakt (maat, seed, label, defect).
+
+    Bij een vraag met een vaste plaat is het rustige vlak dat van Standaard V2 (de linker 30 %); de schilder verft dat
+    niet, maar weet zo welk vlak een defect moet bederven.
+    """
     aspect, size = request.aspect_ratio, request.image_size
     kinds = {fault.kind for fault in faults}
     if "wrong_aspect" in kinds:
@@ -311,6 +324,8 @@ def paint_spec_for(request: ImageRequest, context: CallContext, faults: tuple[Fa
         width, height = width // 2, height // 2
     defect = next((fault.kind for fault in faults if fault.kind in PAINTER_DEFECT_FAULTS), "")
     ivory_zone = None if request.task == "reference_art" else (0.0, 0.0, 0.38, 1.0)
+    if request.base_image is not None:
+        ivory_zone = QUIET_ZONE_V2
     if ivory_zone is None and defect in ("busy_text_zone", "low_contrast"):
         ivory_zone = (0.0, 0.0, 0.38, 1.0)  # een defect van het tekstvlak heeft een tekstvlak nodig
     return PaintSpec(
@@ -325,7 +340,7 @@ def paint_spec_for(request: ImageRequest, context: CallContext, faults: tuple[Fa
 
 
 class MockImageProvider(_MockBase):
-    """Een beeldmodel dat een herkenbaar proefbeeld schildert (``painter.paint``)."""
+    """Een beeldmodel dat een herkenbaar proefbeeld schildert (``painter.paint`` of ``painter.paint_on_base``)."""
 
     endpoint = "mock.generate"
 
@@ -339,18 +354,33 @@ class MockImageProvider(_MockBase):
             raise TypeError("MockImageProvider schat alleen een ImageRequest.")
         return self.simulated_cost_micros
 
+    @staticmethod
+    def _refused(context: CallContext, kind: str, message: str) -> ProviderError:
+        """De vraag kan zo niet worden uitgevoerd: zoals een echte API, een fout in de vraag (status 400)."""
+        return ProviderError("permanent", {"type": kind, "status": 400, "message": message,
+                                           "request_id": _ids(context)[0]}, possibly_paid=False)
+
     def generate(self, request: ImageRequest, context: CallContext) -> ProviderResponse:
-        """Schilder een proefbeeld (of laat een gescripte fout zien)."""
+        """Schilder een proefbeeld, op de vaste plaat als de vraag die heeft (of laat een gescripte fout zien)."""
         _check_call(request, ImageRequest, context)
         faults = _applicable(self.faults, "image", request, context)
         stopped = self._raise_or_outcome(context, faults, image=True)
         if stopped is not None:
             return stopped
+        if request.base_image is None and any(fault.kind == "paint_outside_mask" for fault in faults):
+            raise self._refused(context, "mock_impossible_fault",
+                                "MOCK: de gescripte fout 'paint_outside_mask' kan hier niet voorkomen: deze vraag heeft "
+                                "geen vaste plaat met een masker.")
         try:
             spec = paint_spec_for(request, context, faults)
-        except ValueError as exc:  # een maat die dit model niet kent: zoals een echte API, een fout in de vraag
-            raise ProviderError("permanent", {"type": "mock_unsupported_size", "status": 400, "message": str(exc),
-                                              "request_id": _ids(context)[0]}, possibly_paid=False) from None
-        image = paint(spec)
+        except ValueError as exc:  # een maat die dit model niet kent
+            raise self._refused(context, "mock_unsupported_size", str(exc)) from None
+        if request.base_image is None or request.mask is None:  # ImageRequest laat ze alleen samen toe
+            image = paint(spec)
+        else:
+            try:
+                image = paint_on_base(request.base_image.data, request.mask.data, spec)
+            except ValueError as exc:  # een plaat, een masker of een defect waarop niet te schilderen valt
+                raise self._refused(context, "mock_cannot_paint", str(exc)) from None
         return self._response(context, faults, outcome="image", image=image, image_mime="image/png",
                               stop_reason="STOP", usage=Usage(images_out=1, raw=_MOCK_RAW))

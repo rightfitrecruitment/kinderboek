@@ -4,18 +4,25 @@ Regels (spec 04 §6.3, ontwerp §4.5):
 
 - **Betaalde aanroepen staan standaard uit.** Alleen ``KINDERBOEK_PAID_CALLS`` met precies de waarde ``1`` zet ze
   aan; ``true``, ``yes``, ``" 1"``, ``01`` of ``"1\\n"`` niet. Een sleutel in de omgeving is nooit genoeg.
-- **Sleutels** komen alleen uit de omgeving (of een ``.env``-bestand): ``ANTHROPIC_API_KEY`` en ``GEMINI_API_KEY``.
-  Een sleutel moet bestaan, niet leeg zijn en alleen zichtbare gewone tekens bevatten (geen spaties, regeleinden
-  of letters met accenten). Geen melding, foutmelding of weergave toont ooit (een deel van) een sleutel; meldingen
-  noemen alleen de naam van de variabele.
-- **Variabelen die een echte adapter tegenhouden** (``refusals``): ``ANTHROPIC_CUSTOM_HEADERS`` gezet;
-  ``GOOGLE_GENAI_HTTP_CLIENT`` met een andere waarde dan leeg, ``auto`` of ``httpx2``.
-- **Waarschuwingen** (``warnings``): een ander adres in ``ANTHROPIC_BASE_URL`` of ``GOOGLE_GEMINI_BASE_URL`` (de adapter
-  gebruikt toch het officiële adres); ``GOOGLE_API_KEY`` naast of in plaats van ``GEMINI_API_KEY``; ``ANTHROPIC_LOG``
-  aan (schrijft opdrachten volledig in het logboek); een sleutel met een ongeldige vorm; de schakelaar met een
-  andere waarde dan ``1``.
+- **Sleutels** komen alleen uit de omgeving (of een ``.env``-bestand): ``ANTHROPIC_API_KEY``, ``GEMINI_API_KEY`` en
+  ``OPENAI_API_KEY``, alle drie met dezelfde regels. Een sleutel moet bestaan, niet leeg zijn en alleen zichtbare gewone
+  tekens bevatten (geen spaties, regeleinden of letters met accenten). Geen melding, foutmelding of weergave toont ooit
+  (een deel van) een sleutel; meldingen noemen alleen de naam van de variabele.
+- **Variabelen die een echte adapter tegenhouden** (``refusals``): ``ANTHROPIC_CUSTOM_HEADERS`` of
+  ``OPENAI_CUSTOM_HEADERS`` gezet; ``GOOGLE_GENAI_HTTP_CLIENT`` met een andere waarde dan leeg, ``auto`` of ``httpx2``.
+- **Waarschuwingen** (``warnings``): een ander adres in ``ANTHROPIC_BASE_URL``, ``GOOGLE_GEMINI_BASE_URL`` of
+  ``OPENAI_BASE_URL`` (de adapter gebruikt toch het officiële adres); ``GOOGLE_API_KEY`` naast of in plaats van
+  ``GEMINI_API_KEY``; ``ANTHROPIC_LOG`` of ``OPENAI_LOG`` aan (schrijft gegevens van opdrachten in het logboek);
+  ``OPENAI_ORG_ID`` of ``OPENAI_PROJECT_ID`` gezet (bepaalt wie de rekening krijgt); een sleutel met een ongeldige vorm;
+  de schakelaar met een andere waarde dan ``1``.
 
 De andere variabelen uit spec 04 §6.3 zet de adapter zelf buiten werking; de proxyvariabelen blijven met rust.
+
+Welke variabelen OpenAI kent, is op 26-12-2026 nagelezen in het pakket ``openai`` 3.76.1 (alleen gelezen, niet
+geïnstalleerd). De gewone client neemt daar ook ``OPENAI_ADMIN_KEY``, ``OPENAI_ORG_ID``, ``OPENAI_PROJECT_ID`` en
+``OPENAI_WEBHOOK_SECRET`` uit de omgeving over als de aanroep ze niet zelf meegeeft; de adapter (SV2) geeft daarom sleutel,
+adres, organisatie en project altijd uitdrukkelijk mee. Gebruikt SV2 een andere versie, dan hoort deze lijst opnieuw te
+worden nagelezen.
 
 ``.env`` lezen gebeurt hier met een eigen kleine lezer (O-9): ``NAAM=waarde`` per regel, ``#`` voor commentaar,
 eventueel ``export`` ervoor en aanhalingstekens om de waarde. De echte omgeving gaat altijd voor.
@@ -30,12 +37,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PAID_CALLS_ENV = "KINDERBOEK_PAID_CALLS"  # alleen exact "1"
-KEY_ENVS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+KEY_ENVS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
 
 #: De officiële adressen; staat er iets anders in de variabele, dan meldt de controle het.
 OFFICIAL_BASE_URLS: Mapping[str, str] = {
     "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
     "GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com",
+    "OPENAI_BASE_URL": "https://api.openai.com/v1",
 }
 _ALLOWED_HTTP_CLIENTS = ("", "auto", "httpx2")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -79,7 +87,7 @@ def api_key(provider: str, env: Mapping[str, str]) -> str:  # ValueError (NL); t
     bevat, en bij een onbekende provider.
     """
     if provider not in KEY_ENVS:
-        raise ValueError(f"Onbekende provider '{provider}': sleutels bestaan alleen voor "
+        raise ValueError(f"Onbekende provider {provider!r}: sleutels bestaan alleen voor "
                          + ", ".join(sorted(KEY_ENVS)) + ".")
     if not isinstance(env, Mapping):
         raise TypeError("api_key verwacht de omgeving als woordenboek.")
@@ -110,6 +118,11 @@ def check_environment(env: Mapping[str, str]) -> EnvironmentCheck:
             "ANTHROPIC_CUSTOM_HEADERS is gezet: die voegt koppen toe aan elk verzoek en is via de aanroep niet uit "
             "te zetten. Haal de variabele weg voordat de Claude-adapter mag starten."
         )
+    if get("OPENAI_CUSTOM_HEADERS") is not None:
+        refusals.append(
+            "OPENAI_CUSTOM_HEADERS is gezet: die voegt koppen toe aan elk verzoek en is via de aanroep niet uit te "
+            "zetten. Haal de variabele weg voordat de OpenAI-adapter mag starten."
+        )
     client = get("GOOGLE_GENAI_HTTP_CLIENT")
     if client is not None and client not in _ALLOWED_HTTP_CLIENTS:
         refusals.append(
@@ -130,6 +143,13 @@ def check_environment(env: Mapping[str, str]) -> EnvironmentCheck:
     if get("ANTHROPIC_LOG"):
         warnings.append("ANTHROPIC_LOG staat aan: het pakket kan opdrachten volledig in het logboek schrijven. "
                         "Nooit aan met echte klantgegevens.")
+    if get("OPENAI_LOG"):
+        warnings.append("OPENAI_LOG staat aan: het pakket kan gegevens van opdrachten in het logboek schrijven. "
+                        "Nooit aan met echte klantgegevens.")
+    for name in ("OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):
+        if get(name):
+            warnings.append(f"{name} is gezet: dat bepaalt bij welke organisatie of welk project van OpenAI de kosten "
+                            "komen. De adapter gebruikt alleen wat bij de sleutel zelf hoort.")
     paid = get(PAID_CALLS_ENV)
     if paid not in (None, "", "1"):
         warnings.append(f"{PAID_CALLS_ENV} staat niet op precies 1; betaalde aanroepen blijven uit.")

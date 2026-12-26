@@ -1028,6 +1028,8 @@ class ImageRequest:
     aspect_ratio: str = "16:9"
     image_size: str = "4K"
     metadata: Mapping[str, str] = field(default_factory=dict)
+    base_image: ImageInput | None = None    # de vaste plaat die blijft staan (§17.6)
+    mask: ImageInput | None = None          # grijstinten-PNG, even groot als base_image: wit = mag beschilderd worden
 
 @dataclass(frozen=True)
 class VisionCheck:
@@ -1131,7 +1133,7 @@ class PaintSpec:
     width: int; height: int; seed: str; label: str
     ivory_zone: tuple[float, float, float, float] | None = (0.0, 0.0, 0.38, 1.0)   # links, boven, rechts, onder (fractie)
     mark: str = "MOCK – geen echte illustratie"
-    defect: str = ""            # "" | "busy_text_zone" | "low_contrast" | "letters"
+    defect: str = ""            # "" | "busy_text_zone" | "low_contrast" | "letters" | "paint_outside_mask"
 IMAGE_SIZES: Mapping[tuple[str, str], tuple[int, int]]   # spec 04 §2.3: ("16:9", "4K") -> (5440, 3060), ("16:9", "2K") -> (2720, 1530), ...
 def paint(spec: PaintSpec) -> bytes                      # PNG, sRGB, deterministisch per seed
 
@@ -1169,7 +1171,7 @@ def estimate_vision_micros(price: Price, request: VisionRequest) -> int
 def actual_micros(price: Price, usage: Usage, *, image_size: str = "") -> int
 
 PAID_CALLS_ENV = "KINDERBOEK_PAID_CALLS"         # alleen exact "1" zet betaalde aanroepen aan
-KEY_ENVS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+KEY_ENVS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
 @dataclass(frozen=True)
 class EnvironmentCheck:
     paid_calls_enabled: bool
@@ -1230,11 +1232,11 @@ ROLES = ("writer", "editor", "storyboard", "illustrator", "vision")
 
 @dataclass(frozen=True)
 class RoleConfig:
-    provider: str                       # "mock" | "anthropic" | "google"
+    provider: str                       # "mock" | "anthropic" | "google" | "openai"
     model: str
     fallback_provider: str = ""; fallback_model: str = ""     # standaard leeg (O-6)
     max_tokens: int = 4096; effort: str = ""
-    image_size: str = ""; aspect_ratio: str = ""              # alleen illustrator: "4K", "16:9"
+    image_size: str = ""; aspect_ratio: str = ""              # alleen illustrator: "4K", "2:1"
     max_price_micros: int | None = None # alleen live: bovengrens per aanroep als de prijs niet bevestigd is (O-12);
                                         # telt niet mee in config_part (een prijsplafond maakt geen stap verouderd)
 
@@ -1249,12 +1251,12 @@ class JobConfig:
     max_manuscript_versions: int = 3                      # eerste versie + 2 revisies
     failed_output_attempts: int = 3
     max_comparative_rounds: int = 2
-    temporary_retries: Mapping[str, int] = field(default_factory=lambda: {"google": 2, "anthropic": 0, "mock": 2})
+    temporary_retries: Mapping[str, int] = field(default_factory=lambda: {"google": 2, "openai": 2, "anthropic": 0, "mock": 2})
     retry_wait_seconds: tuple[float, float] = (1.0, 60.0)
     book: Mapping[str, Any] = field(default_factory=lambda: {"page_target": 24, "product_id": "boek_hc_21x21", "language": "nl"})
     standards: Mapping[str, Mapping[str, str]] = field(default_factory=dict)   # key -> {"version", "sha256"}
     engine_version: int = 0                               # engine.ENGINE_VERSION bij het aanmaken
-    masters: Mapping[str, str] = field(default_factory=lambda: {"style_master": "VIS-S01", "layout_master": "VIS-L01"})
+    masters: Mapping[str, str] = field(default_factory=lambda: {"style_master": "VIS-S02", "layout_master": "VIS-L02"})
     provisional_standards_accepted_by: str = ""           # alleen live: een mens aanvaardt voorlopige standaarden voor deze productie
     mock: Mapping[str, Any] = field(default_factory=lambda: {"faults": [], "seed": "dear-chapter", "simulated_cost_micros": 0})
     def to_dict(self) -> dict

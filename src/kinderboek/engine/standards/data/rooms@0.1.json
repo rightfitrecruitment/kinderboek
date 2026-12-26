@@ -1,0 +1,312 @@
+{
+ "key": "rooms",
+ "version": "0.1",
+ "status": "provisional",
+ "source": "docs/STANDAARD-V2.md deel 2 (vaste maten), deel 3 (het huis en wat er in de woonkamer vastligt), deel 4 (figuren en spullen) en deel 12 (dezelfde kijkhoek); docs/ONTWERP-PRODUCTIE-ENGINE.md §17.6; docs/notion/08-visual-framework.md (de Noah-platen als voorbeeld voor de woonkamer en de gang)",
+ "data": {
+  "house": "house-1",
+  "lights": {"day": "overdag", "evening": "avond"},
+  "light_words": {"day": "", "evening": "It is evening: warm lamplight inside, dark outside the window."},
+  "distances": {"far": "ver", "close": "dichtbij"},
+  "fits": {"child": "plek voor een kind", "two_people": "plek voor twee mensen of meer"},
+  "limits": {
+   "max_rooms_per_book": 2,
+   "max_plates_without_room": 3,
+   "max_same_view_in_a_row": 3,
+   "max_figures_per_plate": 4,
+   "max_story_objects_per_book": 4
+  },
+  "limits_basis": {
+   "max_rooms_per_book": "docs/STANDAARD-V2.md deel 3",
+   "max_plates_without_room": "docs/STANDAARD-V2.md deel 3",
+   "max_same_view_in_a_row": "docs/STANDAARD-V2.md deel 12: alleen als de handeling steeds duidelijk anders is; dat laatste beoordeelt de code niet",
+   "max_figures_per_plate": "docs/STANDAARD-V2.md deel 4: de baby en het huisdier tellen mee, een knuffel telt als spul",
+   "max_story_objects_per_book": "docs/STANDAARD-V2.md deel 4: een set telt als één"
+  },
+  "plate_size_mm": {"width": 432, "height": 216, "overhang_left_right": 6, "overhang_top_bottom": 3},
+  "zone_rules": {
+   "unit": "deel van de plaat: links, boven, rechts, onder, van 0 tot 1",
+   "min_left": 0.306,
+   "max_right": 0.963,
+   "min_top": 0.060,
+   "max_bottom": 0.940,
+   "basis": "Een plaat van 432 x 216 mm hangt 6 mm links en rechts en 3 mm boven en onder over de dubbele pagina van 420 x 210 mm. Links blijft 30 % van de dubbele pagina leeg voor de tekst (126 + 6 = 132 mm). Rondom blijft 10 mm binnen de snijrand vrij."
+  },
+  "provenance": {
+   "rooms_and_views": "docs/STANDAARD-V2.md deel 3, de tabel van het huis: 11 kamerplaten en 2 avondversies",
+   "evening": "aanname: de standaard noemt de avond bij de woonkamer en de kinderkamer, maar niet van welke kijkhoek; gekozen is de hele kamer",
+   "distance": "voorstel van de lead: hele kamer, aanrecht, deur open en hele tuin zijn ver, de andere kijkhoeken dichtbij",
+   "descriptions": "de woonkamer volgt de lijst van deel 3; de andere kamers zijn een voorstel, aan te passen zodra hun kamerplaat er is",
+   "zones_and_spots": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+  },
+  "rooms": [
+   {
+    "key": "living_room",
+    "label": "Woonkamer",
+    "words": "the living room",
+    "fixed": [
+     "Saliegroene bank met twee zitkussens, tegen de dichte wand. Donkere houten poten.",
+     "Lage houten kast met twee vakken, direct rechts tegen de bank. Het raam zit rechts van de kast.",
+     "Op de kast, van links naar rechts: het lage blauwe boek met de haas, het hogere okergele lijstje met de beer, de stapeltoren.",
+     "Stapeltoren van onder naar boven: rood, blauwgrijs, olijfgroen, geel, oranje, met een rode pen.",
+     "Bovenste vak: twee groepen boeken. Onderste vak: links boeken, rechts de rechthoekige gevlochten mand.",
+     "Crème kleed vóór de bank. De lange rand loopt gelijk met de bank. Tussen kleed en poten zit een strook kaal hout.",
+     "De planken lopen van de wand naar de kijker.",
+     "Ronde speelgoedmand rechts op het hout.",
+     "Crème deken met fijne ruit. Kwastjes alleen aan de twee korte kanten."
+    ],
+    "fixed_basis": "docs/STANDAARD-V2.md deel 3, letterlijk",
+    "views": [
+     {
+      "key": "whole",
+      "label": "hele kamer",
+      "lights": ["day", "evening"],
+      "plate_key": {"day": "LIVING-ROOM-WHOLE-DAY", "evening": "LIVING-ROOM-WHOLE-EVENING"},
+      "distance": "far",
+      "description": "A cosy living room seen as a whole from the front. A sage-green two-seat sofa with dark wooden legs stands against the closed wall. Directly to its right is a low wooden cabinet with two compartments, and to the right of the cabinet a window. A cream rug lies in front of the sofa, with a strip of bare wooden floor between the rug and the sofa. The floorboards run from the wall towards the viewer. A round wicker basket stands on the wooden floor on the right.",
+      "paint_zones": [
+       {"key": "sofa", "label": "Op de bank", "box": [0.31, 0.13, 0.69, 0.66], "words": "on the sage-green sofa", "fits": "two_people"},
+       {"key": "rug", "label": "Op het kleed", "box": [0.31, 0.24, 0.90, 0.93], "words": "on the cream rug in front of the sofa", "fits": "two_people"},
+       {"key": "rug_middle", "label": "Midden op het kleed", "box": [0.56, 0.36, 0.76, 0.92], "words": "in the middle of the cream rug", "fits": "child"},
+       {"key": "floor_right", "label": "Bij de speelgoedmand", "box": [0.78, 0.30, 0.96, 0.92], "words": "on the wooden floor next to the round toy basket", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "frame_on_cabinet", "label": "Het lijstje op de kast", "box": [0.70, 0.07, 0.78, 0.21], "words": "in the small picture frame on top of the low cabinet"},
+       {"key": "toy_basket", "label": "De speelgoedmand", "box": [0.84, 0.40, 0.96, 0.60], "words": "in the round toy basket on the wooden floor"},
+       {"key": "pet_basket", "label": "De mand van het huisdier", "box": [0.70, 0.48, 0.83, 0.64], "words": "in the pet basket on the wooden floor in front of the low cabinet"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     },
+     {
+      "key": "sofa_front",
+      "label": "bank van voren",
+      "lights": ["day"],
+      "plate_key": {"day": "LIVING-ROOM-SOFA-FRONT-DAY"},
+      "distance": "close",
+      "description": "A living room seen from close by, straight in front of the sage-green two-seat sofa with dark wooden legs. The sofa stands against the closed wall. On its right the edge of a low wooden cabinet with books is visible. The wooden floorboards run towards the viewer and the edge of a cream rug lies in the foreground.",
+      "paint_zones": [
+       {"key": "sofa", "label": "Op de bank", "box": [0.33, 0.13, 0.88, 0.80], "words": "on the sage-green sofa", "fits": "two_people"},
+       {"key": "before_sofa", "label": "Voor de bank", "box": [0.46, 0.18, 0.70, 0.93], "words": "on the wooden floor right in front of the sofa", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "frame_on_cabinet", "label": "Het lijstje op de kast", "box": [0.89, 0.13, 0.96, 0.28], "words": "in the small picture frame on top of the low cabinet"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     },
+     {
+      "key": "rug_close",
+      "label": "kleed dichtbij",
+      "lights": ["day"],
+      "plate_key": {"day": "LIVING-ROOM-RUG-CLOSE-DAY"},
+      "distance": "close",
+      "description": "A living room seen from close by, low above the cream rug. The rug fills the foreground. Behind it are a strip of bare wooden floor and the lower part of a sage-green sofa with dark wooden legs. A round wicker basket stands on the wooden floor on the right.",
+      "paint_zones": [
+       {"key": "rug", "label": "Op het kleed", "box": [0.31, 0.16, 0.96, 0.93], "words": "on the cream rug, close to the viewer", "fits": "two_people"},
+       {"key": "rug_middle", "label": "Midden op het kleed", "box": [0.54, 0.30, 0.80, 0.92], "words": "in the middle of the cream rug", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "toy_basket", "label": "De speelgoedmand", "box": [0.82, 0.13, 0.96, 0.40], "words": "in the round toy basket on the wooden floor just behind the rug"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     }
+    ]
+   },
+   {
+    "key": "kitchen",
+    "label": "Keuken",
+    "words": "the kitchen",
+    "fixed": [],
+    "fixed_basis": "ligt nog niet vast: de kamerplaat moet nog worden gemaakt; daarna schrijven we op wat er vastligt",
+    "views": [
+     {
+      "key": "counter",
+      "label": "aanrecht",
+      "lights": ["day"],
+      "plate_key": {"day": "KITCHEN-COUNTER-DAY"},
+      "distance": "far",
+      "description": "A simple warm kitchen seen from the front. Low cream cupboards with a wooden worktop run along the wall under a window. An open wooden shelf hangs on the wall on the right. The wooden floorboards run from the wall towards the viewer.",
+      "paint_zones": [
+       {"key": "counter", "label": "Bij het aanrecht", "box": [0.33, 0.14, 0.78, 0.93], "words": "standing at the wooden worktop", "fits": "two_people"},
+       {"key": "counter_right", "label": "Rechts bij de kastjes", "box": [0.58, 0.34, 0.78, 0.93], "words": "standing in front of the low cream cupboards", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "shelf", "label": "De plank", "box": [0.80, 0.14, 0.95, 0.28], "words": "on the open wooden shelf on the wall"},
+       {"key": "pet_basket", "label": "De mand van het huisdier", "box": [0.80, 0.72, 0.95, 0.92], "words": "in the pet basket on the floor beside the cupboards"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     },
+     {
+      "key": "table",
+      "label": "tafel",
+      "lights": ["day"],
+      "plate_key": {"day": "KITCHEN-TABLE-DAY"},
+      "distance": "close",
+      "description": "A simple warm kitchen seen from close by at a rectangular wooden table with wooden chairs. The low cream cupboards are soft in the background. An open wooden shelf hangs on the wall on the right.",
+      "paint_zones": [
+       {"key": "behind_table", "label": "Achter de tafel", "box": [0.33, 0.14, 0.78, 0.76], "words": "sitting behind the wooden table", "fits": "two_people"},
+       {"key": "table_left", "label": "Links aan de tafel", "box": [0.32, 0.26, 0.54, 0.93], "words": "on the wooden chair at the left side of the table", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "shelf", "label": "De plank", "box": [0.80, 0.14, 0.95, 0.30], "words": "on the open wooden shelf on the wall"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     }
+    ]
+   },
+   {
+    "key": "child_room",
+    "label": "Kinderkamer",
+    "words": "the small bedroom",
+    "fixed": [],
+    "fixed_basis": "ligt nog niet vast: de kamerplaat moet nog worden gemaakt; daarna schrijven we op wat er vastligt",
+    "views": [
+     {
+      "key": "whole",
+      "label": "hele kamer",
+      "lights": ["day", "evening"],
+      "plate_key": {"day": "CHILD-ROOM-WHOLE-DAY", "evening": "CHILD-ROOM-WHOLE-EVENING"},
+      "distance": "far",
+      "description": "A small cosy bedroom seen as a whole from the front. A low wooden bed with cream bedding stands on the left against the wall. An open wooden shelf hangs on the wall on the right, next to a window with light curtains. A round rug lies in the middle of the wooden floor and a round wicker basket stands on the right.",
+      "paint_zones": [
+       {"key": "bed", "label": "Op het bed", "box": [0.31, 0.24, 0.62, 0.80], "words": "on the edge of the low wooden bed", "fits": "two_people"},
+       {"key": "floor", "label": "Op het ronde kleed", "box": [0.46, 0.30, 0.83, 0.93], "words": "on the round rug in the middle of the room", "fits": "two_people"},
+       {"key": "floor_middle", "label": "Midden op het ronde kleed", "box": [0.56, 0.42, 0.76, 0.92], "words": "in the middle of the round rug", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "shelf", "label": "De plank", "box": [0.70, 0.13, 0.86, 0.27], "words": "on the open wooden shelf on the wall"},
+       {"key": "toy_basket", "label": "De speelgoedmand", "box": [0.84, 0.56, 0.96, 0.76], "words": "in the round toy basket beside the rug"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     },
+     {
+      "key": "bed_close",
+      "label": "bed dichtbij",
+      "lights": ["day"],
+      "plate_key": {"day": "CHILD-ROOM-BED-CLOSE-DAY"},
+      "distance": "close",
+      "description": "A small cosy bedroom seen from close by at the low wooden bed with cream bedding and one pillow. An open wooden shelf hangs on the wall on the right above the end of the bed.",
+      "paint_zones": [
+       {"key": "bed_edge", "label": "Op de rand van het bed", "box": [0.32, 0.14, 0.80, 0.93], "words": "on the edge of the bed, close to the viewer", "fits": "two_people"},
+       {"key": "in_bed", "label": "In het bed", "box": [0.40, 0.30, 0.70, 0.80], "words": "in the bed, leaning against the pillow", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "shelf", "label": "De plank", "box": [0.82, 0.13, 0.96, 0.27], "words": "on the open wooden shelf above the end of the bed"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     }
+    ]
+   },
+   {
+    "key": "hall_nursery",
+    "label": "Gang met babykamer",
+    "words": "the hallway beside the nursery",
+    "fixed": [],
+    "fixed_basis": "ligt nog niet vast: de kamerplaat moet nog worden gemaakt; daarna schrijven we op wat er vastligt; Noah pagina 5 en 6 in docs/notion/08-visual-framework.md zijn het voorbeeld",
+    "views": [
+     {
+      "key": "door_open",
+      "label": "deur open",
+      "lights": ["day"],
+      "plate_key": {"day": "HALL-NURSERY-DOOR-OPEN-DAY"},
+      "distance": "far",
+      "description": "A light hallway with a wooden floor seen from the front. On the left a white door stands open. Through the doorway a nursery is visible, with a soft green wall, an empty wooden cot and a hanging mobile with one moon and three stars. An open wooden shelf hangs on the hallway wall on the right.",
+      "paint_zones": [
+       {"key": "hallway", "label": "In de gang", "box": [0.46, 0.15, 0.79, 0.93], "words": "on the wooden floor of the hallway, to the right of the open door", "fits": "two_people"},
+       {"key": "doorway", "label": "In de deuropening", "box": [0.32, 0.32, 0.50, 0.92], "words": "in the open doorway of the nursery", "fits": "child"}
+      ],
+      "spots": [
+       {"key": "shelf", "label": "De plank", "box": [0.81, 0.14, 0.95, 0.28], "words": "on the open wooden shelf on the hallway wall"},
+       {"key": "pet_basket", "label": "De mand van het huisdier", "box": [0.81, 0.72, 0.95, 0.92], "words": "in the pet basket on the hallway floor under the shelf"}
+      ],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     },
+     {
+      "key": "floor_close",
+      "label": "vloer dichtbij",
+      "lights": ["day"],
+      "plate_key": {"day": "HALL-NURSERY-FLOOR-CLOSE-DAY"},
+      "distance": "close",
+      "description": "A light hallway seen from close by, low above the wooden floor. The floorboards fill the foreground. Behind them, on the left, a white door stands open to a nursery with a soft green wall and an empty wooden cot.",
+      "paint_zones": [
+       {"key": "floor", "label": "Op de vloer", "box": [0.31, 0.16, 0.96, 0.93], "words": "on the wooden floor of the hallway, close to the viewer", "fits": "two_people"},
+       {"key": "floor_left", "label": "Links op de vloer", "box": [0.32, 0.30, 0.58, 0.92], "words": "on the left side of the wooden floor", "fits": "child"}
+      ],
+      "spots": [],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     }
+    ]
+   },
+   {
+    "key": "garden",
+    "label": "Tuin",
+    "words": "the garden",
+    "fixed": [],
+    "fixed_basis": "ligt nog niet vast: de kamerplaat moet nog worden gemaakt; daarna schrijven we op wat er vastligt",
+    "views": [
+     {
+      "key": "whole",
+      "label": "hele tuin",
+      "lights": ["day"],
+      "plate_key": {"day": "GARDEN-WHOLE-DAY"},
+      "distance": "far",
+      "description": "A small friendly garden seen as a whole. A lawn lies in the middle, with a low wooden fence and green shrubs behind it and one small tree on the right.",
+      "paint_zones": [
+       {"key": "lawn", "label": "Op het gras", "box": [0.33, 0.20, 0.92, 0.93], "words": "on the grass in the middle of the garden", "fits": "two_people"},
+       {"key": "lawn_right", "label": "Rechts op het gras", "box": [0.60, 0.40, 0.80, 0.92], "words": "on the grass, a little to the right", "fits": "child"}
+      ],
+      "spots": [],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     },
+     {
+      "key": "grass_close",
+      "label": "gras dichtbij",
+      "lights": ["day"],
+      "plate_key": {"day": "GARDEN-GRASS-CLOSE-DAY"},
+      "distance": "close",
+      "description": "A small friendly garden seen from close by, low above the grass. The grass fills the foreground. Green shrubs and a low wooden fence are soft in the background.",
+      "paint_zones": [
+       {"key": "grass", "label": "Op het gras", "box": [0.31, 0.16, 0.96, 0.93], "words": "on the grass, close to the viewer", "fits": "two_people"},
+       {"key": "grass_middle", "label": "Midden op het gras", "box": [0.54, 0.30, 0.80, 0.92], "words": "in the middle of the grass", "fits": "child"}
+      ],
+      "spots": [],
+      "measured": false,
+      "basis": "voorstel van de lead; opmeten zodra de kamerplaten er zijn"
+     }
+    ]
+   },
+   {
+    "key": "none",
+    "label": "Zonder kamer",
+    "words": "no room, only plain cream paper",
+    "fixed": [],
+    "fixed_basis": "er is geen kamer: de basis is effen papier, dus er kan ook niets verspringen",
+    "views": [
+     {
+      "key": "paper",
+      "label": "alleen mensen op crème papier",
+      "lights": ["day"],
+      "plate_key": {"day": "NONE-PAPER-DAY"},
+      "distance": "close",
+      "description": "Plain cream paper without any room, furniture, floor or background.",
+      "paint_zones": [
+       {"key": "paper", "label": "Op het papier", "box": [0.31, 0.07, 0.96, 0.93], "words": "on plain cream paper, with nothing around them", "fits": "two_people"}
+      ],
+      "spots": [],
+      "measured": false,
+      "basis": "voorstel van de lead; er komt geen kamerplaat, de code maakt effen papier"
+     }
+    ]
+   }
+  ]
+ }
+}

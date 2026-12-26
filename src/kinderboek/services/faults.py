@@ -12,7 +12,9 @@ uitvoert:
 - ``OUTCOME_FAULTS``: de mock-provider zelf (een ``ProviderError`` of een uitkomst zonder bruikbaar antwoord);
   ``served_model_differs`` ook (een ander ``served_model``).
 - ``PAINTER_FORMAT_FAULTS`` en ``PAINTER_DEFECT_FAULTS``: de mock-beeldprovider schildert een ander formaat of een
-  defect (``painter.paint``).
+  defect (``painter.paint``, of ``painter.paint_on_base`` als de vraag een vaste plaat met een masker heeft).
+  ``paint_outside_mask`` kan alleen op een vaste plaat; zonder vaste plaat weigert de mock-beeldprovider de vraag
+  (``permanent``) in plaats van de fout stil over te slaan.
 - ``RESPONDER_FAULTS``: de mock-provider geeft de fout door aan de responder in ``metadata[FAULTS_METADATA_KEY]``
   (lees met ``responder_faults``); de responder (in de engine) bepaalt wat de fout in zijn antwoord betekent.
   ``vision_fail`` past de mock-vision ook zelf toe op het antwoord.
@@ -60,6 +62,8 @@ FAULT_KINDS: Mapping[str, str] = {
     "busy_text_zone": "Defect: ruis in het ivoren tekstvlak.",
     "low_contrast": "Defect: het tekstvlak is zo donker dat de tekstkleur te weinig contrast heeft.",
     "letters": "Defect: lettervormen in de illustratie (PNG-tekstveld 'mock-defect: letters').",
+    "paint_outside_mask": "Defect: een figuur loopt over de rand van het vlak waar het model mag schilderen; na het "
+                          "terugplakken blijft er een afgesneden figuur over (alleen met een vaste plaat en een masker).",
     "vision_fail": "De mock-vision geeft 'fail' op de controle in detail (een check_id).",
     "editorial_fail": "De mock-beoordelaar geeft een blocker op het criterium in detail.",
     "theme_decorative": "De mock-beoordelaar noemt het thema decoratief (detail 'no_finding': zonder bevinding).",
@@ -87,6 +91,7 @@ FAULT_SITES: Mapping[str, tuple[str, ...]] = {
     "busy_text_zone": ("image",),
     "low_contrast": ("image",),
     "letters": ("image",),
+    "paint_outside_mask": ("image",),
     "vision_fail": ("vision",),
     "editorial_fail": ("text",),
     "theme_decorative": ("text",),
@@ -99,7 +104,7 @@ FAULT_SITES: Mapping[str, tuple[str, ...]] = {
 OUTCOME_FAULTS: tuple[str, ...] = (*_PROVIDER_ERRORS, "refusal", "blocked", "truncated", "malformed", "no_image")
 #: De fouten van de schilder: een ander formaat of een defect in het beeld.
 PAINTER_FORMAT_FAULTS: tuple[str, ...] = ("wrong_aspect", "low_resolution")
-PAINTER_DEFECT_FAULTS: tuple[str, ...] = ("busy_text_zone", "low_contrast", "letters")
+PAINTER_DEFECT_FAULTS: tuple[str, ...] = ("busy_text_zone", "low_contrast", "letters", "paint_outside_mask")
 #: De fouten die de mock-provider doorgeeft aan de responder (ontwerp §8.2).
 RESPONDER_FAULTS: tuple[str, ...] = ("vision_fail", "editorial_fail", "theme_decorative", "theme_doubt",
                                      "reveal_violation")
