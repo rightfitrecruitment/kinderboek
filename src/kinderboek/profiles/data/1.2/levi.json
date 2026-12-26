@@ -1,0 +1,130 @@
+{
+ "name": "levi",
+ "contract_version": "1.2",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.6, omgezet naar vragenlijst 1.2 (docs/STANDAARD-V2.md deel 5; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.3)",
+ "original": {
+  "contract_version": "1.2",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Levi", "source_text": "Levi"},
+   "child_age": {"state": "answered", "value": 4},
+   "child_address_form": {"state": "answered", "value": "he", "source_text": "hij"},
+   "appearance.hair_style": {"state": "answered", "value": "short_curls", "source_text": "Kort krullend."},
+   "appearance.skin_tone": {"state": "answered", "value": "light", "source_text": "lichte huid"},
+   "appearance.eye_color": {"state": "answered", "value": "blue", "source_text": "blauwe ogen"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "zusje op komst"},
+   "sibling_kind": {"state": "answered", "value": "sister", "source_text": "zusje"},
+   "birth_care_persons": {"state": "answered", "value": {"other_text": "Opa en/of oma", "plan_certainty": "uncertain"}, "source_text": "Opa en/of oma"},
+   "special_moment": {"state": "answered", "value": "S avonds samen kijken naar het klokhuis", "source_text": "S avonds samen kijken naar het klokhuis"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "interests": {"state": "answered", "value": [{"source_text": "buiten spelen", "normalized": "buiten spelen"}, {"source_text": "bouwen", "normalized": "bouwen met LEGO"}, {"source_text": "met lego spelen", "normalized": "bouwen met LEGO"}], "source_text": "buiten spelen, bouwen; eigen interesse: met lego spelen"},
+   "feelings_observation": {"state": "not_applicable"},
+   "child_feelings": {"state": "not_applicable"},
+   "finds_difficult": {"state": "answered", "value": "aandacht van mama en papa delen, veranderingen in dagelijkse rituelen, dat mama tijdelijk van huis is.", "source_text": "aandacht van mama en papa delen, veranderingen in dagelijkse rituelen, dat mama tijdelijk van huis is."},
+   "must_include": {"state": "answered", "value": "dat Levi altijd geliefd zal blijven en dat hij zich geen zorgen hoeft te maken daarover", "source_text": "dat Levi altijd geliefd zal blijven en dat hij zich geen zorgen hoeft te maken daarover"},
+   "must_avoid": {"state": "answered", "value": "Dat een nieuw zusje niet altijd even leuk is, maar dat we het samen fijn maken. Wel realistische verwachtingen dus.", "source_text": "Dat een nieuw zusje niet altijd even leuk is, maar dat we het samen fijn maken. Wel realistische verwachtingen dus."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "appearance.hair_color": {"state": "design_freely"},
+   "appearance.glasses": {"state": "answered", "value": "none"},
+   "clothing": {"state": "answered", "value": "Een groene trui."},
+   "baby_due_month": {"state": "answered", "value": 5},
+   "child_informed": {"state": "answered", "value": "no_book_may_tell"},
+   "book_moment": {"state": "answered", "value": "waiting"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama", "pregnant": true, "appearance": {"hair_color": {"state": "answered", "value": "brown"}, "hair_style": {"state": "answered", "value": "long_straight"}, "skin_tone": {"state": "answered", "value": "light"}}}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa", "appearance": {"hair_color": {"state": "answered", "value": "black"}, "hair_style": {"state": "answered", "value": "short_curls"}, "skin_tone": {"state": "answered", "value": "light"}, "facial_hair": {"state": "answered", "value": "none"}}}, {"id": "opa", "kind": "person", "relation": "grandfather", "called_by_child": "opa", "appearance": {"hair_color": {"state": "answered", "value": "white"}, "hair_style": {"state": "answered", "value": "very_short"}, "skin_tone": {"state": "answered", "value": "light"}, "glasses": {"state": "answered", "value": "round"}}}]},
+   "birth_care_persons": {"state": "not_applicable"},
+   "special_moment_with": {"state": "answered", "value": {"refs": ["papa"]}},
+   "laughs_about": {"state": "answered", "value": "Als opa een toren laat omvallen."},
+   "catchphrase": {"state": "answered", "value": "Hoe kan dat nou?"},
+   "parent_expected_reaction": {"state": "answered", "value": "We denken dat hij heel veel vragen gaat stellen."},
+   "what_helps": {"state": "answered", "value": ["do_something_together"]},
+   "parent_goal": {"state": "answered", "value": "feel_loved"},
+   "wish_interpretations": {"state": "answered", "value": [{"field": "must_avoid", "source_text": "Dat een nieuw zusje niet altijd even leuk is, maar dat we het samen fijn maken. Wel realistische verwachtingen dus.", "interpretation": "Warm en positief, met realistische babybehoeften (huilen, slapen en drinken mogen eerlijk voorkomen); geen nadruk op lastige momenten en geen verzonnen jaloezie.", "confirmed": true}]},
+   "dedication.from": {"state": "answered", "value": "mama en papa"}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-26T10:00:00Z"
+ },
+ "earlier_submissions": [
+  {
+   "intake_version": 1,
+   "drop_answers": ["special_moment", "special_moment_with"],
+   "replace_answers": {
+    "interests": {"state": "answered", "value": [{"source_text": "buiten spelen", "normalized": "buiten spelen"}, {"source_text": "bouwen", "normalized": "bouwen"}], "source_text": "buiten spelen, bouwen"}
+   },
+   "provenance": {
+    "interests": "taken_over"
+   },
+   "note": "Zoals in 1.1 (testaanname, spec 01 §7.6): versie 1 = versie 2 zonder de eigen interesse ‘met lego spelen’ en zonder het bijzondere moment; nooit bevestigd, dus zonder samenvatting."
+  }
+ ],
+ "counterexamples": [],
+ "provenance": {
+  "original": {
+   "child_name": "taken_over",
+   "child_age": "taken_over",
+   "child_address_form": "taken_over",
+   "appearance.hair_style": "converted",
+   "appearance.skin_tone": "converted",
+   "appearance.eye_color": "converted",
+   "baby_phase": "taken_over",
+   "sibling_kind": "taken_over",
+   "birth_care_persons": "converted",
+   "special_moment": "taken_over",
+   "special_moment_with": "taken_over",
+   "interests": "taken_over",
+   "feelings_observation": "taken_over",
+   "child_feelings": "taken_over",
+   "finds_difficult": "converted",
+   "must_include": "taken_over",
+   "must_avoid": "taken_over"
+  },
+  "confirmed_additions": {
+   "appearance.hair_color": "taken_over",
+   "appearance.glasses": "fictitious",
+   "clothing": "fictitious",
+   "baby_due_month": "fictitious",
+   "child_informed": "fictitious",
+   "book_moment": "fictitious",
+   "family_members": "fictitious",
+   "birth_care_persons": "fictitious",
+   "special_moment_with": "fictitious",
+   "laughs_about": "fictitious",
+   "catchphrase": "fictitious",
+   "parent_expected_reaction": "fictitious",
+   "what_helps": "fictitious",
+   "parent_goal": "fictitious",
+   "wish_interpretations": "taken_over",
+   "dedication.from": "fictitious"
+  }
+ },
+ "not_carried_over": [
+  {"key": "child_informed", "reason": "In 1.1 stond ‘nee’. 1.2 vraagt ook wie het vertelt: dit boek of de ouders zelf. Dat staat er niet bij, dus kiezen zou gokken zijn. De vraag blijft open in original."},
+  {"key": "family_members", "reason": "In 1.1 staan vier mensen, en in het boek mogen er hooguit drie (Standaard V2, deel 12). Wie er afvalt, kiest de ouder. De vraag blijft open in original. In confirmed doen mama, papa en opa mee; oma komt niet in beeld."},
+  {"key": "first_meeting_place", "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."},
+  {"key": "child_expectation", "reason": "Hoort nu bij vraag 14. In 1.1 was deze vraag niet gesteld, en vraag 14 is dat hier ook niet: er is niets om over te nemen."},
+  {"key": "baby_knowledge", "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."},
+  {"key": "parent_goals", "reason": "In 1.1 staan twee doelen, 1.2 vraagt er precies één (parent_goal). Er een kiezen zou gokken zijn. De vraag blijft open in original. Confirmed heeft het eerste doel (feel_loved)."},
+  {"key": "appearance.distinguishing_features", "reason": "Uiterlijk komt alleen nog uit plaatjes. Een bril is een eigen keuze (appearance.glasses). Het moedervlekje komt dus niet terug."},
+  {"key": "usage_moment", "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."},
+  {"key": "illustrative_design_consent", "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."},
+  {"key": "summary_confirmed", "reason": "De bevestiging uit het prototype hoorde bij de oude vragenlijst en had geen hash. Voor vragenlijst 1.2 telt alleen een nieuwe bevestiging."}
+ ],
+ "expected": {
+  "original": {
+   "outcome": "needs_input",
+   "route": null,
+   "reason": "Verplichte antwoorden ontbreken: haarkleur, bril, de maand, wie het nieuws vertelt, waar het boek over gaat, wie er in het boek komen en met wie Levi televisie kijkt. Ook is er niets om de grap of het eigen trekje op te bouwen (vraag 11, 12 of 14), en het overzicht is niet bevestigd.",
+   "open_fields": ["appearance.hair_color", "appearance.glasses", "baby_due_month", "child_informed", "book_moment", "family_members", "special_moment_with", "laughs_about|catchphrase|feelings_observation"],
+   "notes": "De route volgt nog niet: 1.1 zegt alleen dat Levi het nog niet weet. Omdat er nog geen kaarten zijn, staat ‘Opa en/of oma’ in de woorden van de ouder (other_text); het blijft een onzeker plan. De wens bij must_avoid heeft nog uitleg nodig. Versie 1 van de inzending staat in earlier_submissions."
+  },
+  "confirmed": {
+   "outcome": "pass",
+   "route": "news",
+   "reason": "Elke verplichte vraag heeft een antwoord, er is genoeg voor een verhaal en het overzicht is bevestigd; de hash hoort bij deze antwoorden.",
+   "open_fields": [],
+   "notes": "Route Nieuws: Levi weet het nog niet en dit boek mag het vertellen. In 1.1 staan vier gezinsleden; er mogen er drie in het boek (Standaard V2, deel 12). Mama, papa en opa doen mee, oma komt niet in beeld. Vraag 14 gaat over wat de ouders verwachten; wat Levi zelf zegt of voelt, is niet gevraagd. Vraag 8 is niet gesteld: het boek gaat over het wachten. Het doel is het eerste van de twee doelen uit 1.1."
+  }
+ }
+}

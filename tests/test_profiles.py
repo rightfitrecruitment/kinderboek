@@ -1,9 +1,10 @@
-"""Tests voor de zes fictieve testprofielen (pakket ST; ontwerp §4.7 en §7.5, spec 01 §7).
+"""Tests voor de zes fictieve testprofielen in vragenlijst 1.1 (pakket ST; ontwerp §4.7 en §7.5, spec 01 §7).
 
 Elk profiel bestaat in twee varianten: ``original`` (zoals spec 01 de invoer uit Notion codeert) en ``confirmed``
 (het origineel plus het blok "Bevestigde testvariant", een testaanname). Deze tests bewijzen dat de varianten
 precies zo van elkaar verschillen, dat elke tekst letterlijk uit spec 01 komt, dat de verwachte uitkomst die van
-spec 01 §7.9 is, en dat er geen contactgegevens of echte namen in staan.
+spec 01 §7.9 is, en dat er geen contactgegevens of echte namen in staan. Dezelfde gezinnen in vragenlijst 1.2 staan in
+``tests/test_profiles_v2.py``.
 """
 
 from __future__ import annotations
@@ -12,13 +13,19 @@ import ast
 import json
 import re
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from kinderboek import profiles
 from kinderboek.core.canonical import sha256_json
-from kinderboek.profiles import PROFILE_NAMES, VARIANTS, Profile, all_profiles, load_profile
+from kinderboek.profiles import PROFILE_NAMES, VARIANTS, Profile
+
+# Dit bestand gaat bewust over 1.1. Sinds ronde 5a (Standaard V2) geven load_profile en all_profiles zonder versie de
+# profielen van 1.2; hier wordt daarom overal uitdrukkelijk 1.1 gevraagd. Wat er getest wordt, is niet veranderd.
+load_profile = partial(profiles.load_profile, contract_version="1.1")
+all_profiles = partial(profiles.all_profiles, contract_version="1.1")
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "src" / "kinderboek" / "profiles" / "data"
@@ -85,7 +92,8 @@ def rules_in(text: str) -> list[str]:
 def test_six_profiles_two_variants() -> None:
     assert PROFILE_NAMES == ("sophie", "noah", "emma", "lucas", "levi", "mila")
     assert VARIANTS == ("confirmed", "original")
-    assert sorted(path.name for path in DATA.iterdir()) == sorted(f"{name}.json" for name in PROFILE_NAMES)
+    # Sinds ronde 5a staat er één map bij: 1.2, met dezelfde zes gezinnen in de nieuwe vragenlijst.
+    assert sorted(path.name for path in DATA.iterdir()) == sorted([*(f"{name}.json" for name in PROFILE_NAMES), "1.2"])
     loaded = all_profiles()
     assert [(profile.name, profile.variant) for profile in loaded] == [
         (name, variant) for name in PROFILE_NAMES for variant in VARIANTS
@@ -307,7 +315,10 @@ def test_lucas_counterexample_own_identity() -> None:
 
 def test_no_contact_data() -> None:
     """Alles is verzonnen (spec 01 §7.1): geen e-mail, telefoon, adres, postcode, website of echte naam."""
-    for path in sorted(DATA.iterdir()):
+    # Alleen de bestanden van 1.1: de map 1.2 krijgt dezelfde controle in tests/test_profiles_v2.py.
+    paths = sorted(DATA.glob("*.json"))
+    assert len(paths) == len(PROFILE_NAMES)
+    for path in paths:
         text = path.read_text(encoding="utf-8")
         lowered = text.lower()
         assert "@" not in text, path.name

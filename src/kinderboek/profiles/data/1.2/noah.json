@@ -1,0 +1,118 @@
+{
+ "name": "noah",
+ "contract_version": "1.2",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.3, omgezet naar vragenlijst 1.2 (docs/STANDAARD-V2.md deel 5; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.3)",
+ "original": {
+  "contract_version": "1.2",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Noah", "source_text": "Noah"},
+   "child_age": {"state": "answered", "value": 2},
+   "child_address_form": {"state": "answered", "value": "he", "source_text": "Noah (2, hij)"},
+   "appearance.hair_color": {"state": "answered", "value": "brown", "source_text": "Bruin haar"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "Baby op komst"},
+   "sibling_kind": {"state": "answered", "value": "surprise", "source_text": "geslacht onbekend"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa"}], "source_text": "Mama/papa"},
+   "birth_care_persons": {"state": "unknown", "source_text": "Opvang en ontmoeting onbekend."},
+   "interests": {"state": "answered", "value": [{"source_text": "auto's"}], "source_text": "auto's"},
+   "child_feelings": {"state": "unknown", "source_text": "weet ik niet"},
+   "finds_difficult": {"state": "unknown", "source_text": "Geen idee"},
+   "parent_goal": {"state": "answered", "value": "get_used_to_daily_life", "source_text": "Dat hij eraan went."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "appearance.hair_color": {"state": "answered", "value": "red_brown"},
+   "appearance.hair_style": {"state": "answered", "value": "short_curls"},
+   "appearance.skin_tone": {"state": "answered", "value": "light"},
+   "appearance.eye_color": {"state": "answered", "value": "brown"},
+   "appearance.glasses": {"state": "answered", "value": "none"},
+   "clothing": {"state": "answered", "value": "Zijn okergele trui."},
+   "baby_due_month": {"state": "answered", "value": 4},
+   "child_informed": {"state": "answered", "value": "yes"},
+   "book_moment": {"state": "answered", "value": "waiting"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama", "pregnant": true, "appearance": {"hair_color": {"state": "answered", "value": "brown"}, "hair_style": {"state": "answered", "value": "bun"}, "skin_tone": {"state": "answered", "value": "light"}, "glasses": {"state": "answered", "value": "none"}}}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa", "appearance": {"hair_color": {"state": "answered", "value": "dark_brown"}, "hair_style": {"state": "answered", "value": "short_curls"}, "skin_tone": {"state": "answered", "value": "light_medium"}, "glasses": {"state": "answered", "value": "none"}, "facial_hair": {"state": "answered", "value": "stubble"}}}]},
+   "birth_care_persons": {"state": "not_applicable"},
+   "special_moment": {"state": "answered", "value": "Elke avond zetten we zijn auto's op een rij. Dan wil hij nog één race. Papa rijdt expres de verkeerde kant op."},
+   "special_moment_with": {"state": "answered", "value": {"refs": ["papa"]}},
+   "interests": {"state": "answered", "value": [{"source_text": "auto's"}, {"source_text": "blokken"}]},
+   "laughs_about": {"state": "answered", "value": "Als papa zich onder de deken verstopt, of iets expres verkeerd doet."},
+   "catchphrase": {"state": "answered", "value": "Broem!"},
+   "feelings_observation": {"state": "answered", "value": "Hij legt zijn hand op mama's buik en zegt: dag baby."},
+   "child_feelings": {"state": "answered", "value": ["curious"]},
+   "finds_difficult": {"state": "nothing_noticed"},
+   "what_helps": {"state": "answered", "value": ["a_joke", "do_something_together"]},
+   "dedication.for": {"state": "answered", "value": "Noah"},
+   "dedication.from": {"state": "answered", "value": "mama en papa"}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-26T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "provenance": {
+  "original": {
+   "child_name": "taken_over",
+   "child_age": "taken_over",
+   "child_address_form": "taken_over",
+   "appearance.hair_color": "converted",
+   "baby_phase": "taken_over",
+   "sibling_kind": "converted",
+   "family_members": "converted",
+   "birth_care_persons": "taken_over",
+   "interests": "taken_over",
+   "child_feelings": "taken_over",
+   "finds_difficult": "converted",
+   "parent_goal": "converted"
+  },
+  "confirmed_additions": {
+   "appearance.hair_color": "fictitious",
+   "appearance.hair_style": "fictitious",
+   "appearance.skin_tone": "fictitious",
+   "appearance.eye_color": "fictitious",
+   "appearance.glasses": "fictitious",
+   "clothing": "fictitious",
+   "baby_due_month": "fictitious",
+   "child_informed": "taken_over",
+   "book_moment": "fictitious",
+   "family_members": "fictitious",
+   "birth_care_persons": "fictitious",
+   "special_moment": "fictitious",
+   "special_moment_with": "fictitious",
+   "interests": "fictitious",
+   "laughs_about": "fictitious",
+   "catchphrase": "fictitious",
+   "feelings_observation": "fictitious",
+   "child_feelings": "fictitious",
+   "finds_difficult": "fictitious",
+   "what_helps": "fictitious",
+   "dedication.for": "fictitious",
+   "dedication.from": "fictitious"
+  }
+ },
+ "not_carried_over": [
+  {"key": "child_informed", "reason": "In 1.1 stond ‘niet duidelijk’ (unclear). Die keuze bestaat niet meer, en ja of nee kiezen zou gokken zijn. De vraag blijft open in original."},
+  {"key": "first_meeting_place", "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."},
+  {"key": "baby_knowledge", "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."},
+  {"key": "usage_moment", "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."},
+  {"key": "appearance.hair_style", "reason": "De testaanname van 1.1 liet het kapsel aan ons over (design_freely). De bevestigde variant volgt nu de Noah-platen."},
+  {"key": "appearance.skin_tone", "reason": "De testaanname van 1.1 liet de huid aan ons over (design_freely). De bevestigde variant volgt nu de Noah-platen."},
+  {"key": "appearance.eye_color", "reason": "De testaanname van 1.1 liet de ogen aan ons over (design_freely). De bevestigde variant volgt nu de Noah-platen."},
+  {"key": "illustrative_design_consent", "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."}
+ ],
+ "expected": {
+  "original": {
+   "outcome": "needs_input",
+   "route": null,
+   "reason": "Verplichte antwoorden ontbreken: een deel van het uiterlijk, de maand, of Noah het al weet, waar het boek over gaat en het kleine moment. Ook is er niets om de grap of het eigen trekje op te bouwen (vraag 11, 12 of 14), en het overzicht is niet bevestigd.",
+   "open_fields": ["appearance.hair_style", "appearance.skin_tone", "appearance.eye_color", "appearance.glasses", "baby_due_month", "child_informed", "book_moment", "special_moment", "special_moment_with", "laughs_about|catchphrase|feelings_observation"],
+   "notes": "‘Dat hij eraan went.’ is omgezet naar het doel ‘wennen aan het dagelijks leven’ (besluit van de lead). De route volgt nog niet: er staat niet of Noah het weet. Minimale invoer is geen afkeuring."
+  },
+  "confirmed": {
+   "outcome": "pass",
+   "route": "waiting",
+   "reason": "Elke verplichte vraag heeft een antwoord, er is genoeg voor een verhaal en het overzicht is bevestigd; de hash hoort bij deze antwoorden.",
+   "open_fields": [],
+   "notes": "Route Wachten: Noah weet het al en het boek gaat over het wachten. In 1.1 staat ‘Bruin haar’, op de Noah-platen is het haar roodbruin: deze variant volgt de platen (red_brown) en ook de rest van het uiterlijk, de trui en de grappen passen daarbij. ‘Dat hij eraan went.’ is omgezet naar het doel ‘wennen aan het dagelijks leven’ (besluit van de lead). Vraag 8 is niet gesteld: het boek gaat over het wachten. De interesse auto's komt uit 1.1, blokken is verzonnen; daarom heet het hele antwoord fictitious."
+  }
+ }
+}

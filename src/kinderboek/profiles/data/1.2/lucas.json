@@ -1,0 +1,152 @@
+{
+ "name": "lucas",
+ "contract_version": "1.2",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.5, omgezet naar vragenlijst 1.2 (docs/STANDAARD-V2.md deel 5; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.3)",
+ "original": {
+  "contract_version": "1.2",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Lucas", "source_text": "Lucas"},
+   "child_age": {"state": "answered", "value": 3},
+   "child_address_form": {"state": "answered", "value": "he", "source_text": "hij"},
+   "appearance.hair_color": {"state": "answered", "value": "dark_brown", "source_text": "donker haar"},
+   "appearance.eye_color": {"state": "answered", "value": "brown", "source_text": "bruine ogen"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "Baby op komst"},
+   "child_informed": {"state": "answered", "value": "yes", "source_text": "op de hoogte ja"},
+   "sibling_kind": {"state": "answered", "value": "surprise", "source_text": "geslacht onbekend"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama"}, {"id": "mami", "kind": "person", "relation": "mother", "called_by_child": "mami"}], "source_text": "Mama en mami"},
+   "birth_care_persons": {"state": "answered", "value": {"other_text": "Oma misschien", "plan_certainty": "uncertain"}, "source_text": "Oma misschien"},
+   "special_moment": {"state": "answered", "value": "Samen buiten spelen", "source_text": "Samen buiten spelen"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "interests": {"state": "answered", "value": [{"source_text": "voetbal"}], "source_text": "voetbal"},
+   "favourite_toy.name": {"state": "answered", "value": "Beer", "source_text": "Beer", "markers": ["vague"]},
+   "feelings_observation": {"state": "answered", "value": "Vraagt veel of hij ook nog bij mama mag zitten.", "source_text": "Vraagt veel of hij ook nog bij mama mag zitten."},
+   "child_feelings": {"state": "answered", "value": ["insecure_or_afraid", "happy"], "source_text": "onzeker/soms blij"},
+   "finds_difficult": {"state": "answered", "value": "Aandacht delen.", "source_text": "aandacht delen"},
+   "parent_goal": {"state": "answered", "value": "other", "source_text": "geruststellen"},
+   "must_include": {"state": "answered", "value": "Wel vrolijk houden, niet te spannend.", "source_text": "Wel vrolijk houden, niet te spannend."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "appearance.hair_style": {"state": "answered", "value": "short_straight"},
+   "appearance.skin_tone": {"state": "answered", "value": "light_medium"},
+   "appearance.glasses": {"state": "answered", "value": "none"},
+   "clothing": {"state": "answered", "value": "Een blauwe trui."},
+   "baby_due_month": {"state": "answered", "value": 6},
+   "book_moment": {"state": "answered", "value": "waiting"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama", "pregnant": true, "appearance": {"hair_color": {"state": "answered", "value": "light_brown"}, "hair_style": {"state": "answered", "value": "shoulder_wavy"}, "skin_tone": {"state": "answered", "value": "light"}}}, {"id": "mami", "kind": "person", "relation": "mother", "called_by_child": "mami", "appearance": {"hair_color": {"state": "answered", "value": "dark_brown"}, "hair_style": {"state": "answered", "value": "ponytail"}, "skin_tone": {"state": "answered", "value": "light_medium"}}}]},
+   "birth_care_persons": {"state": "not_applicable"},
+   "special_moment_with": {"state": "answered", "value": {"refs": ["mami"]}},
+   "laughs_about": {"state": "answered", "value": "Als mami hem nadoet."},
+   "catchphrase": {"state": "answered", "value": "Ik ook!"},
+   "favourite_toy.kind": {"state": "answered", "value": "bear"},
+   "favourite_toy.color": {"state": "answered", "value": "brown"},
+   "what_helps": {"state": "answered", "value": ["on_lap"]},
+   "dedication.from": {"state": "answered", "value": "mama en mami"}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-26T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [
+  {
+   "external_id": "tegenvoorbeeld-oudere-lucas-1.2",
+   "intake_version": 1,
+   "basis": "De oudere Lucas (3,5 jaar) van spec 01 §7.5, omgezet naar vragenlijst 1.2: een ander profiel, alleen als tegenvoorbeeld voor de test op profielscheiding (PL-14, GAP-27). Nooit samenvoegen met Lucas (3).",
+   "payload": {
+    "contract_version": "1.2",
+    "answers": {
+     "child_name": {"state": "answered", "value": "Lucas", "source_text": "Lucas"},
+     "child_age": {"state": "answered", "value": 3},
+     "baby_phase": {"state": "answered", "value": "expected", "source_text": "zusje op komst"},
+     "sibling_kind": {"state": "answered", "value": "sister", "source_text": "zusje op komst"},
+     "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama"}]},
+     "birth_care_persons": {"state": "answered", "value": {"other_text": "opa/oma tijdens bevalling", "plan_certainty": "uncertain"}, "source_text": "opa/oma tijdens bevalling"},
+     "special_moment": {"state": "answered", "value": "voorlezen met mama", "source_text": "voorlezen met mama"},
+     "special_moment_with": {"state": "answered", "value": {"refs": ["mama"]}},
+     "interests": {"state": "answered", "value": [{"source_text": "voetbal"}, {"source_text": "Playmobil"}], "source_text": "voetbal, Playmobil"}
+    }
+   },
+   "provenance": {
+    "child_name": "taken_over",
+    "child_age": "taken_over",
+    "baby_phase": "taken_over",
+    "sibling_kind": "taken_over",
+    "family_members": "converted",
+    "birth_care_persons": "taken_over",
+    "special_moment": "taken_over",
+    "special_moment_with": "taken_over",
+    "interests": "taken_over"
+   },
+   "not_carried_over": [
+    {"key": "child_age_note", "reason": "Standaard V2 vraagt alleen de leeftijd: 2, 3, 4 of 5. Een opmerking als 'bijna 4' telde nergens voor mee."}
+   ]
+  }
+ ],
+ "provenance": {
+  "original": {
+   "child_name": "taken_over",
+   "child_age": "taken_over",
+   "child_address_form": "taken_over",
+   "appearance.hair_color": "converted",
+   "appearance.eye_color": "converted",
+   "baby_phase": "taken_over",
+   "child_informed": "taken_over",
+   "sibling_kind": "converted",
+   "family_members": "converted",
+   "birth_care_persons": "taken_over",
+   "special_moment": "taken_over",
+   "special_moment_with": "taken_over",
+   "interests": "taken_over",
+   "favourite_toy.name": "taken_over",
+   "feelings_observation": "taken_over",
+   "child_feelings": "taken_over",
+   "finds_difficult": "converted",
+   "parent_goal": "converted",
+   "must_include": "taken_over"
+  },
+  "confirmed_additions": {
+   "appearance.hair_style": "fictitious",
+   "appearance.skin_tone": "fictitious",
+   "appearance.glasses": "fictitious",
+   "clothing": "fictitious",
+   "baby_due_month": "fictitious",
+   "book_moment": "fictitious",
+   "family_members": "fictitious",
+   "birth_care_persons": "fictitious",
+   "special_moment_with": "fictitious",
+   "laughs_about": "fictitious",
+   "catchphrase": "fictitious",
+   "favourite_toy.kind": "fictitious",
+   "favourite_toy.color": "fictitious",
+   "what_helps": "fictitious",
+   "dedication.from": "fictitious"
+  }
+ },
+ "not_carried_over": [
+  {"key": "first_meeting_place", "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."},
+  {"key": "child_expectation", "reason": "Hoort nu bij vraag 14. De ouder schreef ‘Geen idee eigenlijk’: dat voegt niets toe aan wat daar al staat."},
+  {"key": "baby_knowledge", "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."},
+  {"key": "favourite_color", "reason": "Standaard V2 vraagt niet meer naar de lievelingskleur."},
+  {"key": "usage_moment", "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."},
+  {"key": "appearance.hair_style", "reason": "De testaanname van 1.1 liet het kapsel aan ons over (design_freely). De bevestigde variant heeft nu een verzonnen keuze."},
+  {"key": "appearance.skin_tone", "reason": "De testaanname van 1.1 liet de huid aan ons over (design_freely). De bevestigde variant heeft nu een verzonnen keuze."},
+  {"key": "illustrative_design_consent", "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."}
+ ],
+ "expected": {
+  "original": {
+   "outcome": "needs_input",
+   "route": null,
+   "reason": "Verplichte antwoorden ontbreken: kapsel, huid, bril, de maand, waar het boek over gaat en met wie Lucas buiten speelt. Het overzicht is niet bevestigd.",
+   "open_fields": ["appearance.hair_style", "appearance.skin_tone", "appearance.glasses", "baby_due_month", "book_moment", "special_moment_with"],
+   "notes": "‘donker haar’ is omgezet naar donkerbruin (besluit van de lead). ‘Oma misschien’ blijft een onzeker plan; oma is geen kaart. ‘Beer’ is alleen als naam overgenomen: wat voor knuffel het is, staat er niet bij. De route volgt nog niet: wachten of rond de geboorte is niet gekozen. De oudere Lucas staat alleen in counterexamples."
+  },
+  "confirmed": {
+   "outcome": "pass",
+   "route": "waiting",
+   "reason": "Elke verplichte vraag heeft een antwoord, er is genoeg voor een verhaal en het overzicht is bevestigd; de hash hoort bij deze antwoorden.",
+   "open_fields": [],
+   "notes": "Route Wachten: Lucas weet het al en het boek gaat over het wachten. Twee moeders; alleen bij mama is zwanger aangevinkt. ‘donker haar’ is omgezet naar donkerbruin (besluit van de lead). Vraag 8 is niet gesteld: het boek gaat over het wachten. ‘Oma misschien’ uit 1.1 staat daarom alleen in original. Past bij de proeftekst van Standaard V2, deel 9."
+  }
+ }
+}

@@ -22,8 +22,14 @@ Spelregels:
 
 Deze module leest alleen bestanden. Ze schrijft niets, kent geen database en roept niets aan.
 
-De vier standaarden van pakket ST (andere pakketten voegen er later bestanden bij):
+De standaarden van pakket ST (ronde 4) en V2-STD (ronde 5a); andere pakketten voegen er bestanden bij:
 
+``intake_contract@1.2``
+    De vragenlijst van Standaard V2 (deel 5, ontwerp §17.3): negentien vragen over zes schermen. Nieuw ten opzichte
+    van 1.1: ``question`` (de letterlijke vraag), ``required`` en ``ask_when`` per veld, ``picture_lists`` (uiterlijk
+    kiest de ouder uit plaatjes, met vaste Engelse woorden voor de beeldopdracht), ``minimum_for_story``,
+    ``summary_notices`` en ``replaces`` (wat er per oude sleutel is veranderd). ``choice_label`` en ``image_words``
+    hieronder zoeken de woorden bij een keuze op.
 ``intake_contract@1.1``
     Vragenlijst V1.1 als contract (spec 01 §2): per veld de soort waarde (``text``, ``long``, ``choice``,
     ``multi_choice``, ``list``, ``object``; binnen een vorm ook ``bool``, ``card_id``, ``ref``, ``refs`` en
@@ -37,23 +43,28 @@ De vier standaarden van pakket ST (andere pakketten voegen er later bestanden bi
 ``page_plan@0.1``
     Het werkdoel van 24 pagina's, wat de pagina's rond het verhaal vult en het minimum van de drukker
     (spec 03 deel 11 punt 10, spec 02 VR-16 en VR-17).
-``pricing@0.1``
+``pricing@0.1`` en ``pricing@0.2``
     Prijzen per aanbieder en model, in miljoenste dollars, met ``verified``/``unverified``, bron en datum
-    (spec 04 §2.4 en §3.1). De prijstabel van SV1 leest het **hele bestand**: met een ``Standard`` ``s`` is dat
+    (spec 04 §2.4 en §3.1). 0.2 voegt OpenAI en de invoerprijs van Google toe (ontwerp §17.4); die bedragen zijn
+    ``unverified``. De prijstabel van SV1 leest het **hele bestand**: met een ``Standard`` ``s`` is dat
     ``services.pricing.PriceTable.from_dict({"key": s.key, "version": s.version, "status": s.status,
     "source": s.source, "data": s.data})``. De vorm ``{"version": s.version, **s.data}`` weigert de prijstabel
     (onbekende sleutels ``currency``, ``unit``, ...; bevinding ST-M8, getest in tests/test_coherence_round4.py).
+``style_profile@0.1``
+    Het vaste Engelse stijlblok van Standaard V2 deel 2, letterlijk en per zin (voor welk soort beeld en welk licht),
+    het papier, wat nooit in beeld mag en de merkmasters (ontwerp §17.4).
 
 De vorm van een inzending (ontwerp §7.4)::
 
-    {"contract_version": "1.1",
+    {"contract_version": "1.2",
      "answers": {"<veldsleutel>": {"state": "...", "value": ..., "source_text": "...", "markers": [...]}},
      "summary_confirmed": true, "summary_confirmed_at": "2026-12-18T10:00:00Z",
      "summary_content_hash": "<sha256_json(answers)>"}
 
 Een ontbrekende veldsleutel betekent ``not_answered``. ``check_intake_shape`` weigert alleen de **vorm**; wat
 inhoudelijk ontbreekt of botst (IV-01 … IV-17, ook de bevestiging en de hash van de samenvatting) beoordeelt de
-stap ``intake_validate``. Bewuste keuzes in de vorm (zie ook de ``notes`` in het contract):
+stap ``intake_validate``. De controle werkt voor elke versie van de vragenlijst: wat mag, staat in het contract en
+niet in deze code. Bewuste keuzes in de vorm (zie ook de ``notes`` in het contract):
 
 - ``answered`` vraagt een waarde die niet leeg is. Een leeg antwoord heet ``not_answered`` (of de sleutel
   weglaten): zo lopen "leeg" en "niet ingevuld" nooit door elkaar (spec 01 §2.2).
@@ -62,19 +73,26 @@ stap ``intake_validate``. Bewuste keuzes in de vorm (zie ook de ``notes`` in het
   optie ook in de lijst staan, omdat oude invoer haar met andere opties kan combineren (IV-12); de lijst
   ``same_as_state`` van het veld zegt welke optie, als enige gekozen, gelijk is aan welke toestand.
 - Kaarten (``family_members``, ``pet``) mogen een ``id`` hebben. Een verwijzing (bij ``birth_care_persons``,
-  ``special_moment_with``, ``illustrative_design_consent``, ``must_have_details``) moet naar een bestaande kaart
-  of een vaste naam wijzen; anders wordt de inzending geweigerd (spec 01 GAP-30: "technische fout").
-- Lengtes en aantallen van spec 01 GAP-12: korte tekst hooguit 80 tekens, vrije tekst hooguit 500, hooguit
-  drie interesses en drie must-have details. Te lang wordt geweigerd, nooit afgekapt. Het aantal doelen
-  (hooguit twee) is een inhoudelijke regel (IV-09) en dus geen vormfout.
+  ``special_moment_with``, in 1.1 ook ``illustrative_design_consent`` en ``must_have_details``) moet naar een
+  bestaande kaart of een vaste naam wijzen; anders wordt de inzending geweigerd (spec 01 GAP-30: "technische fout").
+  Een kaart-id is nooit een vaste naam of de sleutel van een vraag: dan is niet te zien wat een verwijzing bedoelt.
+- Een veld met ``card_only`` (1.2: ``person.hair_color``, ``pet.coat``, ...) hoort op een kaart en wordt los in de
+  inzending geweigerd.
+- Lengtes en aantallen staan in het contract: korte tekst hooguit 80 tekens, vrije tekst hooguit 500 (spec 01
+  GAP-12), hooguit drie interesses en in 1.2 hooguit drie mensen. Te lang wordt geweigerd, nooit afgekapt. Het aantal
+  doelen in 1.1 (hooguit twee) is een inhoudelijke regel (IV-09) en dus geen vormfout.
+- Een half teken (een los surrogaat, bijvoorbeeld van een afgekapte emoji) is een vormfout, waar het ook staat: zo'n
+  tekst is niet op te slaan en niet te hashen.
+- Een lijst die langer is dan mag, wordt niet nagelopen: ook een enorme inzending is snel beoordeeld.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -133,14 +151,19 @@ class StandardSet:
         object.__setattr__(self, "standards", MappingProxyType(checked))
 
     def get(self, key: str) -> Standard:
-        """De standaard met deze sleutel; ``ValidationError`` (nooit ``KeyError``) als hij niet in de set zit."""
+        """De standaard met deze sleutel; ``ValidationError`` (nooit ``KeyError``) als hij niet in de set zit.
+
+        ``data`` is een eigen kopie. Wie erin schrijft, verandert de regels van de volgende stap dus niet, terwijl
+        ``pins()`` nog de oude sha256 geeft (bevinding ST-M4). Alleen via ``standards[key]`` kan dat nog wel.
+        """
         try:
-            return self.standards[key]
+            standard = self.standards[key]
         except (KeyError, TypeError):
             known = ", ".join(sorted(self.standards)) or "geen"
             raise ValidationError(
                 f"Standaard {key!r} hoort niet bij deze productie (vastgelegd: {known})."
             ) from None
+        return replace(standard, data=copy.deepcopy(dict(standard.data)))
 
     def pins(self) -> dict[str, dict[str, str]]:
         """Per sleutel de versie en sha256: wat een productie in haar instellingen vastlegt."""
@@ -294,6 +317,71 @@ def _file_problems(document: Any, key: str, version: str) -> list[str]:
 
 
 # ----------------------------------------------------------------------------
+# De woorden bij een keuze (ontwerp §4.12 en §17.3)
+# ----------------------------------------------------------------------------
+
+
+def choice_label(contract: Standard, field_key: str, value: str) -> str:
+    """Het Nederlandse label van een keuze, zoals de ouder hem ziet: ``"red_brown"`` is "roodbruin".
+
+    Werkt voor elke vraag met vaste keuzes, ook voor de velden van een kaart (``person.hair_color``, ``pet.species``)
+    en voor contract 1.1. Een keuze die een getal is, geef je als getal: ``choice_label(contract, "child_age", 4)``.
+    ``ValidationError`` als de vraag of de keuze niet bestaat, of als de vraag geen vaste keuzes heeft.
+    """
+    field = _choice_field(contract, field_key)
+    choice = _known_choice(field_key, field, value)
+    label = field.get("choice_labels", {}).get(str(choice))
+    if not label:
+        raise ValidationError(
+            f"Intakecontract {contract.version} heeft geen label bij keuze {_show(choice)} van vraag {field_key!r}."
+        )
+    return label
+
+
+def image_words(contract: Standard, field_key: str, value: str) -> str:
+    """De vaste Engelse woorden bij een keuze uit plaatjes: ``"red_brown"`` is "reddish-brown hair".
+
+    Een beeldopdracht gebruikt altijd deze woorden en nooit eigen woorden; zo krijgt elke plaat dezelfde beschrijving.
+    ``ValidationError`` als de vraag of de keuze niet bestaat, of als er bij de vraag geen plaatjes horen (dat geldt
+    voor alle vragen van contract 1.1).
+    """
+    field = _choice_field(contract, field_key)
+    name = field.get("picture_list")
+    if name is None:
+        raise ValidationError(
+            f"Bij vraag {field_key!r} van intakecontract {contract.version} horen geen plaatjes; er zijn dus geen "
+            "vaste Engelse woorden."
+        )
+    choice = _known_choice(field_key, field, value)
+    pictures = contract.data.get("picture_lists", {}).get(name, {})
+    for picture in pictures.get("choices", ()):
+        if _same_choice(choice, picture["key"]):
+            return picture["image_words"]
+    raise ValidationError(f"Intakecontract {contract.version} mist het plaatje {_show(choice)} in de lijst {name!r}.")
+
+
+def _choice_field(contract: Any, field_key: Any) -> Mapping[str, Any]:
+    if not isinstance(contract, Standard) or contract.key != "intake_contract":
+        raise ValidationError("De woorden bij een keuze staan in het intakecontract; geef die standaard mee.")
+    fields = _ContractRules.from_standard(contract).fields
+    field = fields.get(field_key) if isinstance(field_key, str) else None
+    if field is None:
+        raise ValidationError(f"Onbekende vraag {_show(field_key)}: geen veld van intakecontract {contract.version}.")
+    return field
+
+
+def _known_choice(field_key: str, field: Mapping[str, Any], value: Any) -> Any:
+    choices = field.get("choices", ())
+    if not choices:
+        raise ValidationError(f"Vraag {field_key!r} heeft geen vaste keuzes.")
+    for choice in choices:
+        if _same_choice(value, choice):
+            return choice
+    options = ", ".join(str(choice) for choice in choices)
+    raise ValidationError(f"{_show(value)} is geen keuze van vraag {field_key!r} (kies uit {options}).")
+
+
+# ----------------------------------------------------------------------------
 # De vorm van een inzending (ontwerp §7.4)
 # ----------------------------------------------------------------------------
 
@@ -301,6 +389,11 @@ def _file_problems(document: Any, key: str, version: str) -> list[str]:
 _MAX_PROBLEMS = 50
 #: Hooguit zoveel tekens van een waarde in een melding.
 _MAX_SHOWN = 60
+#: Hooguit zoveel stappen van een plek in een melding (een diep geneste inzending geeft geen enorme melding).
+_MAX_STEPS = 6
+#: Een half teken: een los surrogaat. Python bewaart het in een tekst, maar als UTF-8 (hash, database) kan het niet.
+_HALF_CHARACTER = re.compile(r"[\ud800-\udfff]")
+_HALF_ADVICE = "Dat gebeurt bijvoorbeeld bij een afgekapte emoji. Het is niet op te slaan: vul de tekst opnieuw in."
 _ANSWER_KEYS = ("state", "value", "source_text", "markers")
 _PAYLOAD_KEYS = ("contract_version", "answers", "summary_confirmed", "summary_confirmed_at", "summary_content_hash")
 _TYPE_NAMES = {
@@ -318,11 +411,12 @@ _TYPE_NAMES = {
 def check_intake_shape(payload: Mapping[str, Any], contract: Standard) -> list[str]:
     """Nederlandse problemen met de vorm van een inzending; een lege lijst = de vorm klopt.
 
-    ``contract`` is ``intake_contract`` (``load("intake_contract", "1.1")``). Alleen de vorm telt: onbekende
-    onderdelen, verkeerde soorten waarden, onbekende of hier niet toegestane toestanden, een waarde bij een
-    toestand zonder waarde (of geen waarde bij ``answered``), onbekende keuzes en markeringen, te lange tekst,
-    te lange lijsten en verwijzingen naar een kaart die niet bestaat. Inhoudelijke regels (IV-01 … IV-17) zijn
-    voor ``intake_validate``. Gebruikt door ``submit_questionnaire`` (O1) en ``intake_validate`` (E-IN).
+    ``contract`` is ``intake_contract`` in de versie van de inzending (``load("intake_contract", "1.2")``). Alleen
+    de vorm telt: onbekende onderdelen, verkeerde soorten waarden, onbekende of hier niet toegestane toestanden, een
+    waarde bij een toestand zonder waarde (of geen waarde bij ``answered``), onbekende keuzes en markeringen, te lange
+    tekst, te lange lijsten, halve tekens en verwijzingen naar een kaart die niet bestaat. Inhoudelijke regels (IV-01
+    … IV-17, welke vragen verplicht zijn) zijn voor ``intake_validate``. Gebruikt door ``submit_questionnaire`` (O1)
+    en ``intake_validate`` (E-IN). Tien keer zoveel inzending kost hooguit ongeveer tien keer zoveel tijd.
     """
     rules = _ContractRules.from_standard(contract)
     if not isinstance(payload, Mapping):
@@ -334,9 +428,10 @@ def check_intake_shape(payload: Mapping[str, Any], contract: Standard) -> list[s
                 f"Onbekend onderdeel {_show(name)} in de inzending (toegestaan: {', '.join(_PAYLOAD_KEYS)})."
             )
     _check_payload_fields(payload, rules, problems)
+    _check_characters(payload, problems)
     answers = payload.get("answers")
     if isinstance(answers, Mapping):
-        checker = _AnswerChecker(rules, problems)
+        checker = _AnswerChecker(rules, problems, card_count=_count_cards(answers, rules.card_sources))
         for name in _sorted_keys(answers):
             checker.check_answer(name, answers[name])
         checker.check_references()
@@ -357,6 +452,10 @@ class _Problems:
         else:
             self.hidden += 1
 
+    def append_at(self, place: tuple | None, message: str) -> None:
+        """Als ``append``, met de plek ervoor; die wordt alleen opgezocht voor een melding die ook getoond wordt."""
+        self.append(f"{_place(place)}: {message}" if len(self.items) < _MAX_PROBLEMS else message)
+
     def result(self) -> list[str]:
         if not self.hidden:
             return list(self.items)
@@ -373,6 +472,7 @@ class _ContractRules:
     fields: Mapping[str, Mapping[str, Any]]
     shapes: Mapping[str, Mapping[str, Any]]
     limits: Mapping[str, int]
+    card_sources: tuple[str, ...]  # de vragen waar kaarten bij horen
     special_subjects: frozenset[str]
     id_pattern: re.Pattern[str]
 
@@ -388,6 +488,7 @@ class _ContractRules:
             shapes = data["shapes"]
             limits = {name: int(value) for name, value in data["limits"].items()}
             references = data["references"]
+            card_sources = tuple(references["card_sources"])
             special = frozenset(references["special_subjects"])
             id_pattern = re.compile(references["card_id_pattern"])
             version = str(data["contract_version"])
@@ -397,12 +498,18 @@ class _ContractRules:
             raise ValidationError(
                 f"Het intakecontract {contract.version} noemt zichzelf versie {version}; dat hoort gelijk te zijn."
             )
-        return cls(version, states, markers, fields, shapes, limits, special, id_pattern)
+        return cls(version, states, markers, fields, shapes, limits, card_sources, special, id_pattern)
 
 
 def _check_payload_fields(payload: Mapping[str, Any], rules: _ContractRules, problems: _Problems) -> None:
     if "contract_version" not in payload:
         problems.append(f"De inzending noemt geen contract_version (verwacht {rules.version!r}).")
+    elif not isinstance(payload["contract_version"], str):
+        # 1.2 als getal is niet "1.2": 1.10 en 1.1 zouden als getal hetzelfde zijn (bevinding ST-M6).
+        given = payload["contract_version"]
+        number = isinstance(given, (int, float)) and not isinstance(given, bool)
+        what = f"het getal {_show(given)}" if number else _type_name(given)
+        problems.append(f'contract_version moet de tekst "{rules.version}" zijn, niet {what}.')
     elif payload["contract_version"] != rules.version:
         problems.append(
             f"De inzending hoort bij contract {_show(payload['contract_version'])}; "
@@ -426,12 +533,75 @@ def _check_payload_fields(payload: Mapping[str, Any], rules: _ContractRules, pro
             problems.append("'summary_content_hash' moet een sha256 zijn: 64 kleine hexadecimale tekens.")
 
 
+def _check_characters(payload: Mapping[str, Any], problems: _Problems) -> None:
+    """Een half teken is een vormfout, in elke tekst en in elke naam van een onderdeel (bevinding ST-M2).
+
+    Zonder deze controle ging zo'n inzending door de vormcontrole en liep pas de hash erna stuk. Loopt elk onderdeel
+    één keer af, ook wat het contract niet kent, en zonder recursie: diep genest of een lus is geen probleem.
+    """
+    seen: dict[int, Any] = {id(payload): payload}
+    # Nog na te lopen: (houder, plek). Een plek is (de plek van de houder, stap), en None is de inzending zelf.
+    todo: list[tuple[Any, tuple | None]] = [(payload, None)]
+    while todo:
+        holder, place = todo.pop()
+        if isinstance(holder, Mapping):
+            parts = ((key, holder[key]) for key in _sorted_keys(holder))
+        else:
+            parts = enumerate(holder, start=1)
+        for step, value in parts:
+            if isinstance(step, str) and _HALF_CHARACTER.search(step):
+                problems.append_at(place, f"de naam {_show(step)} bevat een half teken. {_HALF_ADVICE}")
+            if isinstance(value, str):
+                if _HALF_CHARACTER.search(value):
+                    problems.append_at((place, step), f"de tekst bevat een half teken. {_HALF_ADVICE}")
+            elif isinstance(value, (Mapping, list, tuple)) and id(value) not in seen:
+                seen[id(value)] = value
+                todo.append((value, (place, step)))
+
+
+def _place(place: tuple | None) -> str:
+    """Waar iets staat, voor in een melding: "Antwoord op 'family_members', nummer 1, 'called_by_child'".
+
+    Net als in de andere meldingen staat ``value`` er niet bij: dat is het antwoord zelf.
+    """
+    steps: list[Any] = []
+    while place is not None:
+        place, step = place
+        steps.append(step)
+    steps.reverse()
+    if not steps:
+        return "De inzending"
+    if steps[0] == "answers" and len(steps) > 1:
+        start, rest = f"Antwoord op {_show(steps[1])}", [step for step in steps[2:] if step != "value"]
+    else:
+        start, rest = f"Onderdeel {_show(steps[0])}", steps[1:]
+    shown = [f"nummer {step}" if isinstance(step, int) else _show(step) for step in rest[:_MAX_STEPS]]
+    if len(rest) > _MAX_STEPS:
+        shown.append("…")
+    return ", ".join([start, *shown])
+
+
+def _count_cards(answers: Mapping[Any, Any], sources: tuple[str, ...]) -> int:
+    """Hoeveel kaarten er hooguit in de inzending staan. Naar meer kaarten kan geen lijst verwijzen."""
+    count = 0
+    for name in sources:
+        answer = answers.get(name)
+        value = answer.get("value") if isinstance(answer, Mapping) else None
+        if isinstance(value, (list, tuple)):
+            count += len(value)
+        elif isinstance(value, Mapping):
+            count += 1
+    return count
+
+
 class _AnswerChecker:
     """Loopt de antwoorden af en verzamelt kaarten en verwijzingen voor de controle daarna."""
 
-    def __init__(self, rules: _ContractRules, problems: _Problems) -> None:
+    def __init__(self, rules: _ContractRules, problems: _Problems, *, card_count: int) -> None:
         self.rules = rules
         self.problems = problems
+        self.card_count = card_count
+        self.cards_skipped = False  # een te lange lijst met kaarten is niet nagelopen: niet elk id is bekend
         self.card_ids: dict[str, str] = {}  # id -> waar de kaart staat
         self.references: list[tuple[str, str, str]] = []  # (waar, verwijzing, soort)
 
@@ -448,6 +618,10 @@ class _AnswerChecker:
             self.problems.append(
                 f"Vraag {name!r} leidt de engine zelf af; die hoort niet in de inzending."
             )
+            return
+        if field.get("card_only"):
+            cards = " of ".join(self.rules.card_sources)
+            self.problems.append(f"Vraag {name!r} hoort op een kaart ({cards}), niet los in de inzending.")
             return
         self._check_answer_object(f"Antwoord op {name!r}", name, field, answer)
 
@@ -493,15 +667,20 @@ class _AnswerChecker:
         if not isinstance(markers, (list, tuple)):
             self.problems.append(f"{where}: 'markers' moet een lijst zijn, niet {_type_name(markers)}.")
             return
-        seen: list[str] = []
+        known = ", ".join(sorted(self.rules.markers))
+        if len(markers) > len(self.rules.markers):
+            self.problems.append(
+                f"{where}: {len(markers)} markeringen, maar er bestaan er maar {len(self.rules.markers)} ({known})."
+            )
+            return
+        seen: set[str] = set()
         for marker in markers:
             if not isinstance(marker, str) or marker not in self.rules.markers:
-                known = ", ".join(sorted(self.rules.markers))
                 self.problems.append(f"{where}: onbekende markering {_show(marker)} (bekend: {known}).")
             elif marker in seen:
                 self.problems.append(f"{where}: de markering {marker!r} staat er twee keer in.")
             else:
-                seen.append(marker)
+                seen.add(marker)
 
     # --- waarden --------------------------------------------------------------------------
 
@@ -525,7 +704,7 @@ class _AnswerChecker:
         elif kind == "ref":
             self._check_reference(where, value, spec.get("ref", "card"))
         elif kind == "refs":
-            self._check_references(where, value, spec.get("ref", "card"))
+            self._check_references(where, spec, value)
         elif kind == "answers":
             self._check_nested_answers(where, spec, value)
         else:
@@ -565,9 +744,13 @@ class _AnswerChecker:
                 f"{where}: de lijst is leeg. Een vraag zonder antwoord heet 'not_answered' (of laat haar weg)."
             )
             return
-        seen: list[Any] = []
+        choices = spec.get("choices", ())
+        if len(value) > len(choices):
+            self.problems.append(f"{where}: {len(value)} keuzes, maar deze vraag heeft er maar {len(choices)}.")
+            return
+        seen: list[Any] = []  # hooguit zo lang als de keuzelijst van de vraag
         for item in value:
-            if not self._check_choice(where, spec.get("choices", ()), item):
+            if not self._check_choice(where, choices, item):
                 continue
             if any(_same_choice(item, earlier) for earlier in seen):
                 self.problems.append(f"{where}: {_show(item)} staat er twee keer in.")
@@ -584,15 +767,20 @@ class _AnswerChecker:
                 f"{where}: de lijst is leeg. Een vraag zonder antwoord heet 'not_answered' (of laat haar weg)."
             )
             return
-        self._check_count(where, spec, len(value))
         shape = self._shape(spec)
+        if not self._check_count(where, spec, len(value)):
+            if any(part.get("type") == "card_id" for part in shape["properties"].values()):
+                self.cards_skipped = True
+            return
         for number, item in enumerate(value, start=1):
             self._check_object(f"{where}, nummer {number}", shape, item)
 
-    def _check_count(self, where: str, spec: Mapping[str, Any], count: int) -> None:
+    def _check_count(self, where: str, spec: Mapping[str, Any], count: int) -> bool:
         maximum = spec.get("max_items")
         if maximum is not None and count > maximum:
-            self.problems.append(f"{where}: {count} stuks; hooguit {maximum} (spec 01 GAP-12).")
+            self.problems.append(f"{where}: {count} stuks; hooguit {maximum}.")
+            return False
+        return True
 
     def _shape(self, spec: Mapping[str, Any]) -> Mapping[str, Any]:
         name = spec.get("shape")
@@ -652,9 +840,16 @@ class _AnswerChecker:
             )
         elif value in self.rules.special_subjects:
             self.problems.append(f"{where}: {value!r} is een vaste naam en kan geen kaart-id zijn.")
+        elif value in self.rules.fields:
+            # Anders is bij een verwijzing niet te zien of de kaart of de vraag bedoeld is (bevinding ST-M5).
+            self.problems.append(f"{where}: {value!r} is de sleutel van een vraag en kan geen kaart-id zijn.")
 
     def _register_card(self, where: str, card_id: str) -> None:
-        if not self.rules.id_pattern.fullmatch(card_id) or card_id in self.rules.special_subjects:
+        if (
+            not self.rules.id_pattern.fullmatch(card_id)
+            or card_id in self.rules.special_subjects
+            or card_id in self.rules.fields
+        ):
             return
         if card_id in self.card_ids:
             first = self.card_ids[card_id]
@@ -671,18 +866,28 @@ class _AnswerChecker:
             return
         self.references.append((where, value, kind))
 
-    def _check_references(self, where: str, value: Any, kind: str) -> None:
+    def _check_references(self, where: str, spec: Mapping[str, Any], value: Any) -> None:
         if not isinstance(value, (list, tuple)):
             self.problems.append(f"{where}: de waarde moet een lijst met verwijzingen zijn, niet {_type_name(value)}.")
             return
-        seen: list[str] = []
+        # Te lang is te lang: niet nalopen (bevinding ST-M1: 40.000 verwijzingen kostten eerder 9 seconden).
+        if not self._check_count(where, spec, len(value)):
+            return
+        if spec.get("max_items") is None and len(value) > self.card_count:
+            sources = " en ".join(self.rules.card_sources)
+            self.problems.append(
+                f"{where}: meer verwijzingen ({len(value)}) dan kaarten in de inzending ({self.card_count}, "
+                f"bij {sources})."
+            )
+            return
+        seen: set[str] = set()
         for item in value:
             if isinstance(item, str) and item in seen:
                 self.problems.append(f"{where}: de verwijzing {_show(item)} staat er twee keer in.")
                 continue
-            self._check_reference(where, item, kind)
+            self._check_reference(where, item, spec.get("ref", "card"))
             if isinstance(item, str):
-                seen.append(item)
+                seen.add(item)
 
     def check_references(self) -> None:
         """Elke verwijzing moet naar een kaart van deze inzending wijzen (of een vaste naam): spec 01 GAP-30."""
@@ -691,8 +896,16 @@ class _AnswerChecker:
                 continue
             if kind == "subject" and value in self.rules.special_subjects:
                 continue
-            if kind == "detail" and value in self.rules.fields:
+            field = self.rules.fields.get(value) if kind == "detail" else None
+            if field is not None and field.get("derived"):
+                self.problems.append(
+                    f"{where}: verwijst naar {value!r}, maar dat leidt de engine zelf af; de ouder vult het niet in."
+                )
                 continue
+            if field is not None and not field.get("card_only"):
+                continue
+            if self.cards_skipped:
+                continue  # de lijst met kaarten is al geweigerd; of deze kaart erin staat, is niet nagekeken
             if kind == "subject":
                 hint = f"een kaart-id of {', '.join(sorted(self.rules.special_subjects))}"
             elif kind == "detail":
@@ -725,7 +938,7 @@ def _is_timestamp(value: Any) -> bool:
 
 def _sorted_keys(mapping: Mapping[Any, Any]) -> list[Any]:
     """Sleutels in een vaste volgorde (tekst eerst), zodat dezelfde inzending dezelfde melding geeft."""
-    return sorted(mapping, key=lambda key: (not isinstance(key, str), str(key)))
+    return sorted(mapping, key=lambda key: (False, key) if isinstance(key, str) else (True, _show(key)))
 
 
 def _show(value: Any) -> str:

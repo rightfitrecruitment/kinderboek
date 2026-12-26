@@ -5,6 +5,7 @@
 # in de repository en bij het uitchecken altijd LF, nooit CRLF.
 src/kinderboek/engine/standards/data/*.json text eol=lf
 src/kinderboek/profiles/data/*.json text eol=lf
+src/kinderboek/profiles/data/1.2/*.json text eol=lf
 src/kinderboek/core/migrations/*.sql text eol=lf
 
 # Lettertypen zijn binair (ingesloten in de PDF, met licentie): nooit regeleinden omzetten of als tekst vergelijken.
