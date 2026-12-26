@@ -1876,6 +1876,11 @@ de echte diensten.
 
 ### 5.9 De code van de indeling, zoals uitgevoerd
 
+> **Let op (26-12-2026).** Op vier plekken zegt de tekst van dit document iets anders dan de code hieronder. Dan geldt de
+> tekst: een 504 is `temporary_outcome_unknown` en mogelijk betaald (5.3); een kale `httpx2.TransportError` wordt bij Claude
+> net zo ingedeeld als bij Google (5.2); een 429 met code `schema_compilation_rate_limit_exceeded` is tijdelijk (11.2); een
+> 409 bij Claude is `permanent` (5.2, het voorzichtige antwoord).
+
 Dit is letterlijk de code uit [PoC-FB]; alleen de regels met `import` zijn hier samengevat. Het is een
 voorbeeld om de indeling vast te leggen, geen ontwerp van de adapters.
 
@@ -2059,6 +2064,8 @@ Voorstel, toe te voegen aan `dependencies` ([REPO] `pyproject.toml:11-20`):
     "httpx2>=2.18.1,<3",         # HTTP-onderlaag van beide pakketten; de adapters vangen de fouten ervan af
     "pydantic>=2.14.4,<3",       # schema's voor de JSON-antwoorden van Claude
 ```
+
+**Aangevuld op 26-12-2026:** neem `anthropic>=2.25.0,<3`. De regels van hoofdstuk 11 zijn in die versie nagelezen.
 
 | Pakket | Waarom deze ondergrens | Wat het pakket zelf eist | Status |
 |---|---|---|---|
@@ -2511,8 +2518,9 @@ niets betaald. In de `.venv` van het project is niets geïnstalleerd.
 4. **Het masker.** Ons masker is een PNG in grijstinten: wit = mag, zwart = blijft (ontwerp §17.6). Overal waar het niet
    zwart is, wordt alfa 0 (doorzichtig); de rest is dekkend. De zachte rand hoort dus bij het vlak dat het model
    schildert. Onze eigen software plakt daarna met de zachte rand terug.
-5. **Altijd vast meegeven:** `size`, `n=1`, `output_format="png"`, `background="opaque"`, `moderation="auto"` (nooit `low`), en
-   `store=False`. Nooit: `previous_request_id`, `encrypted_edit_state` (elke poging begint op de schone kamer), `input_fidelity` (verouderd), `stream`.
+5. **Altijd vast meegeven:** `size`, `n=1`, `quality` (één vaste waarde), `output_format="png"`, `background="opaque"`,
+   `moderation="auto"` (nooit `low`), en alleen bij `images.edit` ook `store=False`: `images.generate` kent dat veld in
+   pakket 3.76.1 niet. Nooit: `previous_request_id`, `encrypted_edit_state` (elke poging begint op de schone kamer), `input_fidelity` (verouderd), `stream`.
 6. **Omgeving.** Het pakket leest `OPENAI_BASE_URL`, `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, `OPENAI_ADMIN_KEY`, `OPENAI_CUSTOM_HEADERS` en `OPENAI_LOG`
    ([SDK-O] `lib/_client_auth.py`, `_utils/_logs.py`; [PoC-O 17, 18]). De adapter geeft sleutel en adres zelf mee, weigert te
    starten als `OPENAI_CUSTOM_HEADERS` is gezet, en meldt het als organisatie of project gezet zijn: die bepalen wie de
@@ -2526,7 +2534,8 @@ niets betaald. In de `.venv` van het project is niets geïnstalleerd.
 |---|---|---|
 | Geen verbinding gemaakt | `APIConnectionError` met oorzaak `httpx2.ConnectError` | `temporary_not_sent` |
 | Time-out, of verbroken tijdens het antwoord | `APITimeoutError`; `APIConnectionError` met een andere oorzaak | `temporary_outcome_unknown` (mogelijk betaald) |
-| 408, 500, 502, 503, 504 | `InternalServerError`, bij 408 `APIStatusError` | `temporary` |
+| 408, 500, 502, 503 | `InternalServerError`, bij 408 `APIStatusError` | `temporary` |
+| 504 | `InternalServerError` | `temporary_outcome_unknown` (mogelijk betaald, zoals een time-out) |
 | 429 met code `rate_limit_exceeded` | `RateLimitError` | `temporary` |
 | 429 met code `insufficient_quota` of een code die wij niet kennen | `RateLimitError` | `stop_and_ask_human` |
 | 401, 403, 404 | `AuthenticationError`, `PermissionDeniedError`, `NotFoundError` | `stop_and_ask_human` |

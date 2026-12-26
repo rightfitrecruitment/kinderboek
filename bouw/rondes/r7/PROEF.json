@@ -20,10 +20,11 @@
   "src/kinderboek/orchestrator/trials.py",
   "src/kinderboek/orchestrator/data/checker_exam@0.1.json",
   "tests/test_trials.py",
+  "src/kinderboek/engine/preview.py (alleen één functie die beelden onder elkaar zet, met haar test in tests/test_trials.py)",
   "pyproject.toml (alleen als het gegevensbestand anders niet meegaat in het pakket)"
  ],
  "migration": "none",
  "design_sections": "Standaard V2 deel 2 (Scherpte), 4 en 7, §4.10, §6.3, §6.8, §18.9, §18.10, §18.16, docs/notion/08-visual-framework.md.",
  "delivers": "`python -m kinderboek.orchestrator.trials plate | checker | series`.",
- "acceptance": "`test_trials.py::test_plate_same_question_for_both_services`, `::test_plate_own_budget_and_ledger`, `::test_live_refuses_until_everything_is_there[...]`, `::test_plate_report_and_side_by_side`, `::test_checker_set_quotes_exist_in_the_sources`, `::test_checker_asks_exactly_like_a_book`, `::test_checker_found_missed_wrongly_refused[...]`, `::test_checker_sets_no_status`, `::test_series_counts_match_by_hand`, `::test_series_same_numbers_twice`, `::test_series_unseen_book_is_never_within_the_limit`, `::test_nothing_of_a_trial_reaches_a_book`, `::test_interrupted_trial_costs_nothing_twice`, `::test_mock_is_visible_everywhere`."
+ "acceptance": "`test_trials.py::test_plate_same_question_for_both_services`, `::test_plate_own_budget_and_ledger`, `::test_live_refuses_until_everything_is_there[...]`, `::test_plate_report_and_side_by_side`, `::test_a_safety_refusal_stops_and_goes_to_a_human`, `::test_trial_production_is_closed_afterwards`, `::test_same_command_twice_pays_once_and_opnieuw_makes_a_new_one`, `::test_checker_set_quotes_exist_in_the_sources`, `::test_checker_asks_exactly_like_a_book`, `::test_checker_found_missed_wrongly_refused[...]`, `::test_checker_sets_no_status`, `::test_series_counts_match_by_hand`, `::test_series_same_numbers_twice`, `::test_series_unseen_book_is_never_within_the_limit`, `::test_nothing_of_a_trial_reaches_a_book`, `::test_interrupted_trial_costs_nothing_twice`, `::test_mock_is_visible_everywhere`."
 }

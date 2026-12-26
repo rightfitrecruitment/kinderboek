@@ -70,6 +70,55 @@ O = "docs/ONTWERP-PRODUCTIE-ENGINE.md"
 v(O, "    max_tokens: int = 4096\n    effort: str = \"\"\n", "    max_tokens: int = 16000\n    effort: str = \"\"\n")
 v(O, "env: Mapping[str, str], max_tokens: int = 4096,\n", "env: Mapping[str, str], max_tokens: int = 16000,\n")
 v(O, '    max_tokens: int = 4096; effort: str = ""\n', '    max_tokens: int = 16000; effort: str = ""     # het denken van het model telt mee (spec 04 §11.2)\n')
+# 2b. een dienst die geen 2:1 kent (Google) maakt 16:9: de bytes blijven zoals ze kwamen, content_box zegt welk deel gevraagd was
+v("src/kinderboek/services/types.py", '''    possibly_paid: bool = False
+
+    def __post_init__(self) -> None:
+        if self.outcome not in RESPONSE_OUTCOMES:
+''', '''    possibly_paid: bool = False
+    # Het gevraagde deel van het beeld (links, boven, rechts, onder, in beeldpunten) als de dienst een andere verhouding
+    # maakt dan gevraagd. De bytes zelf blijven precies zoals ze binnenkwamen; paint_image (ontwerp §18.9) snijdt bij.
+    content_box: tuple[int, int, int, int] | None = None
+
+    def __post_init__(self) -> None:
+        if self.outcome not in RESPONSE_OUTCOMES:
+''')
+v("src/kinderboek/services/types.py", '''        _require_bool(self.possibly_paid, "possibly_paid")
+
+
+@dataclass(frozen=True)
+class CallContext:
+''', '''        _require_bool(self.possibly_paid, "possibly_paid")
+        if self.content_box is not None:
+            box = tuple(self.content_box)
+            if self.image is None or len(box) != 4:
+                raise ValueError("content_box hoort bij een beeld en heeft vier getallen: links, boven, rechts en onder.")
+            for value in box:
+                _require_int(value, "content_box", minimum=0)
+            if box[0] >= box[2] or box[1] >= box[3]:
+                raise ValueError("content_box moet een breedte en een hoogte hebben.")
+            _set(self, "content_box", box)
+
+
+@dataclass(frozen=True)
+class CallContext:
+''')
+v("tests/test_services_mock.py", '''    assert ProviderResponse(outcome="refusal", served_model="").served_model == ""
+''', '''    assert ProviderResponse(outcome="refusal", served_model="").served_model == ""
+    image = {"outcome": "image", "served_model": "m", "image": b"beeld", "image_mime": "image/png"}
+    assert ProviderResponse(**image).content_box is None
+    assert ProviderResponse(**image, content_box=[0, 170, 5440, 2890]).content_box == (0, 170, 5440, 2890)
+    for box in ((0, 0, 10), (0, 0, 0, 10), (0, 10, 10, 10), (-1, 0, 10, 10), (0.0, 0, 10, 10), (True, 0, 10, 10)):
+        with pytest.raises((TypeError, ValueError)):
+            ProviderResponse(**image, content_box=box)
+    with pytest.raises(ValueError, match="content_box hoort bij een beeld"):
+        ProviderResponse(outcome="ok", served_model="m", content_box=(0, 0, 10, 10))
+''')
+v(O, '''    retirement_time: str = ""; sdk: str = ""; cost_micros: int | None = None; possibly_paid: bool = False
+''', '''    retirement_time: str = ""; sdk: str = ""; cost_micros: int | None = None; possibly_paid: bool = False
+    content_box: tuple[int, int, int, int] | None = None   # het gevraagde deel (links, boven, rechts, onder, in beeldpunten)
+    # als de dienst een andere verhouding maakt; de bytes blijven zoals ze kwamen, paint_image snijdt bij (§18.9)
+''')
 # 3. één vaste tekst bij een open beslissing (intake, verhaal en beeld gebruiken hem)
 v("src/kinderboek/core/taxonomy.py", '"brief_open_decision": "De Story Brief heeft een open beslissing"',
   '"brief_open_decision": "Er is een beslissing nodig voordat we verder kunnen"')

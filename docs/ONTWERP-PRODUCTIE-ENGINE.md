@@ -1633,7 +1633,8 @@ class PaintedImage:
     settings: dict[str, str]                        # voor generation_settings (§18.9)
 def paint_image(ctx: StepContext, request: ImageRequest, *, plate: PlateUse | None = None, mask: bytes | None = None,
                 sequence: int = 0) -> PaintedImage
-    # §18.9 punt 2 en 3, voor het portret, de voorwerpen, elke plaat en de kaft; zet base_image en mask zelf in de aanvraag
+    # §18.9 punt 2 en 3, voor het portret, de voorwerpen, elke plaat en de kaft; zet base_image en mask zelf in de aanvraag;
+    # heeft het antwoord een content_box, dan snijdt hij precies dat deel uit (zonder verlies) vóór het terugplakken
 
 # engine/illustration.py, engine/autorevise.py (E-ART)
 ART_STEP: StepDefinition                            # ('scene_art', ('scene', 'cover'))
@@ -1666,7 +1667,10 @@ def findings_from_readings(readings: Sequence[GatewayResult], checks: Sequence[V
                            scene_id: int | None, level: str, target_type: str) -> list[QAFinding]
     # één of twee lezingen van dezelfde vragen; alleen goed als elke lezing 'pass' geeft met zekerheid medium of high (§18.10)
 def judge_image(ctx: StepContext, inp: ImageCheckInput, *, story_text: str = "", references: Sequence[ImageInput] = (),
-                previous: Mapping[str, Any] | None = None, attempt: int = 1) -> list[QAFinding]
+                previous: Mapping[str, Any] | None = None, attempt: int = 1,
+                excused: Mapping[str, str] | None = None) -> list[QAFinding]
+    # excused: vraag -> Nederlandse reden, alleen voor de proef van de controleur (PROEF, §18.16). Zo'n vraag wordt niet
+    # gemeten en niet gesteld, vraagt geen basis of voorbeeld, geeft geen bevinding en houdt de lezingen niet tegen
     # eerst code; na een critical van de code geen betaalde lezing, anders twee losse (sequence 1 en 2); bouwt de vraag zelf
     # (beeld, basis, voorbeelden, detailvakken, tekst en brief) en slaat niets op; voor E-REF en E-ART. attempt gaat alleen
     # in de metadata (niet in de vraag en niet in request_hash), zodat een gescripte fout per poging te richten is
@@ -1702,6 +1706,8 @@ def integral_check(ctx: StepContext, plan: BookPlan, review_export: BookExport, 
     # open blokkerende bevindingen, en de integrale beoordeling (vision, overlappende groepen + samenvatting)
 def review_package(ctx: StepContext, plan: BookPlan, review_export: BookExport, report: ArtifactRecord) -> dict
 def notices_for(ctx: StepContext) -> tuple[str, ...]   # ("Gemaakt met voorlopige standaarden",) als standards.not_approved() niet leeg is
+def notices_for_project(backend: Backend, project_id: int) -> tuple[str, ...]   # voor wie geen stap is (de knop in het Lab);
+    # notices_for gebruikt haar
 
 # engine/feedback.py (E-FB)
 FEEDBACK_STEP: StepDefinition                       # ('feedback', ('review',))
@@ -1794,6 +1800,11 @@ def decide(backend: Backend, job_id: int, *, kind: str, actor: str, reason: str,
            data: Mapping[str, Any] | None = None) -> JobStatus      # kind in taxonomy.DECISION_KINDS; via backend.decisions
 def cancel_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> JobStatus
 def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> JobStatus   # awaiting_human_review -> queued
+@dataclass(frozen=True)
+class LiveReadiness:
+    paid_calls_enabled: bool; keys: Mapping[str, bool]; refusals: tuple[str, ...]    # keys: dienst -> is er een bruikbare sleutel
+def live_readiness(*, env: Mapping[str, str] | None = None) -> LiveReadiness
+    # leest alleen, via services.settings; geeft nooit (een deel van) een sleutel terug; voor het Lab, de CLI en trials
 ```
 
 `python -m kinderboek.orchestrator` (`__main__.py`, T14):
@@ -1807,7 +1818,7 @@ def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> Job
 | `outputs JOB` | `job_outputs` met paden van de PDF's |
 | `resume JOB --actor NAAM --reason TEKST` | `resume_job` |
 | `decide JOB --kind SOORT --actor NAAM --reason TEKST [--data JSON]` | `decide`; zonder `--kind` toont hij welke beslissing er wacht en met welke opdracht je die neemt (ook het gezinsportret) |
-| `budget JOB --project EURO\|--job EURO --actor NAAM --reason TEKST` | het budget van het project of van de productie, via `decide` en `backend.production` |
+| `budget JOB --project USD\|--job USD --actor NAAM --reason TEKST` | het budget van het project of van de productie, in dollars (zoals alle bedragen), via `decide` en `backend.production` |
 | `masters list\|import\|release\|retire …` | de merkmasters (`backend.references`) en de kamerplaten (`backend.rooms`); vrijgeven vraagt altijd een naam |
 | algemeen: `--data-dir PAD` | zet `KINDERBOEK_DATA_DIR` voor deze aanroep |
 
@@ -4593,7 +4604,8 @@ proefproductie keurt zichzelf niet goed. De tests en de demo gebruiken een herke
 2. `ImageRequest(task="scene_art", prompt, references, aspect_ratio="2:1", image_size, base_image, mask)` naar de rol
    `illustrator`.
 3. `paste_back(basis, antwoord, masker)`. Alleen het **teruggeplakte** PNG-bestand wordt een beeld van het project;
-   het ruwe antwoord van de dienst blijft in het grootboek. `changed_outside` moet 0 zijn, anders stopt de stap
+   het ruwe antwoord van de dienst blijft in het grootboek, byte voor byte. Kent de dienst geen 2:1 (Google), dan zegt
+   `content_box` in het antwoord welk deel gevraagd was; `paint_image` snijdt dat er eerst uit (nooit vergroten of uitrekken). `changed_outside` moet 0 zijn, anders stopt de stap
    (`blocked` `internal_error`: dat hoort nooit te gebeuren). Is het antwoord niet 2 op 1 of te klein, dan valt er
    niets terug te plakken: het ruwe bestand wordt wel bewaard, krijgt een `critical` op vraag 1 en telt als poging.
    Punt 2 en 3 doet `paint_image` (E-REF), ook voor het portret.
@@ -4830,7 +4842,7 @@ dan vervalt zij.
 
 | Pakket | Wat Standaard V2 toevoegt |
 |---|---|
-| SV2 | drie adapters; het masker omzetten naar wat de dienst wil; 16:9 bijsnijden naar 2:1 als de dienst geen 2:1 kent; prijzen opnieuw nakijken (`pricing@0.3`) |
+| SV2 | de adapters van drie diensten; het masker omzetten naar wat de dienst wil; bij een dienst zonder 2:1 vraagt de adapter 16:9 en geeft hij in `content_box` aan welk deel gevraagd was; de losse voorbeelden houden hun nummer (een kaart van het vlak gaat als laatste mee). De prijzen kijkt de hoofdsessie opnieuw na (`pricing@0.3`) |
 | LAB | het wachtmoment met portret en voorwerpen (goedkeuren of met reden terug), kamerplaten importeren en vrijgeven, de drie kaarten met het oordeel, de bevindingen per vraag met beide lezingen, de vragen voor de mens bij de eindcontrole, nieuwe productie met vragenlijst 1.2 |
 | T14 | een volledige proefproductie voor alle zes gezinnen (met een gemaakt geval voor `baby_joins_in`); een generale repetitie: elke vraag van een volledige proefproductie gaat zonder netwerk langs de echte adapters |
 | PROEF (nieuw) | `python -m kinderboek.orchestrator.trials`: `plate` (dezelfde proefplaat bij Google en OpenAI), `checker` (de afgekeurde Noah-platen en Noah A en B moeten afvallen, de goedgekeurde slagen, met precies dezelfde vragen als in een boek) en `series` (1, 6 of 18 boeken; elke fout, correctie, aanroep en kostenpost geteld naast de grens van deel 7). Alles buiten de boeken om, met een eigen budget; kiezen en vrijgeven doet een mens |
