@@ -1,18 +1,27 @@
 """Merkmasters en de referentiebeelden van een project.
 
-**Merkmasters** (``brand_masters``) gelden voor alle boeken: de stijlmaster VIS-S01 en de layoutmaster
-VIS-L01 (spec 03 §4.3). Ze zijn versies per sleutel. Alleen een mens importeert er een, geeft hem vrij
-of trekt hem in, altijd met naam; de engine schrijft hier nooit (de database weigert een naam die met
-``engine:`` begint). Per sleutel is hooguit één versie vrijgegeven: een nieuwe vrijgave trekt de vorige
-in, in dezelfde transactie.
+**Merkmasters** (``brand_masters``) gelden voor alle boeken: een stijlmaster en een layoutmaster. Ze zijn
+versies per sleutel. Alleen een mens importeert er een, geeft hem vrij of trekt hem in, altijd met naam; de
+engine schrijft hier nooit (de database weigert een naam die met ``engine:`` begint). Per sleutel is hooguit
+één versie vrijgegeven: een nieuwe vrijgave trekt de vorige in, in dezelfde transactie. Er zijn vier bekende
+sleutels:
+
+- VIS-S02 (stijl) en VIS-L02 (layout) gelden sinds Standaard V2. Het zijn de Noah-platen **zonder tekst**. De
+  beeld-AI tekent nooit letters, want de code zet de tekst; een voorbeeld waar al letters in staan, lokt dat
+  juist uit.
+- VIS-S01 en VIS-L01 (spec 03 §4.3) horen bij de stijl van daarvoor. Ze blijven bekend, zodat de geschiedenis
+  klopt. Een S02 of L02 wordt nooit als S01 of L01 uitgegeven, en andersom ook niet.
+
+De vaste kamers van Standaard V2 staan apart: zie ``core/rooms.py``. Een kamerplaat volgt dezelfde regels als
+een master en gebruikt daarom hulpfuncties van deze module.
 
 Een vervangend beeld mag nooit doorgaan voor een merkmaster (opdracht, spec 03 deel 11 punt 1):
 
 - een sleutel die met ``MOCK`` begint (een proefstand-in) kan nooit een merkmaster zijn;
-- een bekende sleutel heeft een vaste rol (VIS-S01 stijl, VIS-L01 layout);
+- een bekende sleutel heeft een vaste rol (VIS-S01 en VIS-S02 stijl, VIS-L01 en VIS-L02 layout);
 - een bestand dat in een project als nepbeeld bekend is (generator ``mock:...``, of het beeld van een
   nepreferentie) wordt geweigerd;
-- één bestand is nooit twee merkmasters;
+- één bestand is nooit twee merkmasters, en nooit ook een kamerplaat;
 - ``master_bytes`` levert alleen precies het vastgelegde bestand (de hash wordt nagerekend).
 
 **Projectreferenties** (``project_references``) zijn referentiebeelden van één project (personage,
@@ -21,6 +30,12 @@ altijd een herkenbare proefstand-in (``MOCK-...``, nep); een sleutel ``VIS-...``
 dat als nepbeeld bekend is (van een nepdienst, of al een proefstand-in), wordt nooit een echte referentie.
 De status volgt ontwerp §3.5: 'voorlopig' zet alleen de engine (na een geslaagde controle), 'goedgekeurd'
 alleen een mens. Een afgerond of gearchiveerd project ligt vast (A5).
+
+**Het gezinsportret** is de projectreferentie met de vaste sleutel FAMILY-PORTRAIT (rol personage). Daarop ziet
+de ouder hoe het gezin er in het hele boek uitziet; de ouder (in deze fase: de eigenaar) geeft dus het laatste
+ja. Het portret blijft 'kandidaat' tot een mens het goed- of afkeurt. De engine zet het nooit op 'voorlopig' en
+keurt het ook niet af: is het niet goed genoeg, dan maakt hij een nieuwe versie. Dat geldt ook voor een
+proefportret (``is_mock=True``), en de database bewaakt het mee (migratie 0007).
 
 Een afgekeurd referentiebestand (sha256) komt in dat project niet terug als referentie: niet onder dezelfde
 sleutel, niet onder een andere sleutel en niet als kopie (een ander beeld met precies dezelfde bytes). Een
@@ -39,6 +54,7 @@ import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,7 +73,7 @@ from ._shared import (
     require_row,
 )
 from .canonical import canonical_json, sha256_bytes
-from .db import Database, utc_now
+from .db import Database, is_sqlite_integer, utc_now
 from .errors import NotFoundError, ValidationError
 from .filestore import FileStore, StoredFile, prepare_image
 from .images import get_image, rejected_file_problem
@@ -71,7 +87,6 @@ from .taxonomy import (
     REFERENCE_ROLES,
     REFERENCE_STATUSES,
     REFERENCE_TRANSITIONS,
-    require_choice,
     transition_problem,
 )
 
@@ -79,8 +94,17 @@ from .taxonomy import (
 #: cijfers en '-', hooguit 64 tekens.
 KEY_PATTERN = re.compile(r"[A-Z][A-Z0-9-]{0,63}")
 
-#: De merkmasters van het merk en hun rol (spec 03 §4.3).
-KNOWN_MASTER_ROLES: dict[str, str] = {"VIS-S01": "style_master", "VIS-L01": "layout_master"}
+#: De merkmasters van het merk en hun rol. S02 en L02 gelden sinds Standaard V2 (de Noah-platen zonder tekst);
+#: S01 en L01 (spec 03 §4.3) blijven bekend als geschiedenis.
+KNOWN_MASTER_ROLES: dict[str, str] = {
+    "VIS-S01": "style_master",
+    "VIS-L01": "layout_master",
+    "VIS-S02": "style_master",
+    "VIS-L02": "layout_master",
+}
+
+#: De vaste sleutel van het gezinsportret van een project (ontwerp §17.5). Alleen een mens beslist erover.
+FAMILY_PORTRAIT_KEY = "FAMILY-PORTRAIT"
 
 #: Een sleutel die hiermee begint, is een proefstand-in: nooit een merkmaster (database: ``NOT LIKE 'MOCK%'``).
 MOCK_KEY_PREFIX = "MOCK"
@@ -104,9 +128,6 @@ REFERENCE_DECIDERS: dict[tuple[str, str], frozenset[str]] = {
 _ROLE_ORDER: dict[str, int] = {role.lower(): position for position, role in enumerate(PROMPT_REFERENCE_ROLES)}
 
 _MAX_FILENAME = 255
-
-#: Het grootste nummer dat SQLite als geheel getal kan bewaren: een groter nummer (id) bestaat nergens.
-_MAX_ID = 2**63 - 1
 
 
 @dataclass(frozen=True)
@@ -233,7 +254,12 @@ class ReferenceService:
                         f"({MASTER_STATUSES[duplicate.status].lower()}). Er is niets veranderd."
                     )
                 _record_repairs(
-                    conn, stored, problem, master_id=duplicate.id, users_before=users_before, actor=imported_by
+                    conn,
+                    stored,
+                    problem,
+                    subject=("brand_master", duplicate.id),
+                    users_before=users_before,
+                    actor=imported_by,
                 )
                 return duplicate
             version_no = (versions[-1].version_no if versions else 0) + 1
@@ -264,7 +290,12 @@ class ReferenceService:
             master_id = int(cursor.lastrowid)
             if problem:
                 _record_repairs(
-                    conn, stored, problem, master_id=master_id, users_before=users_before, actor=imported_by
+                    conn,
+                    stored,
+                    problem,
+                    subject=("brand_master", master_id),
+                    users_before=users_before,
+                    actor=imported_by,
                 )
             record_event(
                 conn,
@@ -456,7 +487,8 @@ class ReferenceService:
         gearchiveerd, niet het bestand van een afgekeurd beeld of van een afgekeurde referentie van dit
         project, onder welke sleutel ook). Een bestand dat als nepbeeld bekend is, wordt alleen een
         nepreferentie (``is_mock=True``). Is dit beeld al de nieuwste versie van deze sleutel met precies
-        dezelfde gegevens, dan komt er geen nieuwe versie: de bestaande komt terug.
+        dezelfde gegevens, dan komt er geen nieuwe versie: de bestaande komt terug. Het gezinsportret
+        (``FAMILY_PORTRAIT_KEY``) heeft altijd de rol 'personage'.
         """
         project_id = _required_id(project_id, "Het project")
         ref_key = _reference_key(ref_key)
@@ -471,6 +503,11 @@ class ReferenceService:
         if ref_key.startswith(MOCK_REFERENCE_PREFIX) and not is_mock:
             raise ValidationError(
                 f"Een sleutel die met '{MOCK_REFERENCE_PREFIX}' begint, is een proefstand-in: is_mock=True."
+            )
+        if ref_key == FAMILY_PORTRAIT_KEY and role != "character":
+            raise ValidationError(
+                f"Referentie {FAMILY_PORTRAIT_KEY} is het gezinsportret; de rol daarvan is altijd "
+                f"'{REFERENCE_ROLES['character']}', niet '{REFERENCE_ROLES[role]}'."
             )
         entity_id = _optional_id(entity_id, "Het Story Bible-onderdeel")
         if role in MASTER_ROLES and entity_id is not None:
@@ -577,74 +614,9 @@ class ReferenceService:
     def set_reference_status(
         self, reference_id: int, status: str, *, decided_by: str, note: str = ""
     ) -> ProjectReference:
-        """Leg een besluit over een referentie vast (ontwerp §3.5).
-
-        'Voorlopig' zet alleen de engine (``decided_by`` begint met ``engine:``), na een geslaagde controle;
-        'goedgekeurd' alleen een mens. Een goedgekeurde referentie afkeuren kan alleen een mens; een
-        voorlopige afkeuren mag de engine alleen met een reden (``note``). Is precies het bestand van deze
-        versie in dit project als referentie afgekeurd (onder een andere sleutel of versie), dan kan ze
-        alleen nog worden afgekeurd. Heeft een mens precies dat bestand in dit project als referentie
-        goedgekeurd, dan keurt alleen een mens het af (een afkeuring geldt voor het bestand). Dezelfde
-        status nog eens: er verandert niets.
-        """
-        reference_id = _required_id(reference_id, "De referentie")
-        _choice(status, REFERENCE_STATUSES, "de status van de referentie")
-        decided_by = _text(decided_by, "Wie besluit", required=True)
-        note = _text(note, "De toelichting")
-        decider = _ENGINE if _is_engine(decided_by) else _HUMAN
+        """Leg een besluit over een referentie vast, in een eigen transactie (zie ``set_reference_status_in``)."""
         with _database_refusals(), self._db.write() as conn:
-            reference = _get_reference(conn, reference_id)
-            require_editable(conn, reference.project_id)
-            if reference.status == status:
-                return reference
-            problem = transition_problem(
-                REFERENCE_TRANSITIONS, REFERENCE_STATUSES, reference.status, status, "Een referentie"
-            )
-            if problem:
-                raise ValidationError(problem)
-            problem = _decider_problem(reference.status, status, decider, note)
-            if problem:
-                raise ValidationError(problem)
-            sha256 = get_image(conn, reference.image_id).sha256
-            if status != "rejected":
-                refused = _rejected_file(conn, reference.project_id, sha256)
-                if refused is not None:
-                    raise ValidationError(
-                        f"Precies het bestand van deze referentie is in dit project als referentie "
-                        f"{refused['ref_key']} afgekeurd (versie {refused['version_no']}); het wordt niet meer "
-                        f"'{REFERENCE_STATUSES[status].lower()}'. Keur deze versie af of gebruik een ander beeld."
-                    )
-            elif decider == _ENGINE:
-                # Een afkeuring geldt voor het bestand (zie ``current_references``): de engine zou zo een
-                # goedkeuring door een mens ongedaan maken, en dat kan alleen een mens.
-                approved = _approved_file(conn, reference.project_id, sha256)
-                if approved is not None:
-                    raise ValidationError(
-                        f"Precies het bestand van deze referentie is in dit project als referentie "
-                        f"{approved['ref_key']} goedgekeurd (versie {approved['version_no']}); afkeuren zou die "
-                        "goedkeuring ongedaan maken. Dat besluit is aan een mens."
-                    )
-            conn.execute(
-                "UPDATE project_references SET status = ?, decided_by = ?, decided_at = ?, decision_note = ?"
-                " WHERE id = ?",
-                (status, decided_by, utc_now(), note, reference.id),
-            )
-            record_event(
-                conn,
-                project_id=reference.project_id,
-                action="reference.status_changed",
-                subject_type="reference",
-                subject_id=reference.id,
-                details={
-                    "ref_key": reference.ref_key,
-                    "version_no": reference.version_no,
-                    "old": reference.status,
-                    "new": status,
-                    "note": note,
-                },
-                actor=decided_by,
-            )
-            return _get_reference(conn, reference.id)
+            return set_reference_status_in(conn, reference_id, status, decided_by=decided_by, note=note)
 
     def set_reference_archived(self, reference_id: int, archived: bool, *, actor: str = "") -> ProjectReference:
         """Archiveer een versie van een referentie (``True``) of zet haar terug (``False``)."""
@@ -726,6 +698,100 @@ class ReferenceService:
             if reference.status != "rejected" and file_of[reference.image_id] not in rejected_files:
                 current[reference.ref_key] = reference
         return {ref.ref_key: ref for ref in sorted(current.values(), key=_reference_order)}
+
+
+# ----------------------------------------------------------------------------
+# Een besluit over een referentie, binnen een lopende transactie
+# ----------------------------------------------------------------------------
+
+
+def set_reference_status_in(
+    conn: sqlite3.Connection, reference_id: int, status: str, *, decided_by: str, note: str = ""
+) -> ProjectReference:
+    """Leg een besluit over een referentie vast, binnen de transactie van de aanroeper (ontwerp §3.5 en §4.12).
+
+    Voor wie het besluit en iets anders in één transactie vastlegt: het ja of nee op het gezinsportret samen met
+    de status van de productie (ronde 5). ``ReferenceService.set_reference_status`` is deze functie in een eigen
+    transactie. Wordt de transactie teruggedraaid, dan zijn het besluit én de logregel weg. Wat de database weigert,
+    is ook hier een ``ValidationError``.
+
+    'Voorlopig' zet alleen de engine (``decided_by`` begint met ``engine:``), na een geslaagde controle;
+    'goedgekeurd' alleen een mens. Een goedgekeurde referentie afkeuren kan alleen een mens; een voorlopige
+    afkeuren mag de engine alleen met een reden (``note``). Is precies het bestand van deze versie in dit project
+    als referentie afgekeurd (onder een andere sleutel of versie), dan kan ze alleen nog worden afgekeurd. Heeft
+    een mens precies dat bestand in dit project als referentie goedgekeurd, dan keurt alleen een mens het af (een
+    afkeuring geldt voor het bestand). Dezelfde status nog eens: er verandert niets.
+
+    Over het gezinsportret (``FAMILY_PORTRAIT_KEY``) beslist alleen een mens: het wordt nooit 'voorlopig', en de
+    engine keurt het niet goed en niet af. Ook niet langs een omweg: een andere referentie met precies hetzelfde
+    bestand keurt de engine dan evenmin af.
+    """
+    reference_id = _required_id(reference_id, "De referentie")
+    _choice(status, REFERENCE_STATUSES, "de status van de referentie")
+    decided_by = _text(decided_by, "Wie besluit", required=True)
+    note = _text(note, "De toelichting")
+    decider = _ENGINE if _is_engine(decided_by) else _HUMAN
+    reference = _get_reference(conn, reference_id)
+    require_editable(conn, reference.project_id)
+    if reference.ref_key == FAMILY_PORTRAIT_KEY:
+        problem = _family_portrait_problem(status, decider)
+        if problem:
+            raise ValidationError(problem)
+    if reference.status == status:
+        return reference
+    problem = transition_problem(REFERENCE_TRANSITIONS, REFERENCE_STATUSES, reference.status, status, "Een referentie")
+    if problem:
+        raise ValidationError(problem)
+    problem = _decider_problem(reference.status, status, decider, note)
+    if problem:
+        raise ValidationError(problem)
+    sha256 = get_image(conn, reference.image_id).sha256
+    if status != "rejected":
+        refused = _rejected_file(conn, reference.project_id, sha256)
+        if refused is not None:
+            raise ValidationError(
+                f"Precies het bestand van deze referentie is in dit project als referentie "
+                f"{refused['ref_key']} afgekeurd (versie {refused['version_no']}); het wordt niet meer "
+                f"'{REFERENCE_STATUSES[status].lower()}'. Keur deze versie af of gebruik een ander beeld."
+            )
+    elif decider == _ENGINE:
+        # Een afkeuring geldt voor het bestand (zie ``current_references``): de engine zou zo een
+        # goedkeuring door een mens ongedaan maken, en dat kan alleen een mens.
+        approved = _approved_file(conn, reference.project_id, sha256)
+        if approved is not None:
+            raise ValidationError(
+                f"Precies het bestand van deze referentie is in dit project als referentie "
+                f"{approved['ref_key']} goedgekeurd (versie {approved['version_no']}); afkeuren zou die "
+                "goedkeuring ongedaan maken. Dat besluit is aan een mens."
+            )
+        # Om dezelfde reden: het gezinsportret zou zo toch door de engine zijn afgekeurd.
+        portrait = _portrait_file(conn, reference.project_id, sha256)
+        if portrait is not None:
+            raise ValidationError(
+                f"Precies het bestand van deze referentie is in dit project het gezinsportret (versie "
+                f"{portrait['version_no']}); afkeuren zou ook dat portret afkeuren. Dat besluit is aan een mens."
+            )
+    with _database_refusals():
+        conn.execute(
+            "UPDATE project_references SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?",
+            (status, decided_by, utc_now(), note, reference.id),
+        )
+        record_event(
+            conn,
+            project_id=reference.project_id,
+            action="reference.status_changed",
+            subject_type="reference",
+            subject_id=reference.id,
+            details={
+                "ref_key": reference.ref_key,
+                "version_no": reference.version_no,
+                "old": reference.status,
+                "new": status,
+                "note": note,
+            },
+            actor=decided_by,
+        )
+    return _get_reference(conn, reference.id)
 
 
 # ----------------------------------------------------------------------------
@@ -818,7 +884,7 @@ def _reference_order(reference: ProjectReference) -> tuple[int, str, int]:
 
 
 # ----------------------------------------------------------------------------
-# Controles
+# Controles (een deel daarvan gebruikt core/rooms.py ook: een kamerplaat volgt de regels van een master)
 # ----------------------------------------------------------------------------
 
 
@@ -848,13 +914,26 @@ def _storable(text: str) -> bool:
 
 def _choice(value: Any, choices: dict[str, str], what: str) -> str:
     """Zoals ``taxonomy.require_choice``, maar ook iets wat geen tekst is (een lijst, ``None``) is een nette fout."""
-    if not isinstance(value, str):
-        raise ValidationError(f"Ongeldige waarde voor {what}: {value!r}.")
-    return require_choice(value, choices, what)
+    if not isinstance(value, str) or value not in choices:
+        raise ValidationError(f"Ongeldige waarde voor {what}: {_shown(value)}.")
+    return value
+
+
+def _shown(value: Any, limit: int = 80) -> str:
+    """Een ongeldige waarde voor in een melding: kort, en nooit een technische fout (een getal met duizenden
+    cijfers of lijsten die heel diep in elkaar zitten, kan Python niet als tekst schrijven)."""
+    try:
+        text = repr(value)
+    except (ValueError, RecursionError):
+        return f"iets van de soort {type(value).__name__}"
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _text(value: Any, what: str, *, required: bool = False) -> str:
-    """Vrije tekst: ``None`` is leeg, anders alleen tekst; zonder witruimte aan begin en eind."""
+    """Vrije tekst: ``None`` is leeg, anders alleen tekst; zonder witruimte aan begin en eind.
+
+    Verplicht (``required``) betekent: met minstens één teken dat je kunt zien.
+    """
     if value is None:
         value = ""
     if not isinstance(value, str):
@@ -862,14 +941,20 @@ def _text(value: Any, what: str, *, required: bool = False) -> str:
     text = clean_text(value)
     if not _storable(text):
         raise ValidationError(f"{what} bevat een teken dat niet kan worden opgeslagen. Er is niets opgeslagen.")
-    if required and not text:
-        raise ValidationError(f"{what} mag niet leeg zijn.")
+    if required and not _visible(text):
+        raise ValidationError(f"{what} mag niet leeg zijn{': er staan alleen onzichtbare tekens in' if text else ''}.")
     return text
 
 
+def _visible(text: str) -> str:
+    """De tekst zonder spaties, onzichtbare tekens en losse accenten: letters, cijfers, leestekens en symbolen."""
+    return "".join(char for char in text if unicodedata.category(char)[0] in "LNPS")
+
+
 def _is_engine(name: str) -> bool:
-    # De database vergelijkt met LIKE 'engine:%': zonder onderscheid tussen hoofd- en kleine letters.
-    return name.lower().startswith(ENGINE_ACTOR_PREFIX)
+    """Is dit de engine? De database vergelijkt met ``LIKE 'engine:%'``: zonder onderscheid tussen hoofd- en
+    kleine letters. Hier tellen ook onzichtbare tekens niet mee: wie eruitziet als de engine, is geen mens."""
+    return _visible(name).lower().startswith(ENGINE_ACTOR_PREFIX)
 
 
 def _human(value: Any, what: str) -> str:
@@ -885,11 +970,11 @@ def _filename(value: Any) -> str:
     return _text(value, "De bestandsnaam").replace("\\", "/").rsplit("/", 1)[-1][:_MAX_FILENAME]
 
 
-def _key(value: Any, what: str) -> str:
+def _key(value: Any, what: str, example: str = "VIS-S02 of CHILD-MAIN") -> str:
     if not isinstance(value, str) or not KEY_PATTERN.fullmatch(value):
         raise ValidationError(
-            f"{what} {value!r} heeft niet de vorm van een sleutel: eerst een hoofdletter, dan hoofdletters, "
-            "cijfers en '-', hooguit 64 tekens (bijvoorbeeld VIS-S01 of CHILD-MAIN)."
+            f"{what} {_shown(value)} heeft niet de vorm van een sleutel: eerst een hoofdletter, dan hoofdletters, "
+            f"cijfers en '-', hooguit 64 tekens (bijvoorbeeld {example})."
         )
     return value
 
@@ -919,8 +1004,8 @@ def _required_id(value: Any, what: str) -> int:
     kan bewaren, bestaat nergens (``NotFoundError``, in plaats van een ruwe ``OverflowError``)."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValidationError(f"{what} moet een nummer (id) zijn.")
-    if not -_MAX_ID - 1 <= value <= _MAX_ID:
-        raise NotFoundError(f"{what} met nummer {value} bestaat niet.")
+    if not is_sqlite_integer(value):  # het nummer niet noemen: het kan duizenden cijfers lang zijn
+        raise NotFoundError(f"{what} met dit nummer bestaat niet.")
     return value
 
 
@@ -960,19 +1045,47 @@ def _decider_problem(old: str, new: str, decider: str, note: str) -> str:
     return ""
 
 
-def _check_master_file(conn: sqlite3.Connection, master_key: str, sha256: str) -> None:
-    """Een vervangend of nagemaakt beeld gaat nooit door voor een merkmaster."""
+def _family_portrait_problem(status: str, decider: str) -> str:
+    """Leeg als dit besluit over het gezinsportret mag; anders de reden (ontwerp §17.5)."""
+    if status == "provisional":
+        return (
+            "Het gezinsportret wordt nooit 'voorlopig'. De ouder (in deze fase: de eigenaar) geeft het laatste ja: "
+            "het blijft kandidaat tot een mens het goedkeurt of afkeurt."
+        )
+    if decider == _ENGINE:
+        return (
+            "Over het gezinsportret beslist alleen een mens: de engine keurt het niet goed en niet af. Is het niet "
+            "goed genoeg, dan maakt de engine een nieuwe versie."
+        )
+    return ""
+
+
+def _check_real_file(conn: sqlite3.Connection, sha256: str, what: str) -> None:
+    """Een nepbeeld gaat nooit door voor het echte beeld (``what``: "merkmaster" of "kamerplaat")."""
     mock = _mock_image(conn, sha256)
     if mock is not None:
         raise ValidationError(
             f"Precies dit bestand is een nepbeeld (afbeelding #{mock['id']} van project {mock['project_id']} is "
-            "door een nepdienst gemaakt). Een nepbeeld kan nooit een merkmaster zijn."
+            f"door een nepdienst gemaakt). Een nepbeeld kan nooit een {what} zijn."
         )
     stand_in = _stand_in(conn, sha256)
     if stand_in is not None:
         raise ValidationError(
             f"Precies dit bestand is de proefstand-in {stand_in['ref_key']} van project {stand_in['project_id']} "
-            "(een nepreferentie). Een proefstand-in kan nooit een merkmaster zijn."
+            f"(een nepreferentie). Een proefstand-in kan nooit een {what} zijn."
+        )
+
+
+def _check_master_file(conn: sqlite3.Connection, master_key: str, sha256: str) -> None:
+    """Een vervangend of nagemaakt beeld gaat nooit door voor een merkmaster, en één beeld heeft één betekenis."""
+    _check_real_file(conn, sha256, "merkmaster")
+    plate = conn.execute(
+        "SELECT plate_key, version_no FROM room_plates WHERE sha256 = ? ORDER BY id LIMIT 1", (sha256,)
+    ).fetchone()
+    if plate is not None:
+        raise ValidationError(
+            f"Precies dit bestand is al kamerplaat {plate['plate_key']} (versie {plate['version_no']}). Een "
+            "kamerplaat kan nooit ook een merkmaster zijn."
         )
     other = conn.execute(
         "SELECT master_key, version_no FROM brand_masters WHERE sha256 = ? AND master_key <> ? ORDER BY id LIMIT 1",
@@ -1027,6 +1140,18 @@ def _approved_file(conn: sqlite3.Connection, project_id: int, sha256: str) -> sq
     ).fetchone()
 
 
+def _portrait_file(conn: sqlite3.Connection, project_id: int, sha256: str) -> sqlite3.Row | None:
+    """Het gezinsportret van dit project met precies dit bestand (``version_no``), als dat niet is afgekeurd.
+
+    Ook een gearchiveerde versie telt, zoals bij ``_approved_file``.
+    """
+    return conn.execute(
+        "SELECT r.version_no FROM project_references AS r JOIN images AS i ON i.id = r.image_id"
+        " WHERE r.project_id = ? AND r.ref_key = ? AND r.status <> 'rejected' AND i.sha256 = ? ORDER BY r.id LIMIT 1",
+        (project_id, FAMILY_PORTRAIT_KEY, sha256),
+    ).fetchone()
+
+
 def _measure_properties(data: bytes) -> dict:
     """``{"color_mode", "has_icc", "dpi"?}`` van een (al gecontroleerd) beeld, gemeten met Pillow."""
     with Image.open(io.BytesIO(data)) as image:
@@ -1050,7 +1175,7 @@ def _file_state(files: FileStore, sha256: str, file_ext: str) -> str:
 
 
 def _file_users(conn: sqlite3.Connection, sha256: str, file_ext: str) -> dict[str, Any]:
-    """Wie dit bestand al gebruikt: beelden per project en versies van masters."""
+    """Wie dit bestand al gebruikt: beelden per project, versies van masters en versies van kamerplaten."""
     images: dict[int, list[int]] = {}
     for row in conn.execute(
         "SELECT project_id, id FROM images WHERE sha256 = ? AND file_ext = ? ORDER BY project_id, id",
@@ -1063,7 +1188,13 @@ def _file_users(conn: sqlite3.Connection, sha256: str, file_ext: str) -> dict[st
             "SELECT id FROM brand_masters WHERE sha256 = ? AND file_ext = ? ORDER BY id", (sha256, file_ext)
         )
     ]
-    return {"images": images, "masters": masters}
+    plates = [
+        int(row[0])
+        for row in conn.execute(
+            "SELECT id FROM room_plates WHERE sha256 = ? AND file_ext = ? ORDER BY id", (sha256, file_ext)
+        )
+    ]
+    return {"images": images, "masters": masters, "plates": plates}
 
 
 def _record_repairs(
@@ -1071,13 +1202,17 @@ def _record_repairs(
     stored: StoredFile,
     problem: str,
     *,
-    master_id: int,
+    subject: tuple[str, int],
     users_before: dict[str, Any],
     actor: str,
 ) -> None:
     """Een hersteld bestand komt in het logboek van elk project waarvan beelden het gebruikten, en (zonder
-    project) bij de masters die het al gebruikten. Zoals bij beelden: wie het bestand nog niet gebruikte,
-    krijgt geen regel."""
+    project) bij de masters of kamerplaten die het al gebruikten. Zoals bij beelden: wie het bestand nog niet
+    gebruikte, krijgt geen regel.
+
+    ``subject`` zegt met welke import het bestand is hersteld: ``("brand_master", id)`` of ``("room_plate", id)``.
+    """
+    kind, subject_id = subject
     for project_id, image_ids in sorted(users_before["images"].items()):
         record_file_repair(
             conn,
@@ -1087,21 +1222,22 @@ def _record_repairs(
             problem=problem,
             subject_type="image",
             subject_id=image_ids[0],
-            details={"image_ids": image_ids, "brand_master_id": master_id},
+            details={"image_ids": image_ids, f"{kind}_id": subject_id},
             actor=actor,
         )
-    if users_before["masters"]:
-        record_event(
-            conn,
-            project_id=None,
-            action="file.repaired",
-            subject_type="brand_master",
-            subject_id=master_id,
-            details={
-                "brand_master_ids": users_before["masters"],
-                "sha256": stored.sha256,
-                "file_ext": stored.ext,
-                "problem": problem,
-            },
-            actor=actor,
-        )
+    for user_kind, ids in (("brand_master", users_before["masters"]), ("room_plate", users_before["plates"])):
+        if ids:
+            record_event(
+                conn,
+                project_id=None,
+                action="file.repaired",
+                subject_type=user_kind,
+                subject_id=subject_id if user_kind == kind else ids[0],
+                details={
+                    f"{user_kind}_ids": ids,
+                    "sha256": stored.sha256,
+                    "file_ext": stored.ext,
+                    "problem": problem,
+                },
+                actor=actor,
+            )

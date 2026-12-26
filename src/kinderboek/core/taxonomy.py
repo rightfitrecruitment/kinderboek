@@ -1297,7 +1297,7 @@ CHANGE_KINDS: dict[str, str] = {
     "recurring": "Een terugkerend element",
 }
 
-# --- Merkmasters en projectreferenties (brand_masters, project_references) ------------------------
+# --- Merkmasters, kamerplaten en projectreferenties (brand_masters, room_plates, project_references)
 
 #: De merkmasters gelden voor alle boeken. Alleen een mens importeert er een en geeft hem vrij.
 MASTER_ROLES: dict[str, str] = {
@@ -1311,11 +1311,19 @@ MASTER_STATUSES: dict[str, str] = {
     "retired": "Ingetrokken",
 }
 
-#: Een master. Per master is hooguit één versie vrijgegeven.
+#: Een master. Per master is hooguit één versie vrijgegeven. Een kamerplaat (``room_plates``) heeft dezelfde
+#: statussen en dezelfde overgangen.
 MASTER_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "imported": ("released", "retired"),
     "released": ("retired",),
     "retired": (),
+}
+
+#: De stand van een kamerplaat: hoe laat het in de kamer is (Standaard V2, deel 3). Welke kamers en
+#: kijkhoeken er zijn, weet de kern niet; dat staat in de standaard van de engine.
+ROOM_PLATE_LIGHTS: dict[str, str] = {
+    "day": "Dag",
+    "evening": "Avond",
 }
 
 #: De rollen van een referentiebeeld van één project. Een stijl- of layoutreferentie is daar altijd
@@ -1341,7 +1349,8 @@ PROMPT_REFERENCE_ROLES: dict[str, str] = {
     "PREVIOUS_SPREAD": "Eerdere spread",
 }
 
-#: "Voorlopig" = door de engine aangenomen; "goedgekeurd" kan alleen een mens.
+#: "Voorlopig" = door de engine aangenomen; "goedgekeurd" kan alleen een mens. Het gezinsportret wordt nooit
+#: voorlopig: daarover beslist alleen een mens (``references.FAMILY_PORTRAIT_KEY``).
 REFERENCE_STATUSES: dict[str, str] = {
     "candidate": "Kandidaat",
     "provisional": "Voorlopig",
@@ -1388,7 +1397,7 @@ IMPROVEMENT_TRANSITIONS: dict[str, tuple[str, ...]] = {
 
 #: Per tabel met een status: de toestand waarin een nieuwe rij altijd begint (ontwerp §3). Elke andere
 #: toestand loopt via de overgangen hierboven, met hun voorwaarden. De database weigert een nieuwe rij in
-#: een andere toestand (triggers ``<tabel>_initial_status`` van migratie 0006).
+#: een andere toestand (triggers ``<tabel>_initial_status`` van migratie 0006 en 0007).
 INITIAL_STATUSES: dict[str, str] = {
     "production_jobs": "queued",
     "production_steps": "pending",
@@ -1397,6 +1406,7 @@ INITIAL_STATUSES: dict[str, str] = {
     "brand_masters": "imported",
     "project_references": "candidate",
     "improvement_candidates": "proposed",
+    "room_plates": "imported",
 }
 
 # ----------------------------------------------------------------------------
@@ -1468,6 +1478,9 @@ EVENT_LABELS: dict[str, str] = {
     "master.imported": "Merkmaster geïmporteerd",
     "master.released": "Merkmaster vrijgegeven",
     "master.retired": "Merkmaster ingetrokken",
+    "room_plate.imported": "Kamerplaat geïmporteerd",
+    "room_plate.released": "Kamerplaat vrijgegeven",
+    "room_plate.retired": "Kamerplaat ingetrokken",
     "reference.added": "Referentie toegevoegd",
     "reference.status_changed": "Status van een referentie gewijzigd",
     "reference.archived": "Referentie gearchiveerd",

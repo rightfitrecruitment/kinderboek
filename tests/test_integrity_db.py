@@ -81,6 +81,7 @@ HISTORY_TABLES = {
     "book_exports",
     "export_attempts",  # migratie 0005: ook een tegengehouden of mislukte exportpoging is geschiedenis
     *PRODUCTION_TABLES,  # migratie 0006
+    "room_plates",  # migratie 0007: de kamerplaten van Standaard V2
 }
 
 #: Alle tabellen die bij precies één project horen.
@@ -94,8 +95,8 @@ PROJECT_TABLES = {
     "book_layout_versions",
     "book_exports",
     "export_attempts",
-    # Migratie 0006. Niet hier: de instellingen van een productie (bij het project via de productie) en
-    # de merkmasters (die gelden voor alle boeken).
+    # Migratie 0006. Niet hier: de instellingen van een productie (bij het project via de productie), de
+    # merkmasters en de kamerplaten van migratie 0007 (die twee gelden voor alle boeken).
     *(PRODUCTION_TABLES - {"production_job_configs", "brand_masters"}),
 }
 
@@ -107,8 +108,9 @@ GUARD_TABLE = "id_watermarks"
 
 #: Zoveel bestanden heeft de bestandsopslag van de testgegevens: per project drie beelden, de twee
 #: PDF-bestanden van de drukklare export en (sinds migratie 0006) de review-PDF waarbij het boek is
-#: beoordeeld (``fill_production``: één bestand voor binnenwerk en kaft samen). Was 10.
-STORED_FILES = 12
+#: beoordeeld (``fill_production``: één bestand voor binnenwerk en kaft samen). Was 10, toen 12. Sinds
+#: migratie 0007 ook de drie kamerplaten (``add_room_plates``), die bij geen project horen.
+STORED_FILES = 15
 
 
 # ----------------------------------------------------------------------------
@@ -338,6 +340,36 @@ def add_brand_masters(backend: Backend, picture_id: int) -> None:
         rows.brand_master(conn, "TEST-LAYOUT", "layout_master", status="retired", **file)
 
 
+def add_room_plates(backend: Backend) -> SimpleNamespace:
+    """De kamerplaten gelden voor alle boeken (migratie 0007): een kijkhoek met een vrijgegeven en een nieuwere,
+    nog niet vrijgegeven versie, en een ingetrokken kijkhoek bij avondlicht. Via de service, zoals een mens het doet.
+
+    Elke versie is een eigen bestand (één bestand kan geen twee kamerplaten zijn), dat bij geen project hoort:
+    zo tellen de back-uptests ze mee. Effen vlakken van 2 op 1, geen echte kamers.
+    """
+    plates = [
+        backend.rooms.import_plate(
+            "living_room",
+            view,
+            light,
+            png_bytes(color, (128, 64)),
+            "proefkamer.png",
+            source_note="Effen testvlak, geen echte kamerplaat.",
+            imported_by=TEST_ACTOR,
+        )
+        for color, view, light in (
+            ("#88aa77", "whole", "day"),
+            ("#8aac79", "whole", "day"),
+            ("#c8b090", "sofa_front", "evening"),
+        )
+    ]
+    return SimpleNamespace(
+        released=backend.rooms.release_plate(plates[0].id, released_by=TEST_ACTOR),
+        imported=plates[1],
+        retired=backend.rooms.retire_plate(plates[2].id, retired_by=TEST_ACTOR),
+    )
+
+
 def legacy_export(backend: Backend, project_id: int, layout_id: int, spec_id: int, title: str) -> BookExport:
     """Een export zoals de kern die vóór migratie 0005 vastlegde: elk aangeleverd bestand, zonder poging."""
     interior = backend.files.store_pdf(pdf_bytes(f"binnenwerk {title}"))
@@ -372,7 +404,8 @@ def world(backend: Backend) -> SimpleNamespace:
     mila = fill(backend, "Mila en de verdwenen ster", "Mila", "#336699")
     noor = fill(backend, "Noor en de draak", "Noor", "#993366")
     add_brand_masters(backend, noor.candidate.id)
-    return SimpleNamespace(backend=backend, mila=mila, noor=noor)
+    plates = add_room_plates(backend)
+    return SimpleNamespace(backend=backend, mila=mila, noor=noor, plates=plates)
 
 
 # ----------------------------------------------------------------------------
@@ -508,7 +541,7 @@ def history_tables(conn: sqlite3.Connection) -> list[str]:
 #: als eerste afgaan); de tests controleren dat aan de melding.
 REPLACE_GUARDS = ("_no_replace", "_id_ascending", "_version_sequence", "_initial_status")
 
-#: Wie een rij van migratie 0006 vervangt via een van deze unieke sleutels, krijgt een eigen melding (zonder
+#: Wie een rij van migratie 0006 of 0007 vervangt via een van deze unieke sleutels, krijgt een eigen melding (zonder
 #: "kan niet worden vervangen"): de regels "hooguit één" (een partiële unieke index) zeggen wat er al is, en
 #: bij een document gaat de regel voor het volgende versienummer eerder af dan de bewaking tegen vervangen.
 #: Ook dan verandert er niets (de tests vergelijken de hele database); alleen de reden luidt anders.
@@ -520,21 +553,23 @@ OWN_REFUSALS: dict[tuple[str, str], str] = {
     ),
     ("brand_masters", "ux_brand_masters_one_released"): "brand_masters: deze master heeft al een vrijgegeven versie",
     ("artifacts", "sqlite_autoindex_artifacts_1"): "artifacts: een nieuwe versie krijgt het volgende nummer",
+    ("room_plates", "ux_room_plates_one_released"): "room_plates: deze kamerplaat heeft al een vrijgegeven versie",
 }
 
-#: Bij deze tabellen van migratie 0006 ontwijkt een kopie van een rij een unieke sleutel via een andere
+#: Bij deze tabellen van migratie 0006 en 0007 ontwijkt een kopie van een rij een unieke sleutel via een andere
 #: kolom dan de eerste vrije kolom van die sleutel, met deze waarde (``None``: het gewone verzonnen getal).
 #: Een verzonnen waarde in die eerste kolom zou om een heel andere reden worden geweigerd: door een
 #: CHECK-lijst (de soort document, de sleutel van een stap), door de regel dat een project bij één
-#: inzending hoort, door de regel dat een reservemodel dezelfde vraag krijgt, of door de regel dat een
-#: stijlreferentie een proefstand-in is (sleutel ``MOCK-...``). 'release' en 'cover' komen in de
-#: testgegevens niet voor.
+#: inzending hoort, door de regel dat een reservemodel dezelfde vraag krijgt, door de regel dat een
+#: stijlreferentie een proefstand-in is (sleutel ``MOCK-...``), of door de regel dat één bestand geen twee
+#: kamerplaten kan zijn. 'release' en 'cover' komen in de testgegevens niet voor.
 SIDESTEP_COLUMNS: dict[str, tuple[str, object]] = {
     "intake_submissions": ("intake_version", None),
     "production_steps": ("step_key", "release"),
     "provider_calls": ("attempt_no", None),
     "artifacts": ("scope", "cover"),
     "project_references": ("version_no", None),
+    "room_plates": ("version_no", None),
 }
 
 
@@ -1187,7 +1222,8 @@ def test_sqlite_evaluates_the_id_of_a_new_row_twice_and_everything_else_once(wor
         guarded = [row[0] for row in conn.execute("SELECT tbl_name FROM sqlite_master WHERE name LIKE '%id_immutable'")]
         # 8 tot migratie 0005; daar kwam export_attempts bij. Migratie 0006 voegt er 8 toe: de 7 nieuwe tabellen
         # waarin nog iets mag wijzigen, en issues_check_id_immutable (het nummer van de controle ligt vast).
-        assert len(guarded) == 17
+        # Migratie 0007 voegt er 1 toe: van een kamerplaat kan alleen de status (en de notitie) nog wijzigen.
+        assert len(guarded) == 18
         # Een afgeronde uitvoering of aanroep weigert elke wijziging (migratie 0006); die hebben dus een open rij nodig.
         still_open = {"step_runs": "status = 'running'", "provider_calls": "status = 'started'"}
         for table in guarded:
@@ -1264,6 +1300,7 @@ def test_value_that_changes_between_evaluations_cannot_replace_a_row_through_ano
         "bible_snapshots.version_no",
         "book_layout_versions.version_no",
         "print_spec_versions.product_id",
+        "room_plates.plate_key",
     }, tried
 
 
@@ -1602,6 +1639,37 @@ def links_across_projects(
     ]
 
 
+def layout_links_of_a_v2_book(own: SimpleNamespace, other: SimpleNamespace) -> list[tuple[str, str, tuple, tuple]]:
+    """De twee verwijzingen die de opmaak van een V2-boek erbij heeft (migratie 0007, deel 5), in dezelfde vorm.
+
+    Apart van ``links_across_projects``: die lijst is ook de proef van ``check_integrity`` op oude, scheve rijen,
+    en die leest deze twee nog niet (``_LAYOUT_CHECKS`` in core/backend.py). De database weigert ze wel.
+    """
+    project, scene = own.project.id, own.scene.id
+
+    def portrait(image_id: int) -> str:
+        return json.dumps({"format": "v2", "portrait": {"image_id": image_id, "names": ["Mila"]}})
+
+    def search(*scene_ids: int) -> str:
+        items = [{"text": "de rode bal", "scene_id": scene_id, "x": 0.4, "y": 0.6} for scene_id in scene_ids]
+        return json.dumps({"format": "v2", "search": {"items": items}})
+
+    return [
+        (
+            "opmaak gebruikt het gezinsportret van een ander project",
+            LAYOUT_SQL,
+            (project, portrait(other.reference.id), NOW),
+            (project, portrait(own.reference.id), NOW),
+        ),
+        (
+            "opmaak laat zoeken in een scène van een ander project",
+            LAYOUT_SQL,
+            (project, search(scene, other.scene.id), NOW),
+            (project, search(scene, own.second_scene.id), NOW),
+        ),
+    ]
+
+
 @pytest.mark.parametrize("connection", ["kaal", "applicatie"])
 def test_no_row_can_point_to_something_of_another_project(world: SimpleNamespace, connection: str) -> None:
     """Elke verwijzing tussen twee dingen die bij een project horen, bij toevoegen én bij wijzigen.
@@ -1612,6 +1680,7 @@ def test_no_row_can_point_to_something_of_another_project(world: SimpleNamespace
     first_version_id = backend.scenes.get_version(mila.scene.id, 1).id
     review_of_other_image = backend.reviews.add_review(mila.candidate.id, "approved").id  # zelfde project, ander beeld
     links = links_across_projects(mila, noor, first_version_id, review_of_other_image)
+    links += layout_links_of_a_v2_book(mila, noor)
     links.append(  # de versie van een andere scène is ook binnen één project fout
         (
             "beeld krijgt alleen een andere scène, de versie hoort er dan niet meer bij",
@@ -1643,9 +1712,10 @@ def test_link_to_something_that_does_not_exist_is_refused_too(world: SimpleNames
         hero=nothing, scene=nothing, approved=nothing, chosen=nothing, reference=nothing, layout=nothing
     )
     first_version_id = backend.scenes.get_version(mila.scene.id, 1).id
+    links = links_across_projects(mila, ghost, first_version_id, nothing.id) + layout_links_of_a_v2_book(mila, ghost)
     with closing(raw(backend)) as conn:
         before = dump(conn)
-        for what, sql, missing, _own in links_across_projects(mila, ghost, first_version_id, nothing.id):
+        for what, sql, missing, _own in links:
             message = refused(conn, sql, missing)
             assert "hoort niet bij" in message or "horen niet bij" in message, (what, message)
         assert dump(conn) == before
@@ -1709,6 +1779,112 @@ def test_layout_cannot_hide_a_reference_behind_a_duplicate_or_escaped_key(
             assert refused(conn, LAYOUT_SQL, (mila.project.id, document, NOW)) == messages[part], what
         assert dump(conn) == before
     assert backend.check_integrity() == []
+
+
+def hidden_references_of_a_v2_book(own: SimpleNamespace, other: SimpleNamespace) -> list[tuple[str, str, str]]:
+    """Hetzelfde voor het gezinsportret en 'Zoek mee' (migratie 0007): (omschrijving, "portrait" of "search", JSON)."""
+    mine, theirs = own.reference.id, other.reference.id
+    here, there = own.scene.id, other.scene.id
+    return [
+        ("portret twee keer, het andere project eerst", "portrait", f'{{"portrait": {{"image_id": {theirs}}}, "portrait": {{"image_id": {mine}}}}}'),
+        ("portret twee keer, het andere project laatst", "portrait", f'{{"portrait": {{"image_id": {mine}}}, "portrait": {{"image_id": {theirs}}}}}'),
+        ("beeld twee keer, het andere project eerst", "portrait", f'{{"portrait": {{"image_id": {theirs}, "image_id": {mine}}}}}'),
+        ("beeld twee keer, het andere project laatst", "portrait", f'{{"portrait": {{"image_id": {mine}, "image_id": {theirs}}}}}'),
+        ("portret met een escape", "portrait", f'{{"portrait": {{"image_id": {mine}}}, "portr\\u0061it": {{"image_id": {theirs}}}}}'),
+        ("beeld met een escape", "portrait", f'{{"portrait": {{"image_id": {mine}, "image\\u005fid": {theirs}}}}}'),
+        ("beeld als tekst", "portrait", f'{{"portrait": {{"image_id": {mine}}}, "portrait": {{"image_id": "{theirs}"}}}}'),
+        ("beeld als kommagetal", "portrait", f'{{"portrait": {{"image_id": {mine}}}, "portrait": {{"image_id": {theirs}.0}}}}'),
+        ("zoeken twee keer, het andere project eerst", "search", f'{{"search": {{"items": [{{"scene_id": {there}}}]}}, "search": {{"items": [{{"scene_id": {here}}}]}}}}'),
+        ("zoeken twee keer, het andere project laatst", "search", f'{{"search": {{"items": [{{"scene_id": {here}}}]}}, "search": {{"items": [{{"scene_id": {there}}}]}}}}'),
+        ("lijst twee keer, het andere project eerst", "search", f'{{"search": {{"items": [{{"scene_id": {there}}}], "items": [{{"scene_id": {here}}}]}}}}'),
+        ("scène twee keer in één opdracht", "search", f'{{"search": {{"items": [{{"scene_id": {there}, "scene_id": {here}}}]}}}}'),
+        ("zoeken met een escape", "search", f'{{"search": {{"items": [{{"scene_id": {here}}}]}}, "se\\u0061rch": {{"items": [{{"scene_id": {there}}}]}}}}'),
+        ("lijst met een escape", "search", f'{{"search": {{"items": [{{"scene_id": {here}}}], "it\\u0065ms": [{{"scene_id": {there}}}]}}}}'),
+        ("scène met een escape", "search", f'{{"search": {{"items": [{{"scene_id": {here}, "scene\\u005fid": {there}}}]}}}}'),
+        ("scène als tekst", "search", f'{{"search": {{"items": [{{"scene_id": {here}}}, {{"scene_id": "{there}"}}]}}}}'),
+        ("scène als kommagetal", "search", f'{{"search": {{"items": [{{"scene_id": {here}}}, {{"scene_id": {there}.0}}]}}}}'),
+        ("de lijst als een object", "search", f'{{"search": {{"items": {{"0": {{"scene_id": {here}}}, "1": {{"scene_id": {there}}}}}}}}}'),
+    ]
+
+
+@pytest.mark.parametrize("connection", ["kaal", "applicatie"])
+def test_layout_of_a_v2_book_cannot_hide_a_reference_either(world: SimpleNamespace, connection: str) -> None:
+    """Migratie 0007 leest het gezinsportret en 'Zoek mee' net zo grondig: elke sleutel telt, hoe ook geschreven."""
+    backend, mila, noor = world.backend, world.mila, world.noor
+    messages = {
+        "portrait": "book_layout_versions: het gezinsportret hoort niet bij het project van deze opmaak",
+        "search": "book_layout_versions: een scène van Zoek mee hoort niet bij het project van deze opmaak",
+    }
+    hidden = hidden_references_of_a_v2_book(mila, noor)
+    harmless = hidden_references_of_a_v2_book(mila, mila)  # dezelfde vormen, maar alles van het eigen project
+    assert json.loads(hidden[1][2])["portrait"]["image_id"] == noor.reference.id  # zo leest de applicatie het
+    assert json.loads(hidden[14][2])["search"]["items"] == [{"scene_id": noor.scene.id}]
+    with closing(raw(backend) if connection == "kaal" else backend.db.connect()) as conn:
+        before = dump(conn)
+        for (what, part, document), (_what, _part, own_document) in zip(hidden, harmless, strict=True):
+            assert json.loads(document) is not None and conn.execute("SELECT json_valid(?)", (document,)).fetchone()[0]
+            with undone(conn):
+                conn.execute(LAYOUT_SQL, (mila.project.id, own_document, NOW))  # de vorm zelf is toegestaan
+            assert refused(conn, LAYOUT_SQL, (mila.project.id, document, NOW)) == messages[part], what
+        assert dump(conn) == before
+    assert backend.check_integrity() == []
+
+
+@pytest.mark.parametrize("connection", ["kaal", "applicatie"])
+def test_layout_of_a_v2_book_never_gives_a_raw_json_error(world: SimpleNamespace, connection: str) -> None:
+    """Ontbrekende, lege of vreemde waarden: de database neemt de opmaak aan of weigert met haar eigen melding.
+
+    Of de waarden zinnig zijn, controleren de kern en de engine; de database let alleen op andere projecten. Een
+    waarde die geen bestaand beeld of geen bestaande scène van dit project aanwijst, weigert zij.
+    """
+    backend, mila, noor = world.backend, world.mila, world.noor
+    project, image, scene = mila.project.id, mila.reference.id, mila.scene.id
+    portrait_elsewhere = "book_layout_versions: het gezinsportret hoort niet bij het project van deze opmaak"
+    search_elsewhere = "book_layout_versions: een scène van Zoek mee hoort niet bij het project van deze opmaak"
+    huge = "99999999999999999999999999"
+
+    def of_portrait(value: str) -> str:
+        return f'{{"portrait": {{"image_id": {value}}}}}'
+
+    def of_search(value: str) -> str:
+        return f'{{"search": {{"items": [{{"scene_id": {scene}}}, {{"scene_id": {value}}}]}}}}'
+
+    allowed = [
+        "{}",
+        '{"portrait": null, "search": null}',
+        '{"portrait": {}, "search": {}}',
+        '{"portrait": [], "search": []}',
+        '{"portrait": "Mila", "search": 5}',
+        '{"portrait": {"names": ["Mila"]}, "search": {"items": null}}',
+        '{"search": {"items": []}}',
+        '{"search": {"items": [{"text": "de bal"}, null, 5, "de bal", []]}}',
+        of_portrait("null"),
+        of_portrait(str(image)),
+        of_search("null"),
+        of_search(str(scene)),
+        # Dezelfde sleutels op een andere plek zijn geen verwijzing van het portret of van Zoek mee.
+        f'{{"note": {{"portrait": {{"image_id": {noor.reference.id}}}}}}}',
+        f'{{"note": {{"search": {{"items": [{{"scene_id": {noor.scene.id}}}]}}}}}}',
+        f'{{"search": {{"scene_id": {noor.scene.id}, "note": [{{"scene_id": {noor.scene.id}}}]}}}}',
+        f'{{"note": {{"items": [{{"scene_id": {noor.scene.id}}}]}}, "search": {{"items": []}}}}',
+    ]
+    strange = ("0", "-1", "987654", f"{image}.5", '"abc"', '""', "false", "[1]", "{}", huge, f"-{huge}", "1e999")
+    with closing(raw(backend) if connection == "kaal" else backend.db.connect()) as conn:
+        before = dump(conn)
+        for document in allowed:
+            with undone(conn):
+                conn.execute(LAYOUT_SQL, (project, document, NOW))
+        for value in strange:
+            assert refused(conn, LAYOUT_SQL, (project, of_portrait(value), NOW)) == portrait_elsewhere, value
+            assert refused(conn, LAYOUT_SQL, (project, of_search(value), NOW)) == search_elsewhere, value
+        # SQLite leest true als 1. Beeld 1 en scène 1 horen bij het boek van Mila; in dat van Noor horen ze niet.
+        assert (backend.images.get(1).project_id, backend.scenes.get(1).project_id) == (project, project)
+        only_true = '{"search": {"items": [{"scene_id": true}]}}'
+        for document, message in ((of_portrait("true"), portrait_elsewhere), (only_true, search_elsewhere)):
+            with undone(conn):
+                conn.execute(LAYOUT_SQL, (project, document, NOW))
+            assert refused(conn, LAYOUT_SQL, (noor.project.id, document, NOW)) == message
+        assert dump(conn) == before
 
 
 def test_check_integrity_finds_a_layout_reference_behind_a_duplicate_or_escaped_key(
@@ -1892,7 +2068,9 @@ def test_migration_0003_applies_to_a_database_with_data_without_touching_it(
         assert [row[:-2] for row in exports] == before.pop("book_exports")
         # Bijgewerkt bij migratie 0006 (de productie-engine): veertien nieuwe, lege tabellen, en bij elke
         # bestaande fout een kolom achteraan: het nummer van de controle die haar vond (leeg: een mens).
+        # Bijgewerkt bij migratie 0007 (de kamerplaten): nog één nieuwe, lege tabel.
         assert {table: after.pop(table) for table in PRODUCTION_TABLES} == dict.fromkeys(PRODUCTION_TABLES, [])
+        assert after.pop("room_plates") == []
         issues = after.pop("issues")
         assert [row[-1] for row in issues] == [""] * 2  # Mila en Noor: elk één fout
         assert [row[:-1] for row in issues] == before.pop("issues")
@@ -2086,6 +2264,7 @@ def stored_files(data_dir: Path) -> dict[str, str]:
     """Elk bestand waar de database in deze map naar verwijst: pad binnen de map -> hash volgens de database."""
     with closing(sqlite3.connect(data_dir / "kinderboek.db")) as conn:
         names = conn.execute("SELECT sha256, file_ext FROM images").fetchall()
+        names += conn.execute("SELECT sha256, file_ext FROM room_plates").fetchall()
         for interior, cover in conn.execute("SELECT interior_sha256, cover_sha256 FROM book_exports"):
             names += [(interior, "pdf"), (cover, "pdf")]
     return {f"files/{sha256[:2]}/{sha256}.{ext}": sha256 for sha256, ext in names}
@@ -2108,7 +2287,8 @@ def edit_manifest(backup: Path, change: Callable[[dict], None]) -> None:
 def test_backup_holds_the_database_every_file_and_a_table_of_contents(world: SimpleNamespace) -> None:
     backend = world.backend
     wanted = stored_files(backend.data_dir)
-    assert len(wanted) == STORED_FILES  # per project drie beelden, twee PDF-bestanden en de review-PDF
+    # Per project drie beelden, twee PDF-bestanden en de review-PDF; en de drie kamerplaten.
+    assert len(wanted) == STORED_FILES
     with closing(raw(backend)) as conn:
         content = dump(conn)
 

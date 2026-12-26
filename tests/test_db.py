@@ -10,6 +10,7 @@ from helpers import png_bytes
 
 from kinderboek.core import Backend, KinderboekError
 from kinderboek.core import db as db_module
+from kinderboek.core.canonical import sha256_json
 from kinderboek.core.db import Database, Migration, load_migrations, split_sql
 
 # ------------------------------------------------------------------ migraties
@@ -88,6 +89,74 @@ def test_split_sql_understands_triggers_and_rejects_incomplete_sql() -> None:
 
     with pytest.raises(KinderboekError):
         split_sql("CREATE TABLE onaf (id INTEGER")
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        # Het bestand houdt op achter het commentaar: SQLite 3.55 vindt dit pas af als er een regeleinde achter staat.
+        ("CREATE TABLE a (x); -- klaar", ["CREATE TABLE a (x); -- klaar\n"]),
+        ("CREATE TABLE a (x); -- klaar\n", ["CREATE TABLE a (x); -- klaar\n"]),
+        # Het commentaar hoort bij de opdracht ervoor en trekt de volgende opdracht er niet bij.
+        (
+            "CREATE TABLE a (x); -- één; met 'aanhaling\nCREATE TABLE b (y);\n",
+            ["CREATE TABLE a (x); -- één; met 'aanhaling\n", "CREATE TABLE b (y);"],
+        ),
+        (
+            "CREATE TABLE a (x); -- Windows\r\nCREATE TABLE b (y); -- slot\r\n",
+            ["CREATE TABLE a (x); -- Windows\n", "CREATE TABLE b (y); -- slot\n"],
+        ),
+        # Een teken dat op een regeleinde lijkt (U+2028) is voor SQLite gewone tekst: het commentaar loopt door.
+        (
+            "CREATE TABLE a (x); -- één\u2028regel\nCREATE TABLE b (y);",
+            ["CREATE TABLE a (x); -- één\u2028regel\n", "CREATE TABLE b (y);"],
+        ),
+        # '--' in een tekst is geen commentaar, en in een trigger staat commentaar tussen twee puntkomma's.
+        ("INSERT INTO a VALUES ('--');", ["INSERT INTO a VALUES ('--');\n"]),
+        (
+            "CREATE TRIGGER a_ro BEFORE UPDATE ON a\nBEGIN\n    SELECT 1; -- niet hier;\nEND; -- maar hier",
+            ["CREATE TRIGGER a_ro BEFORE UPDATE ON a\nBEGIN\n    SELECT 1; -- niet hier;\nEND; -- maar hier\n"],
+        ),
+    ],
+    ids=["zonder_regeleinde", "met_regeleinde", "twee_opdrachten", "windows", "u2028", "tekst", "trigger"],
+)
+def test_split_sql_line_comment_after_statement(script: str, expected: list[str]) -> None:
+    """Commentaar achter een opdracht: elke versie van SQLite geeft dezelfde lijst, en elke opdracht staat op zichzelf.
+
+    Vóór ronde 5a vroeg ``split_sql`` SQLite naar de tekst zonder regeleinde. SQLite 3.55 noemt een opdracht met
+    commentaar erachter dan nog niet af, en een migratie die zo eindigde, werd als "onvolledig" geweigerd.
+    """
+    statements = split_sql(script)
+    assert statements == expected
+    assert all(sqlite3.complete_statement(statement) for statement in statements)
+
+
+#: Per migratie van vóór ronde 5a: hoeveel opdrachten ``split_sql`` ervan maakte, en de hash van die lijst. Bepaald
+#: met de code van vóór de wijziging hierboven: geen enkele opdracht mocht erdoor veranderen.
+STATEMENTS_BEFORE_ROUND_5A = {
+    "0001_initial.sql": (53, "777719a1d94dc741421bdff9e00bf5848f6f486a93d10498d71e93395330f4a0"),
+    "0002_book_layout.sql": (10, "0cbc8c9c13e9b5be48c8e89b1cb90909305ded4fd010d2de176ef637aad69e98"),
+    "0003_integrity_guards.sql": (63, "69b41675a94af614b81ac19ef8ef89cbbeb04dd03ae88f43c495a57d216cc89c"),
+    "0004_status_rules.sql": (22, "b4c7af361eeef9e3a0e1127c11a3c412c5e018585f3ed8b30e4613d5d7c477bf"),
+    "0005_export_attempts.sql": (18, "67b8ce74240554d7e246c3807590a137dfc8c61c1eab989dd8e041d27db38b23"),
+    "0006_production_engine.sql": (157, "52eb73cd056b81dfddb24a58e9671f42d238cc3cb9c1ba0c59a0dbbea796a2ef"),
+}
+
+
+def test_split_sql_gives_the_migrations_the_same_statements_as_before() -> None:
+    """De lijst met opdrachten van elke bestaande migratie is precies gelijk gebleven, en er gaat geen SQL verloren."""
+    split = {migration.name: split_sql(migration.sql.replace("\r\n", "\n")) for migration in load_migrations()}
+    assert {
+        name: (len(split[name]), sha256_json(split[name])) for name in STATEMENTS_BEFORE_ROUND_5A
+    } == STATEMENTS_BEFORE_ROUND_5A
+    for migration in load_migrations():
+        statements = split[migration.name]
+        assert statements and all(sqlite3.complete_statement(statement) for statement in statements), migration.name
+        # Alles staat er nog, in dezelfde volgorde; alleen commentaar ná de laatste opdracht valt weg.
+        whole, parts = "".join(migration.sql.split()), "".join("".join(statements).split())
+        assert whole.startswith(parts), migration.name
+        rest = migration.sql.strip().splitlines()[-1]
+        assert whole == parts or rest.lstrip().startswith("--"), migration.name
 
 
 def test_migration_files_are_numbered_consecutively() -> None:
