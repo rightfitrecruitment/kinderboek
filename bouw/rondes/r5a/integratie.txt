@@ -19,7 +19,7 @@ The design sections 4.6, 4.12, 17.3, 17.4, 17.5 and 17.6 are changed by the same
 
 Integration edits that are expected from you (small, uncommitted):
 1. A coherence test (in tests/test_coherence_round5a.py, new) that uses the REAL modules of all four packages together: the paper colour, text colour and font of style_profile@0.1, taxonomy and the layout are the same values; the text zone of engine/layout.py, the quiet zone of engine/plates.py and the zone in rooms@0.1 agree; every room key and view in rooms@0.1 can be stored through core/rooms.py and is accepted by the CHECKs of migration 0007; the room plan (engine/rooms.py) of all six families in version 1.2 stays within the limits of Standaard V2 deel 3; a plate made with the mock painter from a proof room plate is pasted back, has 0 changed pixels outside the area, is imported as a picture with origin and lands in a V2 book whose pages have the right numbers; the review PDF of that book has the MOCK band and the exact texts.
-2. Any fake marked "INTEGRATIE" whose real neighbour now exists in this round.
+2. Any fake marked "INTEGRATIE" whose real neighbour now exists in this round. V2-BEELD left three: room_plate_key in tests/test_rooms.py (now core.rooms.room_plate_key), PAPER_COLOR in engine/plates.py (now taxonomy.V2_PAPER_COLOR; keep the name PAPER_COLOR where other code uses it) and the comparison of the two in tests/test_plates.py. The other markers name round 5 or 6: those stay.
 
 For the independent coherence checker, in particular:
 - Lay chapter 17 and Standaard V2 deel 2, 3, 6 and 12 next to the merged code, value by value (numbers, colours, sizes, names, limits). A difference is a finding, also when a test pins the wrong value.
