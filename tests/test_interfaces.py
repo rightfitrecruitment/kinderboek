@@ -145,7 +145,7 @@ TABLE = (
           "personalization_fields character_entities"),
     Entry("E-STORY1", "engine.manuscript|engine.editorial", "LOCK_STEP fixed_form_problems spread_sha256 build_lock "
           "verify_lock count_words code_checks passes review_shape_problems changed_outside_scope revision_scope "
-          "fit_problems phrase_problems reading_findings"),
+          "fit_problems tidy_quotes phrase_problems reading_problems assemble_review"),
     Entry("E-STORY2", "engine.story", "CONCEPT_STEP MANUSCRIPT_STEP cards_request card_problems choose_card_request "
           "writer_request facts_request fresh_request theme_request followup_request mock_concept mock_choice "
           "mock_write mock_review"),

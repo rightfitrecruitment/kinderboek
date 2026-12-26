@@ -1510,11 +1510,17 @@ def fit_problems(spreads: Sequence[Mapping[str, Any]]) -> list[dict]
     # VR-27: past elke spreadtekst met haar nadruk in het tekstvak van V2 (layout.measure_story; spread 1 met opening=True);
     # {"check": "text_fits" | "emphasis", "severity": "critical", "spread_no", "detail", "basis": "deterministic"}; nooit
     # inkorten of verkleinen; de melding zegt hoeveel regels korter het moet
+def tidy_quotes(text: str) -> str                   # rechte aanhalingstekens en apostrofs gekruld: ‘Kijk!’, auto’s, ’s avonds
 def phrase_problems(text: str, *, editorial: Standard) -> list[dict]
     # {"kind": "forbidden" | "brand", "found", "instead"}; ook voor de verhaalkaart (E-STORY2) en 'Samen praten' (E-BOOK)
-def reading_findings(review: Mapping[str, Any], *, manuscript: Mapping[str, Any], standards: StandardSet) -> list[dict]
-    # 'weet niet' is nee (§18.5): de zes onderdelen, de lachplekken, 'wat wil het kind' en de themavervangingstest als
-    # bevindingen in de vorm van editorial_review.findings, minstens major
+def reading_problems(task: str, answer: Mapping[str, Any], *, manuscript: Mapping[str, Any],
+                     previous: Mapping[str, Any] | None = None) -> list[str]
+    # is het antwoord van één lezer bruikbaar (§18.5)? NL; niet leeg = mislukte poging van die lezer, nooit van de schrijver
+def assemble_review(*, manuscript: Mapping[str, Any], manuscript_artifact_id: int, version_no: int,
+                    code_checks: Sequence[Mapping[str, Any]], facts: Mapping[str, Any], fresh: Mapping[str, Any],
+                    theme: Mapping[str, Any], standards: StandardSet, followup: Mapping[str, Any] | None = None,
+                    previous: Mapping[str, Any] | None = None, last_version: bool = False) -> dict
+    # één editorial_review uit de losse lezingen, alleen met code; 'weet niet' wordt een bevinding (§18.5)
 
 # engine/story.py (E-STORY2)
 CONCEPT_STEP: StepDefinition                        # ('story_concept', ('',))
@@ -1621,9 +1627,10 @@ def findings_from_readings(readings: Sequence[GatewayResult], checks: Sequence[V
                            scene_id: int | None, level: str, target_type: str) -> list[QAFinding]
     # één of twee lezingen van dezelfde vragen; alleen goed als elke lezing 'pass' geeft met zekerheid medium of high (§18.10)
 def judge_image(ctx: StepContext, inp: ImageCheckInput, *, story_text: str = "", references: Sequence[ImageInput] = (),
-                first_plate: bool = False) -> list[QAFinding]
+                attempt: int = 1, first_plate: bool = False) -> list[QAFinding]
     # eerst code; na een critical van de code geen betaalde lezing, anders twee losse (sequence 1 en 2); bouwt de vraag zelf
-    # (beeld, basis, voorbeelden, detailvakken, tekst en brief) en slaat niets op; voor E-REF en E-ART
+    # (beeld, basis, voorbeelden, detailvakken, tekst en brief) en slaat niets op; voor E-REF en E-ART. attempt gaat alleen
+    # in de metadata (niet in de vraag en niet in request_hash), zodat een gescripte fout per poging te richten is
 def corrections_from(findings: Sequence[QAResult], *, brief: Mapping[str, Any], checks: Standard) -> list[dict]
     # [{slot, text, question}] (Engels), ernstigste eerst: elke blokkerende vraag één opdracht, alleen uit bevindingen
 def detail_tiles(data: bytes, *, max_side: int = 2576) -> tuple[ImageInput, ...]
@@ -4212,8 +4219,9 @@ similarity[{card_no, project_id, overlap}], compared_with, rounds}`. Elk oordeel
 - `manuscript_lock.spreads[]` neemt `emphasis` en `plate` over en `manuscript_lock.things` de dingen. Het storyboard
   en de opmaak lezen alleen de vergrendeling, nooit de kaart.
 - **Vorm:** altijd precies 8 verhaalplaten met tekst (`manuscript_form@1.0`: platen zonder tekst staan uit); gekrulde
-  aanhalingstekens en een gekrulde apostrof in nieuwe tekst (auto’s). Een rechte apostrof in een nieuwe tekst is een
-  code-bevinding; code verandert hem niet zelf.
+  tekens zoals in Standaard V2: ‘Kijk!’, auto’s, ’s avonds. Een taalmodel schrijft vaak rechte tekens. Daarom zet
+  E-STORY2 ze met `tidy_quotes` om vóórdat een versie wordt vastgelegd, dus vóór elke controle; daarna verandert er
+  niets meer. Een recht teken dat er dan nog staat, is een blokkerende code-bevinding.
 - **Lengte** (`length_profiles@0.2`), richtwaarden; erbuiten is een signaal en nooit een reden om af te keuren:
 
 | Profiel | Woorden in totaal | Langste zin | Woorden per plaat (afgeleid) |
@@ -4230,14 +4238,17 @@ similarity[{card_no, project_id, overlap}], compared_with, rounds}`. Elk oordeel
   staat, is ook blokkerend.
 - **Verboden zinnen** (`editorial@1.1`): ‘krijgt een idee’, ‘voor altijd’, ‘vol liefde’, ‘het mooiste avontuur’, ook
   in een andere verbuiging of met hoofdletters. Blokkerend. **Namen:** de naam van het kind, de aanspreeknamen, de
-  knuffel en het huisdier precies zoals opgegeven; een naam die er bijna op lijkt is blokkerend; een onbekend woord
-  met een hoofdletter midden in een zin is een signaal voor de feitenlezer. Een vraag aan het luisterende kind in het
+  knuffel en het huisdier precies zoals opgegeven. Een woord met een hoofdletter midden in een zin dat er bijna op
+  lijkt en zelf geen naam uit het gezin is, is blokkerend; aan het begin van een zin is het een signaal, want daar kan
+  het een gewoon woord zijn. Een onbekend woord met een hoofdletter midden in een zin is een signaal voor de
+  feitenlezer. Een vraag aan het luisterende kind in het
   verhaal is een signaal.
 - **Merken:** een woord uit `brand_words` in de tekst is een signaal van de code en een bevinding (`major`) van de
   feitenlezer.
 - **De zes onderdelen**, de drie lachplekken en de themavervangingstest zijn poorten (`editorial@1.1`).
-- **Altijd een blokkade:** beschamen, liefde als beloning en een beloofde oplossing. Een mens kan die niet aanvaarden,
-  alleen als onterecht aanmerken (deel 12, antwoord 8 bij specificatie 02).
+- **Altijd een blokkade:** beschamen (`N1`), liefde als beloning (`N2`) en een beloofde oplossing of een medische claim
+  (`N3`). Een mens kan die, net als `H1` … `H5`, niet aanvaarden, alleen als onterecht aanmerken (deel 12, antwoord 8 bij
+  specificatie 02).
 
 **Vijf controles, in elke ronde allemaal.** Er zijn maar twee herschrijvingen; daarom gaan alle controles door, ook
 als de code al iets vond. Alleen een tekst met een kapotte vorm gaat niet naar de lezers (dat is een mislukt antwoord,
@@ -4254,18 +4265,33 @@ geen versie).
 - Een lezer weet nooit dat er een eerdere versie was en krijgt nooit het oordeel van een andere lezer. Vanaf de tweede
   versie volgt **na** die onafhankelijke lezingen één aparte vraag (`followup_reading`): per eerdere bevinding
   `resolved`, `partly` of `not`, en per herschreven bladzijde wat er veranderde (`change_kinds`).
-- `editorial_review` houdt de vorm van §2.3 en krijgt erbij: `facts_reading{…}`, `fresh_reading{about, child_wants,
-  laugh_places[{spread_no, quote}], stumbles[{spread_no, quote, why}], parts{"1" … "6": {verdict, spread_no,
-  quote}}}`. Een `quote` die niet letterlijk in de tekst staat, maakt het antwoord onbruikbaar.
-- **‘Weet niet’ is nee.** Een onderdeel met `no` of `unknown`, minder dan drie lachplekken op verschillende
-  bladzijden, geen antwoord op ‘wat wil het kind’, en `decorative` of `doubt` worden een bevinding van minstens
-  `major`. `passes` kijkt alleen naar bevindingen; er is geen totaalscore.
+- **Wat elke lezer teruggeeft** (vaste vorm; E-STORY1 controleert en stelt samen, E-STORY2 vraagt):
+
+| Taak | Antwoord |
+|---|---|
+| `facts_reading` | `hard[{rule, verdict, spread_no, quote, why}]` met elke regel één keer: `H1` … `H5`, `N1` (beschamen), `N2` (liefde als beloning), `N3` (beloofde oplossing of medische claim); `criteria[{criterion: 5, verdict, passages[]}]`; `pl_checks[{rule, verdict, why}]`; `findings[]`; `image_requirements[{spread_no, text}]` |
+| `fresh_reading` | `about`, `child_wants`, `laugh_places[{spread_no, quote}]`, `stumbles[{spread_no, quote, why}]`, `parts[{part, verdict, spread_no, quote}]` met elk onderdeel 1 … 6 één keer; `criteria[]` voor 1, 2, 3, 4 en 6; `findings[]` |
+| `theme_test` | `what_changes`, `outcome`, `passages[]`, `why` (het thema en de vervanging, ‘een nieuwe hond’, zet code erbij) |
+| `followup_reading` | `previous_findings[{finding_id, outcome, why}]`, `change_kinds[{spread_no, kind, element}]` |
+
+  `verdict` is `yes` (het klopt), `no` of `unknown`; bij criteria `good`, `sufficient`, `insufficient` of `unknown`.
+  `findings[]` = `{subject, spread_no, quote, observation, severity, suggestion}`. Een `quote` die niet letterlijk in
+  de tekst staat of een onderdeel dat ontbreekt, maakt het antwoord onbruikbaar (`reading_problems`): dezelfde vraag
+  nog eens, binnen `failed_output_attempts`.
+- **`assemble_review`** maakt daar één `editorial_review` van, zonder model: de vorm van §2.3 met `facts_reading{}` en
+  `fresh_reading{}` (de antwoorden zoals gegeven) erbij. Elke bevinding krijgt een nummer `v<versie>-<nr>`. ‘Nee’ en
+  ‘weet niet’ worden een bevinding (hieronder). Een vorige blokkerende bevinding die `partly` of `not` is, staat weer
+  open met haar oude nummer. `outcome` en `revision_scope` rekent code uit.
+- **‘Weet niet’ is nee.** Een harde regel (`H1` … `H5`, `N1` … `N3`) met `no` of `unknown` is een `blocker`. Een
+  onderdeel met `no` of `unknown`, een criterium `insufficient` of `unknown`, minder dan drie lachplekken op
+  verschillende bladzijden, geen antwoord op ‘wat wil het kind’, en `decorative` of `doubt` worden een bevinding van
+  minstens `major`. `passes` kijkt alleen naar bevindingen; er is geen totaalscore.
 - **Terug naar de schrijver:** alleen de bladzijden met een blokkerende bevinding; een bevinding over het hele verhaal
   (te weinig lachplekken, thema) wijst de lezer aan op de bladzijden waar het moet gebeuren, anders gaan alle
   bladzijden terug. Na de derde versie: is er alleen nog `doubt` over het thema, dan `blocked` `needs_human_decision`
   met `cause = 'theme_doubt'`; anders `editorial_not_passed`.
-- `qa_results`: onderwerpen van §5.6, met erbij `laugh_places`, `part:1` … `part:6`, `forbidden_phrase`, `names`,
-  `text_fits` en `emphasis`.
+- `qa_results` en `findings[].subject`: de onderwerpen van §5.6, met erbij `N1` … `N3`, `laugh_places`, `child_wants`,
+  `stumble`, `part:1` … `part:6`, `forbidden_phrase`, `brand`, `names`, `text_fits` en `emphasis`.
 
 ### 18.6 Het storyboard (E-VIS1)
 
@@ -4478,15 +4504,18 @@ zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen or
   wat de andere lezing vond (een test zoekt daarnaar in de vraag).
 - **‘Weet niet’ is nee.** Een vraag is goed als **beide** lezingen `pass` geven met zekerheid `medium` of `high`. Is
   er één `fail`, dan is het een bevinding met de ernst van de tabel. Is er één `not_executable` of één `pass` met
-  zekerheid `low`, dan ook, met `evidence.unknown = true` en de tekst “De controle weet het niet zeker”. Een uitkomst
-  `not_executable` in `qa_results` komt alleen voor als een vraag niet gesteld kon worden (vraag 18 bij de eerste
-  plaat), met de reden.
+  zekerheid `low`, dan ook, met `evidence.unknown = true` en de tekst “De controle weet het niet zeker”.
+- **Geen `not_executable`.** Zo'n uitkomst houdt de goedkeuring van de engine tegen (`core/qa.py`), en zonder oordeel
+  komt een beeld niet in een vrijgegeven boek. Een vraag die niet van toepassing is (vraag 18 bij de eerste plaat),
+  wordt daarom niet gesteld en krijgt geen uitkomst; het rapport noemt haar in `skipped[{question, reason}]`. Kan een
+  vraag die wél hoort niet gesteld worden (een voorbeeld ontbreekt), dan is dat een fout in de keten en stopt de stap.
 - **Wat de kijker teruggeeft:** `observed` is één Nederlandse zin (voor de mens) en bij `fail` is `reason` één Engelse
-  zin: wat de volgende poging anders moet doen. `corrections_from` maakt per vraag een correctie uit de vaste Engelse
-  zin in de standaard plus `reason`. Zonder `reason` bij `fail` is het antwoord onbruikbaar.
+  zin: wat de volgende poging anders moet doen; die komt in `evidence.fix`. `corrections_from` maakt per vraag een
+  correctie uit de vaste Engelse zin in de standaard plus `evidence.fix`; ontbreekt die, dan geldt alleen de vaste zin.
 - **Eén functie voor iedereen.** `judge_image` doet de hele controle van één beeld: eerst code, en als daar niets
   `critical` is de twee losse lezingen. E-REF (portret, voorwerpen) en E-ART (platen, kaft) roepen haar aan; ze bouwt
-  zelf de context uit de brief en de verhaaltekst en slaat niets op.
+  zelf de context uit de brief en de verhaaltekst en slaat niets op. `metadata` (doel, poging, lezing) dient alleen de
+  mock en het logboek: een echte adapter stuurt haar nooit mee (SV2).
 - **Per soort beeld** (`applies_to`): een plaat krijgt alles; het portret 1–7, 9, 10, 13, 15, 17, de stijl, en ‘ziet
   iedereen eruit zoals gekozen’ (code VS02, tegen `image_words` en de kleren, met de volgorde van links naar rechts);
   een voorwerp 4, 5, 13 en de stijl; de kaft 4, 7–10, 13–15, de stijl en `cover_checks@0.2`.
@@ -4564,7 +4593,7 @@ naam’ of anders: ‘let op hoe er over [naam] wordt gesproken’ (deel 12, ant
 | `scene_brief`, `cover_brief` | §18.6; `differs_from` en `views` vervallen |
 | `reference_plan` | `references[{ref_key, role, kind ('object' of 'portrait'), thing_id, entity_id, words, count, aspect_ratio, image_size, reason}]`, het portret ook met `plate_key`, `figures[]` en `names[]`; erbij: `plates[]`; `views` vervalt |
 | `prompt_manifest` | erbij: `plate{}`, `style{}`; `slots` zonder P01, P02, P09, P10 en P11; `crop` is leeg bij 2:1 |
-| `image_qa_report` | `corrections[{slot, text, question}]` in plaats van `correction`; ook voor het portret en de voorwerpen |
+| `image_qa_report` | `corrections[{slot, text, question}]` in plaats van `correction`; erbij: `skipped[{question, reason}]`; ook voor het portret en de voorwerpen |
 | `comparative_qa_report` | `send_back[].corrections[]` in plaats van `send_back[].correction` |
 | `page_plan` | altijd 24 pagina's; erbij: `back_pages{search[], rejected[], talk{}, attempts}` |
 | `review_package` | erbij: `human_checks[]`, `portrait{image_id, approved_by, approved_at}`, `objects[{ref_key, image_id}]`, `route` |
