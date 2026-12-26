@@ -119,6 +119,38 @@ v(O, '''    def target(self) -> str  ''', '''    def sequence_base(self) -> int 
     def target(self) -> str  ''')
 v("tests/test_context.py", TESTS_ANKER, TESTS + TESTS_ANKER)
 
+# Elke test met `backend` bouwde de database vanaf nul op (alle migraties, ongeveer 2000 keer per testreeks). Nu gebeurt dat
+# één keer; elke test krijgt een eigen kopie. Dat scheelt ongeveer driekwart van die tijd per test. Niets wordt minder getest.
+F = "tests/conftest.py"
+v(F, """from __future__ import annotations
+
+from pathlib import Path
+""", """from __future__ import annotations
+
+import shutil
+from pathlib import Path
+""")
+v(F, '''@pytest.fixture
+def backend(data_dir: Path) -> Backend:
+    return Backend(data_dir)
+''', '''@pytest.fixture(scope="session")
+def empty_data(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Een lege datamap waarin alle migraties al zijn gedraaid: één keer per testreeks gemaakt.
+
+    Alleen om tijd te sparen (een database vanaf nul kost meer dan de meeste tests zelf). Niemand schrijft erin: elke
+    test krijgt een eigen kopie. Tests over de migraties zelf maken hun datamap zelf, vanaf nul.
+    """
+    folder = tmp_path_factory.mktemp("lege-datamap") / "data"
+    Backend(folder)
+    return folder
+
+
+@pytest.fixture
+def backend(data_dir: Path, empty_data: Path) -> Backend:
+    shutil.copytree(empty_data, data_dir)
+    return Backend(data_dir)
+''')
+
 fout = 0
 teksten = {}
 for bestand, oud, nieuw, aantal in V:
