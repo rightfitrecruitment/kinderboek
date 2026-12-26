@@ -1379,10 +1379,13 @@ class Profile:
     earlier_submissions: tuple[dict, ...]   # lagere intakeversies met dezelfde external_id (alleen Levi: de kortere eerste inzending)
     counterexamples: tuple[dict, ...]       # andere profielbronnen met een eigen external_id, alleen voor de test op
                                             # profielscheiding (alleen Lucas: de oudere Lucas met Playmobil, spec 01 §7.5, PL-14)
-    expected: dict                  # {"outcome": "pass"|"needs_input"|"blocked", "reason": str, "rules": [..], "questions": [..], "notes": str}
+    expected: dict                  # 1.1: {"outcome", "reason", "rules", "questions", "notes"}; 1.2: {"outcome", "route", "reason", "open_fields", "notes"}
     source: str                     # "docs/specs/01-intake-en-personalisatie.md §7.x"
-def load_profile(name: str, variant: str = "confirmed") -> Profile
-def all_profiles() -> list[Profile]
+    contract_version: str = "1.1"
+    provenance: Mapping[str, str] = field(default_factory=dict)      # 1.2: antwoord -> taken_over | converted | fictitious
+    not_carried_over: tuple[dict, ...] = ()                          # 1.2: {"key", "reason"} per antwoord uit 1.1 dat niet meekomt
+def load_profile(name: str, variant: str = "confirmed", *, contract_version: str = "1.2") -> Profile
+def all_profiles(*, contract_version: str = "1.2") -> list[Profile]
 ```
 
 ### 4.8 `engine/gateway.py` en `engine/providers.py` (EF)

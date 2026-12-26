@@ -153,6 +153,7 @@ def test_step_keys_follow_the_pipeline() -> None:
 PINNED_PATTERNS = (
     "src/kinderboek/engine/standards/data/*.json",
     "src/kinderboek/profiles/data/*.json",
+    "src/kinderboek/profiles/data/1.2/*.json",
     "src/kinderboek/core/migrations/*.sql",
 )
 
@@ -189,7 +190,8 @@ def test_pricing_standard_loads_into_the_price_table() -> None:
              "data": standard.data}
     table = PriceTable.from_dict(whole)
     raw = json.loads((SRC / "engine" / "standards" / "data" / f"pricing@{standard.version}.json").read_text("utf-8"))
-    assert PriceTable.from_dict(raw) == table and table.version == standard.version == "0.1"
+    # Sinds ronde 5a is pricing@0.2 de hoogste versie (met OpenAI erbij); een nieuwe productie legt die vast.
+    assert PriceTable.from_dict(raw) == table and table.version == standard.version == "0.2"
     assert set(table.prices) == {(entry["provider"], entry["model"]) for entry in standard.data["prices"]}
     for (provider, model), price in table.prices.items():
         assert price.price_ref == f"pricing@{standard.version}:{provider}:{model}"
@@ -380,6 +382,8 @@ def test_chain_of_design_9_5(data_dir: Path, monkeypatch: pytest.MonkeyPatch) ->
     profile = load_profile("sophie", "confirmed")
     submission = profile.submission
     contract = load_set(default_pins()).get("intake_contract")
+    # Sinds ronde 5a loopt deze keten met vragenlijst 1.2 (Standaard V2): het profiel en de standaard horen bij elkaar.
+    assert submission["payload"]["contract_version"] == contract.version == "1.2"
     assert check_intake_shape(submission["payload"], contract) == []
     receipt = backend.intake.receive(
         source=submission["source"],

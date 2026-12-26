@@ -1,0 +1,119 @@
+{
+ "name": "mila",
+ "contract_version": "1.2",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.7, omgezet naar vragenlijst 1.2 (docs/STANDAARD-V2.md deel 5; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.3)",
+ "original": {
+  "contract_version": "1.2",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Mila", "source_text": "Mila"},
+   "child_age": {"state": "answered", "value": 4},
+   "appearance.hair_color": {"state": "answered", "value": "dark_blond", "source_text": "donkerblond krullend haar"},
+   "appearance.eye_color": {"state": "answered", "value": "brown", "source_text": "bruine ogen"},
+   "baby_phase": {"state": "answered", "value": "expected", "source_text": "broertje op komst"},
+   "child_informed": {"state": "answered", "value": "yes", "source_text": "geïnformeerd ja"},
+   "sibling_kind": {"state": "answered", "value": "brother", "source_text": "broertje"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa"}, {"id": "oma", "kind": "person", "relation": "grandmother", "called_by_child": "oma"}], "source_text": "Mama/papa/oma"},
+   "birth_care_persons": {"state": "answered", "value": {"refs": ["oma"], "plan_certainty": "expected"}, "source_text": "een paar nachtjes bij oma tijdens de bevalling"},
+   "special_moment": {"state": "answered", "value": "zondag samen iets bakken", "source_text": "zondag samen iets bakken"},
+   "special_moment_with": {"state": "unknown", "source_text": "met wie onbekend"},
+   "interests": {"state": "answered", "value": [{"source_text": "bakken"}, {"source_text": "dinosaurussen"}], "source_text": "bakken, dinosaurussen"},
+   "favourite_toy.name": {"state": "answered", "value": "Dikkie", "source_text": "dinosaurusknuffel Dikkie"},
+   "favourite_toy.kind": {"state": "answered", "value": "dinosaur", "source_text": "dinosaurusknuffel Dikkie"},
+   "feelings_observation": {"state": "answered", "value": "Vraagt steeds wanneer de baby komt. Verwachting samen dingen doen", "source_text": "Vraagt steeds wanneer de baby komt. Verwachting samen dingen doen"},
+   "child_feelings": {"state": "answered", "value": ["happy"], "source_text": "Heel enthousiast"},
+   "finds_difficult": {"state": "nothing_noticed", "source_text": "geen specifieke zorgen"},
+   "parent_goal": {"state": "answered", "value": "other", "source_text": "voorbereiden op een paar nachtjes bij oma tijdens de bevalling"},
+   "must_include": {"state": "answered", "value": "Graag een grappig verhaal.", "source_text": "Graag een grappig verhaal."},
+   "must_avoid": {"state": "answered", "value": "Niet te veel over het ziekenhuis.", "source_text": "Niet te veel over het ziekenhuis."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "child_address_form": {"state": "answered", "value": "she"},
+   "appearance.hair_style": {"state": "answered", "value": "long_curls"},
+   "appearance.skin_tone": {"state": "design_freely"},
+   "appearance.glasses": {"state": "answered", "value": "none"},
+   "clothing": {"state": "answered", "value": "Een gele trui en een spijkerbroek."},
+   "baby_due_month": {"state": "answered", "value": 2},
+   "book_moment": {"state": "answered", "value": "around_birth"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama", "pregnant": true, "appearance": {"hair_color": {"state": "answered", "value": "light_brown"}, "hair_style": {"state": "answered", "value": "ponytail"}, "skin_tone": {"state": "answered", "value": "light"}}}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa", "appearance": {"hair_color": {"state": "answered", "value": "dark_blond"}, "hair_style": {"state": "answered", "value": "short_straight"}, "skin_tone": {"state": "answered", "value": "light"}, "facial_hair": {"state": "answered", "value": "beard"}}}, {"id": "oma", "kind": "person", "relation": "grandmother", "called_by_child": "oma", "appearance": {"hair_color": {"state": "answered", "value": "grey"}, "hair_style": {"state": "answered", "value": "short_curls"}, "skin_tone": {"state": "answered", "value": "light"}, "glasses": {"state": "answered", "value": "rectangular"}}}]},
+   "special_moment_with": {"state": "answered", "value": {"refs": ["papa"]}},
+   "laughs_about": {"state": "answered", "value": "Om dieren met veel te veel poten."},
+   "catchphrase": {"state": "answered", "value": "Is het al zover?"},
+   "favourite_toy.color": {"state": "answered", "value": "green"},
+   "what_helps": {"state": "answered", "value": ["do_something_together"]},
+   "wish_interpretations": {"state": "answered", "value": [{"field": "must_avoid", "source_text": "Niet te veel over het ziekenhuis.", "interpretation": "Het ziekenhuis komt hooguit kort ter sprake; geen ziekenhuisscènes en geen medische details.", "confirmed": true}]},
+   "dedication.from": {"state": "answered", "value": "mama, papa en oma"}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-26T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "provenance": {
+  "original": {
+   "child_name": "taken_over",
+   "child_age": "taken_over",
+   "appearance.hair_color": "converted",
+   "appearance.eye_color": "converted",
+   "baby_phase": "taken_over",
+   "child_informed": "taken_over",
+   "sibling_kind": "taken_over",
+   "family_members": "converted",
+   "birth_care_persons": "taken_over",
+   "special_moment": "taken_over",
+   "special_moment_with": "taken_over",
+   "interests": "taken_over",
+   "favourite_toy.name": "taken_over",
+   "favourite_toy.kind": "converted",
+   "feelings_observation": "converted",
+   "child_feelings": "taken_over",
+   "finds_difficult": "converted",
+   "parent_goal": "converted",
+   "must_include": "taken_over",
+   "must_avoid": "taken_over"
+  },
+  "confirmed_additions": {
+   "child_address_form": "taken_over",
+   "appearance.hair_style": "fictitious",
+   "appearance.skin_tone": "taken_over",
+   "appearance.glasses": "fictitious",
+   "clothing": "fictitious",
+   "baby_due_month": "fictitious",
+   "book_moment": "fictitious",
+   "family_members": "fictitious",
+   "special_moment_with": "fictitious",
+   "laughs_about": "fictitious",
+   "catchphrase": "fictitious",
+   "favourite_toy.color": "fictitious",
+   "what_helps": "fictitious",
+   "wish_interpretations": "taken_over",
+   "dedication.from": "fictitious"
+  }
+ },
+ "not_carried_over": [
+  {"key": "usage_moment", "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."},
+  {"key": "first_meeting_place", "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."},
+  {"key": "baby_knowledge", "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."},
+  {"key": "favourite_color", "reason": "Standaard V2 vraagt niet meer naar de lievelingskleur."},
+  {"key": "favourite_food", "reason": "Standaard V2 vraagt niet meer naar het lievelingseten."},
+  {"key": "appearance.hair_style", "reason": "In 1.1 stond ‘krullend’. Hoe lang het haar is, staat er niet bij, dus een plaatje kiezen zou gokken zijn. De vraag blijft open in original."},
+  {"key": "illustrative_design_consent", "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."}
+ ],
+ "expected": {
+  "original": {
+   "outcome": "needs_input",
+   "route": null,
+   "reason": "Verplichte antwoorden ontbreken: de aanspreekvorm, kapsel, huid, bril, de maand, waar het boek over gaat en met wie Mila bakt. Het overzicht is niet bevestigd.",
+   "open_fields": ["child_address_form", "appearance.hair_style", "appearance.skin_tone", "appearance.glasses", "baby_due_month", "book_moment", "special_moment_with"],
+   "notes": "De twee zinnen uit 1.1 over wat Mila zegt en verwacht staan letterlijk samen bij vraag 14. De route volgt nog niet: wachten of rond de geboorte is niet gekozen. De wens bij must_avoid (‘Niet te veel over het ziekenhuis.’) heeft nog uitleg nodig. Deze Mila is niet de Mila van het voorbeeldproject."
+  },
+  "confirmed": {
+   "outcome": "pass",
+   "route": "around_birth",
+   "reason": "Elke verplichte vraag heeft een antwoord, er is genoeg voor een verhaal en het overzicht is bevestigd; de hash hoort bij deze antwoorden.",
+   "open_fields": [],
+   "notes": "Route Rond de geboorte: Mila weet het al en het boek gaat over de dagen rond de geboorte. Een paar nachtjes bij oma blijft een verwacht plan, zonder datum. De aanspreekvorm (she), de huid (kies maar voor ons) en de uitleg van de wens waren in 1.1 al een testaanname."
+  }
+ }
+}
