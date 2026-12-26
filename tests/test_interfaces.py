@@ -49,6 +49,7 @@ VAR_KEYWORD = inspect.Parameter.VAR_KEYWORD
 ROUNDS = {
     "L1": "vóór 3", "S0": "3",
     "C1": "4", "C2": "4", "CTX": "4", "SV1": "4", "ST": "4", "L2": "4",
+    "V2-STD": "5a", "V2-KERN": "5a", "V2-BEELD": "5a", "V2-OPM": "5a",
     "EF": "5", "E-IN": "5", "E-STORY1": "5", "E-VQA": "5", "E-VIS1": "5", "O1": "5",
     "E-BRIEF": "6", "E-STORY2": "6", "E-REF": "6", "E-ART": "6", "E-BOOK": "6", "E-FB": "6",
     "SV2": "7", "LAB": "7", "T14": "7",
@@ -122,8 +123,9 @@ TABLE = (
     Entry("SV1", "services.testing", "no_network NetworkBlocked ScriptedGateway"),
     Entry("SV2", "services.claude", "ClaudeTextProvider ClaudeVisionProvider"),
     Entry("SV2", "services.google_image", "GoogleImageProvider"),
-    Entry("SV2", "services.classify", "classify_anthropic_error classify_google_error anthropic_outcome "
-          "google_outcome"),
+    Entry("SV2", "services.openai_image", "OpenAIImageProvider"),
+    Entry("SV2", "services.classify", "classify_anthropic_error classify_google_error classify_openai_error "
+          "anthropic_outcome google_outcome openai_outcome"),
     # §4.6
     Entry("CTX", "engine.context", "ROLES RoleConfig JobConfig InputRef config_part input_fingerprint scope_kind "
           "scene_scope ref_scope review_scope Gateway GatewayError BudgetExceeded PaidCallsDisabled "
@@ -162,6 +164,22 @@ TABLE = (
     Entry("O1", "orchestrator.api", "SubmissionResult StepView JobStatus ReviewResult JobOutputs "
           "submit_questionnaire run_job start_background_run job_status latest_job submit_review job_outputs "
           "decide cancel_job resume_job"),
+    # §4.12 (Standaard V2)
+    Entry("V2-STD", "engine.standards", "choice_label image_words"),
+    Entry("V2-STD", "profiles", "CONTRACT_VERSIONS"),
+    Entry("V2-KERN", "core.rooms", "room_plate_key RoomPlate RoomPlateService"),
+    Entry("V2-KERN", "core.references", "FAMILY_PORTRAIT_KEY"),
+    Entry("V2-KERN", "core.backend", "Backend*"),
+    Entry("V2-BEELD", "services.painter", "paint_on_base"),
+    Entry("V2-BEELD", "engine.rooms", "RoomZone RoomView ViewWish ViewChoice ViewPlan room_views choose_views "
+          "view_problems"),
+    Entry("V2-BEELD", "engine.plates", "plate_size base_image paper_plate proof_plate build_mask PasteReport "
+          "paste_back count_changed_outside"),
+    Entry("V2-OPM", "core.taxonomy", "BOOK_FORMATS EMPHASIS_KINDS V2_TEMPLATE V2_PAPER_COLOR V2_TEXT_COLOR "
+          "V2_FONT_FAMILY V2_FONT_SIZES V2_LINE_SPACING V2_PARAGRAPH_GAP_MM V2_TEXT_ZONE V2_QUIET_ZONE_RIGHT "
+          "V2_FOLD_ZONE V2_EDGE_MARGIN_MM V2_PLATE_RATIO V2_SCENE_COUNT V2_PAGE_COUNT V2_SEARCH_COUNT "
+          "V2_BOOK_LAYOUT"),
+    Entry("V2-OPM", "engine.layout+engine", "StoryMeasure v2_layout first_sentence measure_story"),
 )
 
 # Signaturen die alleen in de lopende tekst van §4 staan, volledig; de tekst na "def "/tot ": ..." staat letterlijk

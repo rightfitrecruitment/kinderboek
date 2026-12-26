@@ -10,6 +10,8 @@
 > Proza Nederlands; namen van tabellen, kolommen, functies en klassen Engels. Sleutels veranderen nooit.
 > Bouwstand (20-12-2026): ronde 3 en 4 zijn gebouwd. Waar de code afwijkt of meer heeft, gaat de code voor; de bewuste
 > afwijkingen staan aan het eind van §16 (ronde 3, over bijlage A) en aan het eind van §15 (ronde 4).
+> **Standaard V2 (26-12-2026):** `docs/STANDAARD-V2.md` gaat vóór dit ontwerp. Wat daardoor verandert, staat in §17;
+> zegt een ouder deel hieronder iets anders, dan geldt §17.
 
 ## 0. Leeswijzer, basis en bewijslabels
 
@@ -31,8 +33,9 @@
 | Aannames over ronde 1 | §14 |
 | Afwijkingen van het contract (en afgewezen bevindingen) | §15 |
 | Proef van het schema | §16 |
+| Standaard V2: wat er vervalt en wat nu geldt | §17 |
 
-Een bouwer leest: §0, §1, de regels van zijn pakket in §9.3, en de paragrafen die daar onder "Lezen" staan.
+Een bouwer leest: §0, §1, §17, de regels van zijn pakket in §9.3, en de paragrafen die daar onder "Lezen" staan.
 Signaturen in §4 zijn bindend (namen, volgorde, soorten parameters, standaardwaarden).
 `tests/test_interfaces.py` (pakket CTX) vergelijkt ze met de code.
 
@@ -93,9 +96,9 @@ zelf is MOCK. Schermen, manifesten en rapporten tonen beide. De database dwingt 
 
 | Laag | Map | Nieuw in dit ontwerp | Verantwoordelijkheid |
 |---|---|---|---|
-| core | `src/kinderboek/core/` | `canonical.py`, `production.py`, `ledger.py`, `artifacts.py`, `improvements.py`, `intake.py`, `references.py`, `qa.py`, `decisions.py`; migratie `NNNN_production_engine.sql` | alle SQL, alle bestanden, alle regels die de opslag bewaakt |
-| services | `src/kinderboek/services/` | `types.py`, `base.py`, `mock.py`, `painter.py`, `faults.py`, `pricing.py`, `settings.py`, `testing.py`, `classify.py`, `claude.py`, `google_image.py` | interfaces van providers, mocks, echte adapters, prijzen, instellingen uit de omgeving |
-| engine | `src/kinderboek/engine/` | `context.py`, `gateway.py`, `providers.py`, `standards/`, `intake.py`, `personalization.py`, `storybrief.py`, `storybible.py`, `story.py`, `manuscript.py`, `editorial.py`, `storyboard.py`, `promptcompiler.py`, `references.py`, `illustration.py`, `autorevise.py`, `visualqa.py`, `bookflow.py`, `bookreview.py`, `feedback.py` | productielogica per stap; geen SQL, geen eigen opslag |
+| core | `src/kinderboek/core/` | `canonical.py`, `production.py`, `ledger.py`, `artifacts.py`, `improvements.py`, `intake.py`, `references.py`, `qa.py`, `decisions.py`, `rooms.py` (§17); migratie `NNNN_production_engine.sql` | alle SQL, alle bestanden, alle regels die de opslag bewaakt |
+| services | `src/kinderboek/services/` | `types.py`, `base.py`, `mock.py`, `painter.py`, `faults.py`, `pricing.py`, `settings.py`, `testing.py`, `classify.py`, `claude.py`, `google_image.py`, `openai_image.py` (§17) | interfaces van providers, mocks, echte adapters, prijzen, instellingen uit de omgeving |
+| engine | `src/kinderboek/engine/` | `context.py`, `gateway.py`, `providers.py`, `standards/`, `intake.py`, `personalization.py`, `storybrief.py`, `storybible.py`, `story.py`, `manuscript.py`, `editorial.py`, `storyboard.py`, `promptcompiler.py`, `references.py`, `illustration.py`, `autorevise.py`, `visualqa.py`, `bookflow.py`, `bookreview.py`, `feedback.py`, `rooms.py` en `plates.py` (§17) | productielogica per stap; geen SQL, geen eigen opslag |
 | orchestrator | `src/kinderboek/orchestrator/` | `__init__.py`, `pipeline.py`, `runner.py`, `api.py`, `__main__.py` | volgorde, status, reservering, hervatten, ingangen, CLI |
 | lab | `src/kinderboek/lab/views/` | `production.py`, `new_production.py`, `masters.py`, `improvements.py`, `qa_labels.py` | alleen schermen |
 | data | `src/kinderboek/profiles/` | `__init__.py`, `data/*.json` | de zes fictieve testprofielen, elk bevestigd en oorspronkelijk |
@@ -106,7 +109,7 @@ zelf is MOCK. Schermen, manifesten en rapporten tonen beide. De database dwingt 
 | Module | Mag importeren | Mag niet importeren |
 |---|---|---|
 | `kinderboek.core` | stdlib, Pillow | engine, orchestrator, services, lab, streamlit |
-| `kinderboek.services` | stdlib, Pillow; lazy `anthropic`, `google.genai`, `httpx2` (alleen in `claude.py`, `google_image.py`, `classify.py`) | core, engine, orchestrator, lab, streamlit |
+| `kinderboek.services` | stdlib, Pillow; lazy `anthropic`, `google.genai`, `openai`, `httpx2` (alleen in `claude.py`, `google_image.py`, `openai_image.py`, `classify.py`) | core, engine, orchestrator, lab, streamlit |
 | `kinderboek.engine` | core, services, engine, profiles, stdlib, Pillow, reportlab, pypdf | orchestrator, lab, streamlit; geen `sqlite3` |
 | `kinderboek.orchestrator` | engine, core, services, profiles | lab, streamlit; geen `sqlite3` |
 | `kinderboek.lab` | orchestrator, engine, core, profiles, streamlit | `sqlite3`, services (behalve `services.types` voor weergave) |
@@ -133,6 +136,7 @@ koppeling taak → responder maakt `engine/providers.py` (§4.8), zodat services
 | `qa_labels` | oordeel van een mens over een uitkomst, of een gemiste fout | — | niets |
 | `book_reviews` | beoordeling van het boek door een mens (vaste interface) | — | niets |
 | `brand_masters` | merkmasters (globaal), versies | `(master_key, version_no)`; één `released` per master | status en de velden van vrijgeven/intrekken |
+| `room_plates` (migratie 0007, §17.5) | goedgekeurde kamerplaten voor alle boeken (globaal), versies | `(plate_key, version_no)`; één `released` per plaat | status en de velden van vrijgeven/intrekken |
 | `project_references` | referenties van één project met rol en versie | `(project_id, ref_key, version_no)` | status, besluit, `is_archived` |
 | `improvement_candidates` | kandidaatverbeteringen van het systeem | — | status, besluit, `test_evidence`, `is_archived` |
 
@@ -1185,7 +1189,7 @@ class ScriptedGateway:                            # nep-gateway voor stap-tests:
     def vision(self, request: VisionRequest, *, role: str, purpose: str, sequence: int = 0) -> GatewayResult
 ```
 
-`services/claude.py`, `google_image.py`, `classify.py` (SV2): de echte adapters volgens spec 04 §5-§6, met de
+`services/claude.py`, `google_image.py`, `openai_image.py`, `classify.py` (SV2): de echte adapters volgens spec 04 §5-§6, met de
 signaturen van `base.py`.
 
 ```python
@@ -1196,11 +1200,16 @@ class ClaudeVisionProvider(ClaudeTextProvider): ...
 class GoogleImageProvider:       # name "google", endpoint "models.generate_content"
     def __init__(self, *, model: str, prices: PriceTable, env: Mapping[str, str],
                  timeout_seconds: float = 300.0, client: Any | None = None) -> None
+class OpenAIImageProvider:       # name "openai", endpoint "images.edit" (met basisbeeld) of "images.generate" (§17.6)
+    def __init__(self, *, model: str, prices: PriceTable, env: Mapping[str, str],
+                 timeout_seconds: float = 300.0, client: Any | None = None) -> None
 # classify.py: de indeling van spec 04 §5.9
 def classify_anthropic_error(exc: BaseException) -> ProviderError
 def classify_google_error(exc: BaseException) -> ProviderError
+def classify_openai_error(exc: BaseException) -> ProviderError
 def anthropic_outcome(message: Any) -> tuple[str, str, str]      # (outcome, stop_reason, stop_detail)
 def google_outcome(response: Any) -> tuple[str, str, str]
+def openai_outcome(response: Any) -> tuple[str, str, str]
 ```
 
 De adapters starten niet zonder `PAID_CALLS_ENV`, sleutel en geldige omgeving (`EnvironmentCheck.refusals` leeg),
@@ -1425,7 +1434,7 @@ def make_gateway(backend: Backend, job: JobRecord, config_version: JobConfigVers
 `build_provider_set` maakt in mock-modus `Mock*Provider`s (responders uit `MOCK_RESPONDERS`, fouten uit
 `config.mock["faults"]`, `simulated_cost_micros`), in live-modus de adapters van SV2 (lui geïmporteerd; ontbreekt
 de module, dan `internal_error` "adapter nog niet gebouwd") met prijzen uit de standaard `pricing`. Writer, editor,
-storyboard en vision: `anthropic`; illustrator: `google`. Het algoritme van de gateway staat in §6.3.
+storyboard en vision: `anthropic`; illustrator: `google` of `openai` (§17.6). Het algoritme van de gateway staat in §6.3.
 
 ### 4.9 Engine: de stappen (E-IN, E-BRIEF, E-STORY1/2, E-VQA, E-VIS1, E-REF, E-ART, E-BOOK, E-FB)
 
@@ -1699,6 +1708,145 @@ def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> Job
 kinderboek.demo_production [--profile sophie] [--data-dir PAD]` maakt in een (nieuwe of opgegeven) datamap een
 volledige mockproductie tot `awaiting_human_review` en drukt job_id, de paden van de review-PDF en het manifest, en
 de waarschuwing dat alles MOCK is.
+
+### 4.12 Standaard V2 (V2-STD, V2-KERN, V2-BEELD, V2-OPM; ronde 5a)
+
+Nieuwe namen van ronde 5a. Wat ze doen staat in §17. Wijzigt een pakket een signatuur die hierboven al stond
+(`ImageRequest`, `KEY_ENVS`, `JobConfig`, `load_profile`, `all_profiles`, `Profile`), dan past het die regel hierboven in
+dezelfde commit aan.
+
+`engine/standards/__init__.py` en `profiles/__init__.py` (V2-STD), naast §4.7
+
+```python
+def choice_label(contract: Standard, field_key: str, value: str) -> str    # het Nederlandse label van een keuze; ValidationError als hij niet bestaat
+def image_words(contract: Standard, field_key: str, value: str) -> str     # de vaste Engelse woorden bij een keuze uit plaatjes (§17.3)
+
+CONTRACT_VERSIONS = ("1.1", "1.2")
+```
+
+`core/rooms.py` (V2-KERN)
+
+```python
+def room_plate_key(room: str, view: str, light: str = "day") -> str        # "LIVING-ROOM-WHOLE-DAY"; ValidationError bij een andere vorm
+
+@dataclass(frozen=True)
+class RoomPlate:
+    id: int; plate_key: str; room: str; view: str; light: str; version_no: int; sha256: str; file_ext: str
+    mime_type: str; byte_size: int; width: int; height: int; original_filename: str
+    properties: dict            # {"color_mode", "has_icc", "dpi"?, "ratio", "print_ppi"}
+    source_note: str; rights_note: str; status: str        # imported | released | retired
+    imported_by: str; imported_at: str; released_by: str; released_at: str | None
+    retired_by: str; retired_at: str | None; note: str
+
+class RoomPlateService:
+    def __init__(self, db: Database, files: FileStore) -> None
+    def import_plate(self, room: str, view: str, light: str, data: bytes, filename: str = "", *, source_note: str,
+                     imported_by: str, rights_note: str = "", note: str = "") -> RoomPlate
+    def release_plate(self, plate_id: int, *, released_by: str, note: str = "") -> RoomPlate   # alleen een mens; 2 op 1; het bestand is er nog
+    def retire_plate(self, plate_id: int, *, retired_by: str, note: str = "") -> RoomPlate
+    def get_plate(self, plate_id: int) -> RoomPlate
+    def plates(self, *, plate_key: str | None = None) -> list[RoomPlate]
+    def released_plate(self, plate_key: str) -> RoomPlate | None
+    def released_plates(self) -> dict[str, RoomPlate]                      # plate_key -> de vrijgegeven versie
+    def plate_bytes(self, plate: RoomPlate) -> bytes                       # nagerekend, zoals master_bytes
+
+FAMILY_PORTRAIT_KEY = "FAMILY-PORTRAIT"                                    # core/references.py: alleen een mens keurt haar goed (§17.5)
+
+class Backend:
+    @functools.cached_property
+    def rooms(self) -> "RoomPlateService":       # RoomPlateService(self.db, self.files)
+```
+
+`services/painter.py`, `engine/rooms.py` en `engine/plates.py` (V2-BEELD)
+
+```python
+def paint_on_base(base: bytes, mask: bytes, spec: PaintSpec) -> bytes      # proefschilder: figuren in het vlak, en expres kleine veranderingen erbuiten
+
+@dataclass(frozen=True)
+class RoomZone:                 # een vlak of vaste plek, als deel van de plaat
+    key: str; label: str        # Nederlands
+    box: tuple[float, float, float, float]                                 # links, boven, rechts, onder (0..1)
+    words: str = ""             # Engels, voor de beeldopdracht
+
+@dataclass(frozen=True)
+class RoomView:                 # één kijkhoek met één stand, uit rooms@0.1
+    plate_key: str; room: str; view: str; light: str
+    distance: str               # "far" | "close"
+    label: str                  # Nederlands
+    paint_zones: tuple[RoomZone, ...]; spots: tuple[RoomZone, ...]
+    description: str            # Engels, voor de beeldopdracht
+    fixed: tuple[str, ...]      # wat vastligt (Nederlands, voor de controles)
+    measured: bool
+
+@dataclass(frozen=True)
+class ViewWish:                 # wat de verhaalkaart voor één plaat vraagt; "" = geen voorkeur
+    spread: int; room: str = ""; view: str = ""; distance: str = ""; light: str = "day"
+
+@dataclass(frozen=True)
+class ViewChoice:
+    spread: int; plate_key: str
+    reason: str = ""            # Nederlands; alleen als de keuze afwijkt van de wens
+
+@dataclass(frozen=True)
+class ViewPlan:
+    choices: tuple[ViewChoice, ...]
+    problems: tuple[str, ...]   # Nederlands; niet leeg = zo kan het boek niet
+
+def room_views(rooms: Standard) -> dict[str, RoomView]                     # plate_key -> kijkhoek, ook "NONE-PAPER-DAY" (zonder kamer)
+def choose_views(wishes: Sequence[ViewWish], rooms: Standard, *, available: Collection[str] | None = None) -> ViewPlan
+def view_problems(plate_keys: Sequence[str], rooms: Standard, *, available: Collection[str] | None = None) -> list[str]
+
+def plate_size(image_size: str) -> tuple[int, int]                         # IMAGE_SIZES[("2:1", image_size)]
+def base_image(plate: bytes, size: tuple[int, int]) -> bytes               # PNG op maat; verkleinen mag, vergroten nooit
+def paper_plate(size: tuple[int, int]) -> bytes                            # effen papier: zonder kamer
+def proof_plate(view: RoomView, size: tuple[int, int]) -> bytes            # herkenbare proefkamer, alleen voor mock
+def build_mask(zones: Sequence[RoomZone], size: tuple[int, int]) -> bytes  # grijstinten-PNG: wit = mag, zachte rand binnen het vlak
+
+@dataclass(frozen=True)
+class PasteReport:
+    png: bytes; sha256: str; width: int; height: int
+    changed_outside: int        # geteld in png, na het terugplakken; hoort 0 te zijn
+    model_changed_outside: float                                           # deel van de pixels buiten het vlak dat het model zelf veranderde (0..1)
+    painted_size: tuple[int, int]                                          # de maat die het model gaf, vóór bijsnijden en verkleinen
+
+def paste_back(base: bytes, painted: bytes, mask: bytes) -> PasteReport
+def count_changed_outside(base: bytes, result: bytes, mask: bytes) -> int
+```
+
+`core/taxonomy.py` en `engine/layout.py` (V2-OPM)
+
+```python
+BOOK_FORMATS: Mapping[str, str]                                            # "free" | "v2" -> Nederlands label
+EMPHASIS_KINDS: Mapping[str, str]                                          # "loud" | "whisper" -> Nederlands label
+V2_TEMPLATE = "v2_spread"
+V2_PAPER_COLOR = "#FDEBD4"
+V2_TEXT_COLOR = "#452E1E"
+V2_FONT_FAMILY = "liberation_serif"
+V2_FONT_SIZES = {"normal": 21.4, "loud": 30.0, "whisper": 19.0}
+V2_LINE_SPACING = 1.22
+V2_PARAGRAPH_GAP_MM = 7.5
+V2_TEXT_ZONE: Mapping[str, float]                                          # 28-120 mm bij 22,5-187,5 mm, in procenten van 420 x 210 mm
+V2_QUIET_ZONE_RIGHT = 30.0
+V2_FOLD_ZONE = (46.0, 54.0)
+V2_EDGE_MARGIN_MM = 10.0
+V2_PLATE_RATIO = (1.99, 2.01)
+V2_SCENE_COUNT = 8
+V2_PAGE_COUNT = 24
+V2_SEARCH_COUNT = 5
+V2_BOOK_LAYOUT: Mapping[str, Any]                                          # de opmaak van een V2-boek zonder scènes
+
+@dataclass(frozen=True)
+class StoryMeasure:
+    fits: bool; line_count: int; height_mm: float; frame_height_mm: float
+    excess_lines: int           # hoeveel regels het te lang is (0 als het past)
+    too_wide: tuple[str, ...]   # woorden die breder zijn dan het tekstvak
+    unmatched: tuple[str, ...]  # nadruk die niet in de tekst staat
+
+def v2_layout(scene_ids: Iterable[int] = ()) -> dict                       # klaar voor books.save_layout, zoals master_layout
+def first_sentence(text: str) -> str                                       # de eerste zin van het boek: die krijgt 30 pt
+def measure_story(text: str, *, emphasis: Sequence[Mapping[str, str]] = (), opening: bool = False) -> StoryMeasure
+    # precies dezelfde zetregels als het boek, bij 21 x 21 cm; zonder boek, bestand of database
+```
 
 ## 5. De 17 stappen: pijplijn, documenten en tabellen
 
@@ -2503,7 +2651,7 @@ de eerste herhaling faalt, zodat een herhaling slaagt.
   `tests/test_layers.py`, plus een vergelijking door de lead van de nieuwe publieke signaturen met §4; (2) een
   volledige mockproductie van begin tot eind, zo ver als de gemergde stappen reiken (§9.5); (3) de lead werkt
   README "Voortgang" en `docs/IMPLEMENTATIELOGBOEK.md` bij.
-- Alleen S0 voegt een migratie toe. Latere pakketten voegen alleen Python en JSON toe. Een pakket dat een gat in
+- Alleen S0 voegt een migratie toe (en V2-KERN in ronde 5a: 0007). Latere pakketten voegen alleen Python en JSON toe. Een pakket dat een gat in
   het schema vindt, stopt en meldt het (een nieuwe migratie is een besluit van de lead, met een eigen pakket).
 - Elk pakket schrijft tests in **eigen nieuwe** testbestanden, behalve de gedeelde bestanden die het volgens §9.2
   in die ronde bezit. Geen pakket raakt `tests/adversarial/**`, `tests/test_integrity_extra.py` of `docs/ADVERSARIAL-ANALYSE.md`;
@@ -2520,6 +2668,7 @@ Per ronde naast elkaar gebouwd, daarna één voor één gemerged in deze volgord
 
 - Ronde 3: S0
 - Ronde 4: C1, C2, CTX, SV1, ST, L2
+- Ronde 5a (Standaard V2, §17.2): V2-STD, V2-KERN, V2-BEELD, V2-OPM
 - Ronde 5: EF, E-IN, E-STORY1, E-VQA, E-VIS1, O1
 - Ronde 6: E-BRIEF, E-STORY2, E-REF, E-ART, E-BOOK, E-FB
 - Ronde 7: SV2, LAB, T14
@@ -2531,7 +2680,8 @@ kernbestanden bezitten, dan CTX (waarna `test_interfaces.py` de eerder gemergde 
 laatste het pakket dat het meest integreert (L2, O1, E-BOOK/E-FB, T14). DOC staat alleen in ronde 8: zijn matrix en
 `test_docs.py` noemen tests van ronde 7, en die moeten in zijn worktree al bestaan.
 
-Eén eigenaar per ronde per gedeeld bestand (— = niemand mag het die ronde wijzigen):
+Eén eigenaar per ronde per gedeeld bestand (— = niemand mag het die ronde wijzigen). Ronde 5a staat niet in deze
+tabel: zie §17.2 en de kaarten in `bouw/rondes/r5a/`.
 
 | Bestand | R3 | R4 | R5 | R6 | R7 | R8 |
 |---|---|---|---|---|---|---|
@@ -3245,7 +3395,7 @@ Elke standaard hieronder is gebouwd zoals beschreven; omkeren kost geen migratie
 | O-2 | Projectreferenties na de vrijgave | blijven `provisional`; alleen een mens maakt ze `approved` (vóór het afronden, of na heropenen) | een latere stap die bij goedkeuring promoveert (Python) |
 | O-3 | Grenzen | `max_image_attempts` 3, `max_manuscript_versions` 3, `failed_output_attempts` 3, `max_comparative_rounds` 2, `temporary_retries` google 2 / anthropic 0 (SDK 2) / mock 2 | `JobConfig` per productie |
 | O-4 | Aantal pagina's | `config.book.page_target = 24`; onder het minimum van de drukker blokkeert alleen `final` | `JobConfig` |
-| O-5 | Modellen per rol | writer, editor, storyboard, vision: `anthropic` `claude-opus-5-5`; illustrator: `google` `gemini-nano-banana-3` (spec 04; ingang `generate_content` UNVERIFIED) | `config.roles` |
+| O-5 (zie §17.6) | Modellen per rol | writer, editor, storyboard, vision: `anthropic` `claude-opus-5-5`; illustrator: `google` `gemini-nano-banana-3` (spec 04; ingang `generate_content` UNVERIFIED) | `config.roles` |
 | O-6 | Reservemodel | leeg voor elke rol: na herhalingen `provider_unavailable` | `roles.<rol>.fallback_*` |
 | O-7 | Kaftkeuze | de engine stelt de eerste geslaagde kandidaat voor en gebruikt die in de review-PDF; een mens kiest (`choose_cover` of feedback `cover`); goedkeuren = die kaft aanvaarden | regel in E-BOOK |
 | O-8 | Standaarden | alle `provisional`; live alleen met `decide(accept_provisional_standards)` per productie | een mens publiceert `approved`-versies (nieuwe bestanden) |
@@ -3264,9 +3414,9 @@ Elke standaard hieronder is gebouwd zoals beschreven; omkeren kost geen migratie
 | O-21 | Profielen | zes bestanden met `original` + `confirmed_additions`; de aanvullingen zijn testaannames, niet uit Notion | bestanden aanpassen (eigen versie per wijziging) |
 | O-22 | Beeld houden als alleen de tekst van een spread verandert | `keep_image_on_slot_change = ("P01",)`: alleen een nieuwe titel laat het beeld staan; een nieuwe spreadtekst (P11) geeft een nieuw beeld van die spread (spec 03 §5.4, B07; D26) | `P11` in de lijst: het beeld blijft als de tekstzone met de nieuwe tekst slaagt (spec 02 §2.6 rij 1) |
 | O-23 | Voornaamwoorden bij `die`, `by_name`, `other` | leeg: de schrijver gebruikt de naam; een code-check meldt een voornaamwoord (spec 01 GAP-31) | een vaste vorm per keuze in een nieuwe versie van `story_brief` |
-| O-24 | Beeldverhouding van de illustraties | 16:9 op 4K, bij het plaatsen tot 2:1 bijgesneden (302 px, gelijk boven en onder); tekstzone gemeten na de uitsnede; in P12 de zin over de randen (spec 03 §10.8) | `roles.illustrator.aspect_ratio` op 2:1 als het model dat aantoonbaar levert; de uitsnede vervalt dan |
+| O-24 (vervallen: 2:1, §17.6) | Beeldverhouding van de illustraties | 16:9 op 4K, bij het plaatsen tot 2:1 bijgesneden (302 px, gelijk boven en onder); tekstzone gemeten na de uitsnede; in P12 de zin over de randen (spec 03 §10.8) | `roles.illustrator.aspect_ratio` op 2:1 als het model dat aantoonbaar levert; de uitsnede vervalt dan |
 | O-25 | Voorlopige standaarden in live | alleen per productie na `decide(accept_provisional_standards)`; opschrift op elke pagina; geen `final` zolang het nieuwste `released` boek meldingen heeft (N11, D25) | een mens publiceert `approved`-versies; dan geen opschrift en geen weigering |
-| O-26 | Menselijke goedkeuring van het storyboard (spec 03 punt 19, pilot) | uit: na de code-controles gaat het storyboard direct door | een stap na `storyboard` die `waiting_input` eindigt tot `decide(resolve_open_decision)`; geen migratie |
+| O-26 (het gezinsportret wacht wél op een mens, §17.5) | Menselijke goedkeuring van het storyboard (spec 03 punt 19, pilot) | uit: na de code-controles gaat het storyboard direct door | een stap na `storyboard` die `waiting_input` eindigt tot `decide(resolve_open_decision)`; geen migratie |
 
 ## 13. Wat zonder echte providers, sleutels of masters niet te bewijzen is
 
@@ -3473,6 +3623,256 @@ begintoestand bij het toevoegen voor de zeven tabellen met statussen (`<tabel>_i
 `taxonomy.INITIAL_STATUSES`), NULL-bewaking in de `_no_replace`-triggers, in `book_exports_kind_rules` en in de vijf
 overgangstriggers, en een deel 10 met drie triggers op tabellen van ronde 1. De redenen staan in
 `docs/IMPLEMENTATIELOGBOEK.md` (20-12-2026). Wat de code doet, gaat voor bijlage A.
+
+## 17. Standaard V2 in het ontwerp (ronde 5a)
+
+> Geschreven op 26-12-2026 door de lead, vóór de bouw van ronde 5a. Bindend voor de pakketten V2-STD, V2-KERN,
+> V2-BEELD en V2-OPM, en daarna voor ronde 5 tot en met 7. Bron: `docs/STANDAARD-V2.md`, goedgekeurd door de eigenaar.
+> Zegt een ouder deel van dit ontwerp iets anders, dan geldt dit hoofdstuk. De signaturen staan in §4.12.
+
+### 17.1 Wat er vervalt en waar het nu staat
+
+| Plaats in dit ontwerp | Oud | Nu |
+|---|---|---|
+| §4.5 `ImageRequest`, §4.6 rol `illustrator` | geen basisbeeld, geen masker, 16:9 | `base_image` en `mask`, 2:1 (§17.6) |
+| §4.6 `JobConfig.masters`, §4.3 merkmasters | VIS-S01, VIS-L01 | VIS-S02, VIS-L02; de oude sleutels blijven bestaan (§17.5) |
+| §4.6, §4.8 beeldprovider | alleen `google` | `google` of `openai`; één keuze per productie, nooit wisselen binnen een boek |
+| §5.3 scènebrief: vrije locatie en camera | tekst van het model | een kamer en kijkhoek uit `rooms@0.1`, gekozen door code (§17.6) |
+| §5.3 tekstzone 6–32 / 12–88, rustig tot 38 | `MASTER_TEXT_ZONE` | 28–120 mm breed, 22,5–187,5 mm hoog, rustig tot 30% (§17.7) |
+| §5.4 template V1.1, vakken P01–P12, ornament P09 | `prompt_template@1.1` | `prompt_template@2.0` met het stijlblok van `style_profile@0.1`; ornament altijd `NONE` |
+| §5.5 locatiebeelden per project | `ref_art` maakt een locatie | vaste kamerplaten voor alle boeken; alleen een mens geeft ze vrij |
+| §5.8, §7.2, §7.4 intakecontract 1.1 | `usage_moment`, `parent_goals` … | `intake_contract@1.2` (§17.3); 1.1 blijft leesbaar als geschiedenis |
+| §7.2 `page_plan@0.1`: de engine schrijft geen tekst buiten het verhaal | | `page_plan@0.2`: 24 vaste pagina's, ‘Zoek mee’ en ‘Samen praten’ uit het vergrendelde verhaal (§17.7) |
+| §7.2 lengteprofielen met 6–10 spreads | | altijd 8 verhaalplaten |
+| §12 O-26: goedkeuring van het storyboard door een mens, standaard uit | | er is één vast wachtmoment bij: het gezinsportret (§17.5) |
+| §5.9 `test_camera_differs_from_neighbours` | camera altijd anders | dezelfde kijkhoek hooguit 3 platen achter elkaar, als de handeling steeds duidelijk anders is |
+
+Niet veranderd: hooguit 3 pogingen per plaat, hooguit 3 versies van een tekst, een gevonden fout gaat als extra opdracht
+mee, een afgekeurde plaat gaat nooit mee als voorbeeld, en geen betaalde aanroep zonder goedgekeurd budget.
+
+### 17.2 Pakketten van ronde 5a
+
+Vier pakketten naast elkaar, daarna één voor één samengevoegd in deze volgorde:
+
+| Pakket | Levert |
+|---|---|
+| V2-STD | `intake_contract@1.2`, `pricing@0.2`, `style_profile@0.1`; de zes testgezinnen met vragenlijst 1.2; de vormcontrole (ST-M1, M2, M5, M6) |
+| V2-KERN | migratie 0007 en `core/rooms.py` (kamerplaten), VIS-S02/VIS-L02, het gezinsportret dat alleen een mens goedkeurt, back-up en controle, `split_sql` |
+| V2-BEELD | `ImageRequest` met basisbeeld, masker en 2:1; de proefschilder; `engine/rooms.py`; `rooms@0.1`, `reference_roles@0.2`; provider `openai` in de instellingen |
+| V2-OPM | Liberation Serif, de boekvorm `v2`, 24 pagina's, `page_plan@0.2`, `ENGINE_VERSION` 6, geen oordeel is stop, het Lab-scherm en een voorbeeldboek |
+
+`core/taxonomy.py` heeft in deze ronde twee eigenaars, elk voor een eigen deel: V2-KERN (merkmasters, projectreferenties,
+begintoestanden, namen van logregels) en V2-OPM (opmaak). De twee nieuwe rollen in `PROMPT_REFERENCE_ROLES` staan al in de
+basis van deze ronde, zodat niemand daar tegelijk aan hoeft te werken. `core/backend.py`: V2-KERN, behalve
+`_layout_references` en `_layout_problems` (V2-OPM). Elk ander bestand heeft één eigenaar; zie de kaarten in
+`bouw/rondes/r5a/`.
+
+### 17.3 Vragenlijst 1.2 (`intake_contract@1.2`, V2-STD)
+
+Zelfde draadformaat als §7.4, met `contract_version: "1.2"`. Een sleutel uit 1.1 blijft alleen als hij hetzelfde betekent;
+een nieuwe betekenis krijgt een nieuwe sleutel. ‘V’ = verplicht (een inhoudelijke regel voor E-IN; de vormcontrole eist
+alleen de vorm). Alle keuzelijsten zijn een voorstel (`provisional`): de standaard zegt dát er uit plaatjes gekozen wordt,
+niet welke plaatjes.
+
+| Vraag | Scherm | Sleutels | Soort |
+|---|---|---|---|
+| 1 | 1 | `child_name` V | text |
+| 2 | 1 | `child_age` V (2, 3, 4, 5, `other`); `child_address_form` V; `child_address_form_other` | choice, choice, text |
+| 3 | 1 | `appearance.hair_color`, `.hair_style`, `.skin_tone`, `.eye_color`, `.glasses`, elk V | choice uit plaatjes; toestand `design_freely` = ‘Kies maar voor ons’ |
+| 4 | 1 | `clothing` | text |
+| 5 | 2 | `baby_phase` V (`expected`, `born`); bij `expected`: `baby_due_month` (1–12), `child_informed` (`yes`, `no_book_may_tell`, `no_parents_tell_first`), `book_moment` (`waiting`, `around_birth`); bij `born`: `baby_age_months` (0–12, `older_than_year`) | choice |
+| 6 | 2 | `sibling_kind` V (`brother`, `sister`, `surprise`, `multiple_or_other`); `baby_name` (een naam die het kind al mag weten) | choice, text |
+| 7 | 3 | `family_members` V: hooguit 3 kaarten `person_card`; `pet`: hooguit 1 `pet_card` | list, object |
+| 8 | 3 | `birth_care_persons` (alleen bij `book_moment = around_birth`; ‘weten we nog niet’ = `unknown`) | object `care` |
+| 9 | 4 | `special_moment` V (long), `special_moment_with` V (`with`) | long, object |
+| 10 | 4 | `interests` V, 1 tot 3 (wat het kind het liefst doet) | list `interest` |
+| 11 | 4 | `laughs_about` | long |
+| 12 | 4 | `catchphrase` | text |
+| 13 | 4 | `favourite_toy.name`, `.kind`, `.color`; `.kind_other` alleen bij `kind = other` | text, choice uit plaatjes (2), text |
+| 14 | 5 | `feelings_observation` (long, letterlijk zoals het kind het zegt), `child_feelings` (de zeven knoppen), `parent_expected_reaction` (als het kind het nog niet weet) | long, multi_choice, long |
+| 15 | 5 | `finds_difficult` (long; ‘niks gemerkt’ = nieuwe toestand `nothing_noticed`), `what_helps` (`on_lap`, `alone_for_a_while`, `a_joke`, `do_something_together`, `the_cuddly_toy`, `a_song`) | long, multi_choice |
+| 16 | 5 | `parent_goal`: precies één (`talk_together`, `understand_changes`, `know_what_baby_can_do`, `feel_loved`, `get_used_to_daily_life`, `discover_news`, `enjoyment` = ‘gewoon plezier’, `other`) | choice |
+| 17 | 6 | `must_include`, `must_avoid`, `wish_interpretations` (de uitleg van een dubbelzinnige wens, bevestigd in het overzicht) | long, long, list |
+| 18 | 6 | `dedication.for`, `dedication.from` (‘Voor … van …’) | text |
+| 19 | 6 | `summary_confirmed`, `summary_confirmed_at`, `summary_content_hash` (velden van de inzending) | zoals 1.1 |
+
+- `person_card`: `id`, `kind` (`person`), `relation` V (`mother`, `father`, `grandmother`, `grandfather`, `brother`, `sister`,
+  `aunt`, `uncle`, `other`), `role` (de woorden van de ouder bij `other`), `called_by_child` V, `pregnant` (bool), `appearance`
+  met `hair_color`, `hair_style`, `skin_tone`, `glasses` en `facial_hair`. `pet_card`: `id`, `kind` (`pet`), `species`
+  (`dog`, `cat`, `rabbit`, `guinea_pig`, `bird`, `other`), `role`, `name`, `appearance` met `coat` en `size`.
+- De velden van een kaart (`person.*`, `pet.*`) staan als veld in het contract met `card_only: true`. De vormcontrole
+  weigert ze los in de inzending.
+- `picture_lists`: per lijst de keuzes met `key`, `label` (Nederlands) en `image_words` (Engels). Een beeldopdracht
+  gebruikt altijd die Engelse woorden, nooit eigen woorden. Bij `design_freely` kiest code een vaste, vastgelegde
+  keuze uit dezelfde lijst (E-REF), zodat elke plaat dezelfde woorden krijgt.
+- Hulpknoppen van vraag 9 (`voorlezen`, `koken`, `stoeien`, `buiten spelen`, `in bad`, `naar bed`) staan als
+  `help_buttons` bij het veld. Ze worden niet opgeslagen als antwoord.
+- `not_in_contract` noemt met reden wat vervalt: `favourite_color`, `favourite_food`, `baby_knowledge`, `parent_goals`,
+  `usage_moment`, `first_meeting_place`, `child_expectation` (hoort nu bij vraag 14), `child_concerns`, `concerns_basis`,
+  `concerns_example`, `must_have_details`, `appearance.distinguishing_features`, `illustrative_design_consent`,
+  `child_age_note`, `reference_photo`.
+- `minimum_for_story` staat als gegeven in het contract: `special_moment`, `interests` en minstens één van
+  `laughs_about`, `catchphrase`, `feelings_observation`. De regel zelf (één vriendelijke vraag terug) is van E-IN.
+- Hoe de baby eruitziet, vraagt de lijst niet. Wij ontwerpen dat; het overzicht van vraag 19 zegt dat tegen de ouder.
+
+**De zes testgezinnen in 1.2.** Eigen bestanden `profiles/data/1.2/<naam>.json`, naast de oude (die veranderen niet).
+Vorm als §7.5, met één sleutel erbij: `provenance` zegt per antwoord `taken_over` (letterlijk uit 1.1), `converted` (omgezet
+naar een keuze van 1.2) of `fictitious` (verzonnen voor deze test). `original` = wat uit 1.1 overkomt, `confirmed_additions` = de
+verzonnen antwoorden en de bevestiging. `expected` per variant: `outcome`, `route`, `reason`, `open_fields`, `notes`.
+`load_profile(naam, variant)` geeft voortaan 1.2; `contract_version="1.1"` geeft de oude. `external_id` van 1.2 =
+`profiel-<naam>-<variant>-1.2`, zodat de twee nooit dezelfde inzending zijn.
+
+| Gezin | Route | Vast uitgangspunt (verzonnen, passend bij de verhalen van Standaard V2) |
+|---|---|---|
+| Noah (2) | `waiting` | uiterlijk zoals op de Noah-platen: roodbruine korte krullen, lichte huid, bruine ogen, okergele trui; mama zwanger, bruin haar in een knot; papa donker kort krullend haar met stoppels; samen auto's op een rij zetten en racen; lacht als papa het verkeerd doet; zegt vaak ‘Broem!’ |
+| Lucas (3) | `waiting` | mama zwanger, en mami; Beer; lacht als mami hem nadoet; zegt vaak ‘Ik ook!’; vraagt of hij nog bij mama mag zitten; op schoot helpt |
+| Mila (4) | `around_birth` | mama zwanger, papa, oma; oma past op; samen bakken op zondag; Dikkie de dinosaurus; lacht om dieren met te veel poten; vraagt steeds wanneer de baby komt |
+| Emma (4) | `waiting` | mama zwanger, papa; samen boekjes lezen; dansen en poppen; een konijntje als knuffel; praat er elke dag over |
+| Levi (4) | `news` | het boek mag het vertellen; 3 van de 4 gezinsleden in het boek: mama (zwanger), papa en opa; oma komt niet in beeld (vastgelegd in `notes`); LEGO; 's avonds samen Het Klokhuis kijken |
+| Sophie (5) | `newborn` | baby (zusje) van 1 maand; mama, papa en hond Bo; ronde bril; samen naar bed met mama lukt nu niet altijd; zegt vaak dat mama nooit meer tijd heeft |
+
+Routesleutels (E-IN legt de regel vast): `news`, `waiting`, `around_birth`, `newborn` (jonger dan 4 maanden), `baby_joins_in`
+(4 maanden tot en met 1 jaar). Geen testgezin heeft `baby_joins_in`: een test maakt dat geval uit Sophie met een
+oudere baby.
+
+### 17.4 Prijzen en stijl (V2-STD)
+
+- `pricing@0.2` = 0.1 plus OpenAI. `gpt-image-2.6-sunburst` en `gpt-image-2.6-flare`, status `unverified`:
+  `input_micros_per_mtok` 8.000.000 (de duurste invoersoort, beeld; tekst kost 5.000.000), `output_micros_per_mtok`
+  30.000.000, `image_micros` leeg omdat het aantal tokens per beeld van 3840 × 1920 niet te vinden was. Een echte
+  aanroep vraagt dus een prijsplafond van een mens (O-12). Google `gemini-nano-banana-3` en `-2.1`: invoerprijs 1.500.000,
+  ook `unverified`. Gelezen op 26-12-2026 in zoekfragmenten van de officiële pagina's; de pagina's zelf waren vanuit
+  deze omgeving niet te openen. Vóór de eerste betaalde aanroep (SV2) opnieuw nakijken bij de bron.
+- `style_profile@0.1`: het Engelse stijlblok uit deel 2 (letterlijk, met zijn sha256), papier `#FDEBD4`, wat nooit in beeld mag,
+  de masters `VIS-S02` en `VIS-L02`, en waar elk voorbeeld voor dient: Noah pagina 1 voor een hele kamer, pagina 3 voor dichterbij.
+  Sophie in de keuken is geen stijlmaatstaf meer.
+
+### 17.5 Kern: kamerplaten, masters en het gezinsportret (V2-KERN)
+
+- **Migratie 0007** (`0007_room_plates.sql`): één nieuwe tabel `room_plates`. Kolommen zoals `brand_masters`, met `plate_key`,
+  `room`, `view` en `light` (`day`, `evening`) in plaats van `master_key` en `role`. Alle bewaking van een tabel met geschiedenis
+  (CLAUDE.md): `id_watermarks`, `_no_replace`, `_id_ascending`, `_id_immutable`, `_file_immutable`, `_no_delete`, begintoestand
+  `imported`, dezelfde overgangen als een master, hooguit één vrijgegeven versie per sleutel, en één sleutel houdt altijd
+  dezelfde kamer, kijkhoek en stand. Geen project: een kamerplaat geldt voor alle boeken.
+- **Alleen een mens** importeert, geeft vrij en trekt in (naam verplicht, nooit `engine:`). Een sleutel die met `MOCK` begint
+  en een bestand dat als nepbeeld bekend is, worden geweigerd: een proefkamer kan nooit een kamerplaat worden. Eén
+  bestand is nooit twee kamerplaten en nooit ook een merkmaster.
+- **Vrijgeven** kan alleen als de plaat 2 op 1 is (verhouding 1,99 tot 2,01) en het bestand er nog precies is. Te weinig
+  pixels voor druk houdt het vrijgeven niet tegen, maar staat wel in `properties` (`print_ppi`); de drukcontrole beslist.
+- De sleutel volgt uit de drie delen: `room_plate_key("living_room", "whole", "day")` = `LIVING-ROOM-WHOLE-DAY`. De kern kent de
+  lijst met kamers niet (die staat in `rooms@0.1`, engine); hij bewaakt alleen de vorm.
+- Gebeurtenissen: `room_plate.imported`, `room_plate.released`, `room_plate.retired`, met Nederlands label. De back-up neemt
+  de bestanden mee en `check_integrity` rekent ze na.
+- **Masters:** `KNOWN_MASTER_ROLES` krijgt `VIS-S02` (stijl) en `VIS-L02` (opmaak) erbij. Er is één verschil met S01 en L01: het
+  zijn de Noah-platen zonder tekst. Een bestand van S01 of L01 kan geen S02 of L02 zijn, en omgekeerd (dat regelt
+  ‘één bestand is nooit twee merkmasters’ al).
+- **Het gezinsportret** is een projectreferentie met de vaste sleutel `FAMILY-PORTRAIT` en rol `character`. De engine kan haar
+  nooit `provisional` maken: zij blijft `candidate` tot een mens haar goedkeurt of afkeurt. De dienst weigert het en
+  een trigger in 0007 ook. In mock heet ze ook `FAMILY-PORTRAIT`, met `is_mock = 1`.
+
+### 17.6 Beeld: basisplaat, vlak en terugplakken (V2-BEELD)
+
+- **`ImageRequest`** krijgt achteraan `base_image: ImageInput | None = None` en `mask: ImageInput | None = None`. Het masker is
+  een PNG in grijstinten, even groot als de basisplaat: wit = mag beschilderd worden, zwart = blijft. Een masker zonder basis
+  wordt geweigerd. `request_summary` en `request_hash` noemen ze alleen als ze er zijn, zodat bestaande hashes gelijk blijven. De
+  adapter zet het masker om naar wat zijn provider wil (bij OpenAI: doorzichtig = beschilderen; SV2).
+- **2:1** met de maten 1K = 1152 × 576, 2K = 2048 × 1024 en 4K = 3840 × 1920. Alle randen zijn een veelvoud van 16 (eis van
+  OpenAI). Een provider die geen 2:1 kent, vraagt 16:9 en snijdt boven en onder bij (SV2).
+- **`rooms@0.1`**: één huis (`house-1`) met de kamers `living_room`, `kitchen`, `child_room`, `hall_nursery`, `garden` en `none` (zonder
+  kamer), de kijkhoeken uit deel 3, de stand (`day`, `evening`), per kijkhoek de vlakken waar mensen mogen staan of zitten
+  (`paint_zones`), de vaste plekken voor eigen spullen (`spots`), een Engelse beschrijving voor de beeldopdracht en wat er
+  vastligt (de woonkamerlijst van deel 3, letterlijk). Samen 11 platen en 2 avondversies. De grenzen: hooguit 2 kamers
+  per boek, hooguit 3 platen zonder kamer, dezelfde kijkhoek hooguit 3 keer achter elkaar, hooguit 4 figuren per plaat,
+  hooguit 4 verhaalspullen per boek. Alle vlakken en plekken hebben `measured: false`: er zijn nog geen echte kamerplaten om
+  ze op te meten. Van welke kijkhoek de avondversie komt, zegt de standaard niet; aangenomen is de hele kamer.
+- **De code kiest de kijkhoek** (`choose_views`). De verhaalkaart mag een wens geven (kamer, dichtbij of ver, dag of avond),
+  geen eigen kamer. De keuze is deterministisch, houdt zich aan de grenzen en vervangt niets stilletjes: kan een wens
+  niet, dan staat de reden erbij, en kan het hele boek niet, dan komt er een lijst met problemen terug.
+- **De weg van één plaat:** `base_image(plaat, maat)` maakt van de kamerplaat een vaste basis (verkleinen mag, vergroten nooit);
+  `build_mask` maakt het vlak uit de gekozen `paint_zones`, ruim genoeg voor schaduw, met een zachte rand **binnen** het vlak; het
+  model schildert; `paste_back` legt overal buiten het vlak de basis terug; `count_changed_outside` telt daarna de
+  afwijkende pixels buiten het vlak in het opgeslagen PNG-bestand. Niet 0 = stop. `PasteReport` bewaart ook hoeveel het
+  model zelf buiten het vlak had veranderd: is dat veel, dan liep er waarschijnlijk iemand over de rand (vraag 16).
+- **Zonder kamer** gaat dezelfde weg, met effen papier `#FDEBD4` als basis (`paper_plate`). Zo is de lege zone links altijd echt leeg.
+  Het gezinsportret gaat ook zo: mensen op papier, 2 op 1, links leeg voor de opdracht en de namen.
+- **Proefkamers:** `proof_plate(view, maat)` tekent een herkenbare proefkamer (‘PROEFKAMER’, met de naam van de kijkhoek). Alleen
+  voor mock. In een project staat zij als referentie `MOCK-<plate_key>`, rol `location`, `is_mock = 1`. Live zonder vrijgegeven
+  kamerplaat stopt de productie en vraagt een mens.
+- **De proefschilder** houdt zich aan het masker zoals een echt model dat doet: niet precies. Hij verandert expres ook iets
+  buiten het vlak, zodat elke mockproductie bewijst dat terugplakken werkt. Nieuwe fout in het script: `paint_outside_mask`
+  (een figuur loopt over de rand).
+- **`reference_roles@0.2`** en `PROMPT_REFERENCE_ROLES`, in deze volgorde: `ROOM_PLATE` (de basis, altijd eerst: bij OpenAI hoort het
+  masker bij het eerste beeld), `FAMILY_PORTRAIT`, `STYLE_MASTER`, `LAYOUT_MASTER`, `CHARACTER`, `LOCATION`, `OBJECT`, `PREVIOUS_SPREAD`. De eerste
+  vier vallen nooit af.
+- **Instellingen:** provider `openai` naast `google` voor de rol `illustrator`; `KEY_ENVS["openai"] = "OPENAI_API_KEY"`; masters `VIS-S02` en
+  `VIS-L02`; `aspect_ratio` 2:1. Welk model het wordt, kiest de eigenaar na de proefplaat; tot dan blijft de standaard
+  `google` / `gemini-nano-banana-3`.
+
+### 17.7 Opmaak: de boekvorm `v2` (V2-OPM)
+
+- **Naast de oude opmaak, niet erin.** De opmaak van een boek krijgt een instelling `format`: `free` (alles van nu, ook de Master)
+  of `v2`. Ontbreekt ze, dan is het `free`: oude boeken blijven tot op de vingerafdruk van hun pagina's gelijk. Bij `v2` ligt de
+  typografie vast; een afwijkende letter, maat, kleur, regelafstand of tekstvak wordt geweigerd.
+- **Maten** (`taxonomy.V2_*`): papier `#FDEBD4`, letter Liberation Serif, kleur `#452E1E`, gewoon 21,4 pt, hard 30 pt, fluister 19 pt,
+  regelafstand 1,22, 7,5 mm extra tussen alinea's, tekstvak 28–120 mm × 22,5–187,5 mm bij 21 × 21 cm (als deel van de
+  bladzijde, zodat een andere maat meeschaalt), rustige zone tot 30%, vouwzone 46–54%, buitenrand 10 mm.
+- **De regelafstand** is nagemeten op de vier Noah-platen: een regel is 1,22 × de **grootste** letter op die regel hoog, met de
+  ruimte gelijk verdeeld boven en onder de letters. Gewone regels staan zo 9,2 mm uit elkaar en een gewone regel boven een
+  harde 12 mm, net als op de platen. Een openend aanhalingsteken steekt 0,6 mm naar links uit.
+- **Harde en fluisterwoorden** staan bij de scène als `emphasis: [{"text", "kind": "loud" | "whisper"}]`. Elke keer dat die tekst
+  letterlijk voorkomt, krijgt het hele woord die maat, met de aanhalingstekens en leestekens die eraan vastzitten. Staat de
+  tekst niet in de scène, dan is dat een blokkerende fout. De eerste zin van het boek krijgt vanzelf 30 pt.
+- **Te lang is te lang:** past een tekst niet in 165 mm, dan zegt de controle met hoeveel regels hij moet worden ingekort. De
+  letters worden nooit kleiner. `measure_story` geeft E-STORY1 dezelfde meting, zonder boek of database.
+- **24 pagina's**, altijd:
+
+| Pagina | Inhoud | Uit de opmaak |
+|---|---|---|
+| 1 | titel en ondertitel | `title`, `subtitle` |
+| 2–3 | het gezinsportret over twee pagina's; in het tekstvak links de opdracht en daaronder de namen (19 pt), van links naar rechts zoals ze staan | `portrait: {image_id, names[]}`, `dedication` |
+| 4–19 | 8 verhaalplaten, tekst links | `scenes` |
+| 20–21 | ‘Zoek mee’: links 5 dingen, rechts 5 ronde uitsneden uit de verhaalplaten, op ware grootte (dus nooit vergroot) | `search: {items: [{text, scene_id, x, y}]}` |
+| 22–23 | ‘Samen praten’: links de vragen, rechts een kader om in te tekenen | `talk: {questions[], drawing_prompt}` |
+| 24 | colofon | `colophon` |
+
+- Ontbreekt iets, dan staat er in de review-PDF een zichtbaar vak met wat er nog moet komen, en houdt het `released` en `final`
+  tegen. Ook tegenhouden: een ander aantal dan 8 platen, een plaat die niet 2 op 1 is, een tekstvak dat niet leeg is.
+  De opdracht mag leeg blijven.
+- Het gezinsportret telt overal mee als gedrukt beeld: vingerafdruk, mockherkenning, bestandscontrole, verantwoording,
+  oordeel en kerngate.
+- `engine.v2_layout(scene_ids, …)` geeft de opmaak voor E-BOOK. `python -m kinderboek.demo_v2` maakt een compleet V2-boek met de tekst
+  van Lucas uit deel 9 (testgezin, nog niet goedgekeurd) en proefbeelden, zodat de eigenaar de vorm kan bekijken.
+- `ENGINE_VERSION` wordt 6.
+
+**Geen oordeel is stop.** `review_findings` geeft voor een gedrukt beeld zonder oordeel een blokkerende fout (`image_review_missing`) en maakt
+van ‘Aanpassen’ (`image_review_needs_changes`) ook een blokkade. Dat geldt voor `released` en `final` van **elk** boek, ook van oude. Een
+review-PDF blijft altijd mogelijk: die is er juist om te kunnen oordelen.
+
+### 17.8 Wat de latere pakketten hiervan gebruiken
+
+| Pakket | Gebruikt |
+|---|---|
+| E-IN | §17.3; maakt `intake_rules@1.2` met het minimum, de vriendelijke vraag en de route |
+| E-STORY1 | `measure_story`, `emphasis`; maakt `length_profiles@0.2` en `editorial@1.1` (8 platen, woorden per leeftijd, 6 onderdelen, 3 lachplekken, themavervangingstest als poort) |
+| E-VIS1 | `choose_views`, `view_problems`, `style_profile@0.1`, `picture_lists`; maakt `storyboard@0.2` en `prompt_template@2.0` |
+| E-VQA | `base_image`, `build_mask`, `count_changed_outside`; maakt `visual_checks@1.2` met de 18 plaatvragen aan de bestaande codes |
+| E-BRIEF, E-STORY2 | de verhaalkaart met negen regels en een bron per regel; drie kaarten, een aparte lezer kiest |
+| E-REF | `FAMILY-PORTRAIT` met wachten op een mens; hooguit 4 voorwerpen als referentie; proefkamers in mock |
+| E-ART | de weg van één plaat uit §17.6; elke poging een nieuwe plaat op dezelfde basis |
+| E-BOOK | `v2_layout`; ‘Zoek mee’ en ‘Samen praten’ uit het vergrendelde verhaal; een mens keurt ze goed met het boek |
+| SV2 | `ClaudeTextProvider`, `GoogleImageProvider` en `OpenAIImageProvider`; beide beeldmodellen dezelfde proefplaat |
+| T14 | de afgekeurde Noah-platen en -teksten moeten afvallen, de goedgekeurde slagen |
+
+### 17.9 Open bij de eigenaar
+
+Geen van deze punten houdt de bouw op; waar nodig staat er een voorstel in de code met status `provisional`.
+
+- De keuzelijsten bij uiterlijk, knuffel en huisdier (§17.3).
+- De zes originele Noah-platen zonder tekst (voor VIS-S02 en VIS-L02) en de goedgekeurde kamerplaten.
+- Van welke kijkhoek de avondversie komt (§17.6).
+- De tekst van het colofon.
+- Lucas en Noah 5–8 hardop lezen en goedkeuren (Standaard V2, deel 9 en 10).
+- Welk beeldmodel het wordt, na dezelfde proefplaat met Google en OpenAI.
 
 ## Bijlage A. De migratie `NNNN_production_engine.sql` (pakket S0)
 

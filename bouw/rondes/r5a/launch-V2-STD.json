@@ -1,0 +1,13 @@
+{
+ "package_id": "V2-STD",
+ "package_file": "bouw/rondes/r5a/V2-STD.json",
+ "worktree": "<WERKMAP>/wt/r5a-std",
+ "branch": "wt/r5a-std",
+ "base": "<BASIS>",
+ "stand_file": "bouw/rondes/r5a/stand.txt",
+ "extra_file": "bouw/rondes/r5a/extra-V2-STD.txt",
+ "extra_attacks_file": "bouw/rondes/r5a/attacks-V2-STD.txt",
+ "scratch": "<WERKMAP>",
+ "main_tree": "<REPO>",
+ "venv_python": ".venv/bin/python"
+}

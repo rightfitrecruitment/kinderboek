@@ -1,0 +1,27 @@
+{
+ "id": "V2-STD",
+ "title": "Vragenlijst 1.2, prijzen 0.2, het stijlprofiel en de zes testgezinnen",
+ "round": "5a",
+ "depends_on": [
+  "ronde 4"
+ ],
+ "files_owned": [
+  "src/kinderboek/engine/standards/__init__.py",
+  "src/kinderboek/engine/standards/data/intake_contract@1.2.json",
+  "src/kinderboek/engine/standards/data/pricing@0.2.json",
+  "src/kinderboek/engine/standards/data/style_profile@0.1.json",
+  "src/kinderboek/profiles/__init__.py",
+  "src/kinderboek/profiles/data/1.2/*.json",
+  ".gitattributes",
+  "tests/test_standards.py",
+  "tests/test_profiles.py",
+  "tests/test_standards_v2.py",
+  "tests/test_profiles_v2.py",
+  "tests/test_coherence_round4.py",
+  "docs/ONTWERP-PRODUCTIE-ENGINE.md (alleen het codeblok van profiles in §4.7, letterlijk volgens de aanwijzingen)"
+ ],
+ "migration": "none",
+ "design_sections": "§17.1-§17.4, §17.9, §4.12, §4.7, §7.1-§7.5; Standaard V2 deel 2, 5 en 12.",
+ "delivers": "`intake_contract@1.2`, `pricing@0.2`, `style_profile@0.1`, `choice_label`, `image_words`, `CONTRACT_VERSIONS`, de zes testgezinnen in vragenlijst 1.2 (confirmed en original), en de strengere vormcontrole (ST-M1, ST-M2, ST-M5, ST-M6) voor beide versies van de vragenlijst.",
+ "acceptance": "`test_standards_v2.py::test_contract_questions_match_the_standard` (elke vraag 1-19 van deel 5, scherm, verplicht of niet), `::test_contract_choices_match_the_design`, `::test_contract_is_consistent`, `::test_dropped_questions_have_a_reason`, `::test_card_only_fields_refused_at_top_level`, `::test_nothing_noticed_only_at_finds_difficult`, `::test_picture_lists_have_labels_and_image_words`, `::test_image_words_and_choice_label`, `::test_shape_refusals_v2[...]` (per soort fout een eigen geval), `::test_reference_check_is_linear` (ST-M1), `::test_lone_surrogate_is_a_shape_problem` (ST-M2), `::test_card_id_cannot_be_a_question_key` (ST-M5), `::test_contract_version_as_number` (ST-M6), `::test_pricing_v2`, `::test_style_block_is_literal`, `::test_v2_files_pinned`, `::test_old_versions_unchanged`; `test_profiles_v2.py::test_every_answer_has_a_provenance`, `::test_carried_over_answers_equal_1_1`, `::test_confirmed_families_fit_the_contract`, `::test_required_answers_present_when_confirmed`, `::test_open_fields_of_original_follow_from_the_contract`, `::test_routes_match_the_standard`, `::test_external_ids_differ_from_1_1`, `::test_every_not_carried_over_answer_has_a_reason`, `::test_submissions_fit_the_database`."
+}

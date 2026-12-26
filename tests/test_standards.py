@@ -819,7 +819,11 @@ def test_profile_submissions_fit_the_database(backend: Backend) -> None:
 
 def test_reference_roles() -> None:
     data = load("reference_roles", "0.1").data
-    assert data["order"] == list(taxonomy.PROMPT_REFERENCE_ROLES)
+    # Versie 0.1 is van vóór Standaard V2 en verandert niet: zij kent de kamerplaat en het gezinsportret nog niet.
+    # Sinds ontwerp §17.6 heeft de woordenlijst die twee erbij; versie 0.2 noemt ze allemaal.
+    assert data["order"] == [
+        role for role in taxonomy.PROMPT_REFERENCE_ROLES if role not in ("ROOM_PLATE", "FAMILY_PORTRAIT")
+    ]
     assert data["max_per_request"] == 14
     assert data["max_per_role"] == {"CHARACTER": 4, "OBJECT": 10}
     # De voorzichtige lezing (HYPOTHESE): alles behalve personages telt bij de grens van 10; 10 + 4 = 14.

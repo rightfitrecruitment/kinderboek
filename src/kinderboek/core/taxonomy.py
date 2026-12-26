@@ -1328,8 +1328,11 @@ REFERENCE_ROLES: dict[str, str] = {
     "layout_master": "Layout (proefstand-in)",
 }
 
-#: De rollen van een referentie in een promptmanifest, in deze volgorde.
+#: De rollen van een referentie in een promptmanifest, in deze volgorde (``reference_roles@0.2``). De kamerplaat
+#: gaat altijd voorop: zij is de basis waar het model op schildert (Standaard V2, ontwerp §17.6).
 PROMPT_REFERENCE_ROLES: dict[str, str] = {
+    "ROOM_PLATE": "Kamerplaat",
+    "FAMILY_PORTRAIT": "Gezinsportret",
     "STYLE_MASTER": "Stijlmaster",
     "LAYOUT_MASTER": "Layoutmaster",
     "CHARACTER": "Personage",

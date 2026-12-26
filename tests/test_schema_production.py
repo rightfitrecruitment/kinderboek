@@ -2442,7 +2442,10 @@ def test_taxonomy_has_the_keys_of_the_design() -> None:
         "cover_choice",
         "system",
     ]
+    # Standaard V2 (ontwerp §17.6): de kamerplaat als basis voorop, daarna het gezinsportret.
     assert list(t.PROMPT_REFERENCE_ROLES) == [
+        "ROOM_PLATE",
+        "FAMILY_PORTRAIT",
         "STYLE_MASTER",
         "LAYOUT_MASTER",
         "CHARACTER",
