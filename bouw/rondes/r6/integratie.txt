@@ -1,0 +1,34 @@
+Round 6: the steps between the questionnaire and the finished book. After this round the first complete mock production exists. The design of THIS round is chapter 18 of docs/ONTWERP-PRODUCTIE-ENGINE.md (with §4.9 for the names); docs/STANDAARD-V2.md goes before everything. The common note for the builders was bouw/rondes/r6/stand.txt; what each package had to do is in bouw/rondes/r6/<ID>.json and extra-<ID>.txt.
+
+The six packages, in merge order:
+- E-BRIEF: engine/storybrief.py, engine/storybible.py, story_brief@0.2 (the brief, the frame of the story card, the Story Bible of the project).
+- E-STORY2: engine/story.py, story_concept@1.1, writer_instructions@1.1, reviewer_instructions@1.1 (three cards, the choice, writing, five readings, revising); four mock faults.
+- E-REF: engine/references.py (plan, objects, family portrait, room plate, paint and paste back).
+- E-ART: engine/illustration.py, engine/autorevise.py (plates and cover, three attempts, comparison). Its branch was built on the approved branch of E-REF: merging E-REF first makes this merge small.
+- E-BOOK: engine/bookflow.py, engine/bookreview.py, back_pages@0.1 (the V2 book, 'Zoek mee' and 'Samen praten', whole-book check, review package, release).
+- E-FB: engine/feedback.py, core/improvements.py (feedback, revision plan, improvement candidates).
+
+What meets here for the first time:
+- Every package was built against small fakes of its neighbours of this round, marked "INTEGRATIE". Replace each of them by the real module. The last ones marked "INTEGRATIE (ronde 6, E-FB)" in tests/test_backend_files.py go too. After this round no fake of an engine step may be left: list what remains and why.
+- Two packages extend services/faults.py and services/mock.py, and E-FB connects its service in core/backend.py: keep both sides.
+- tests/test_interfaces.py: add the six packages to ALWAYS when every name of §4 for them exists.
+
+Integration edits that are expected from you (small, uncommitted):
+1. tests/test_coherence_round6.py, new, with the real runner, the real gateway with mock providers and the real services, without a single fake:
+   a. The chain of design §9.5, row 6: Sophie 'confirmed' through submit_questionnaire and run_job until the production waits for the family portrait; a human approves it; run_job until awaiting_human_review; the review PDF has 24 pages with the exact locked text; submit_review(changes_requested) with a text on plate 2 -> only what depends on plate 2 is made again, the other seven pictures are the same files; submit_review(approved) -> completed with 'released'. One run in 4K (slow: one test, session scope), the other tests with small pictures.
+   b. The same start for the other five confirmed families, as far as the time allows with small pictures: each reaches awaiting_human_review or stops for the reason the design gives.
+   c. A picture that is refused three times stops with visual_qa_not_passed; a human retry really paints a new picture; a retry with brief_change changes the storyboard of that plate only.
+   d. What one step writes and the next step reads, both ways, for every document of §18.13.
+2. Nothing else, unless a red suite asks for it.
+
+For the independent coherence checker, in particular:
+- Lay chapter 18 completely next to the merged code (§18.1 to §18.15 and §18.17), and Standaard V2 parts 3 to 7. For every rule of the standard: which code makes sure of it, which question of a checker covers it, or who has to look. A rule without an owner is a finding.
+- LOOK at the whole mock book of at least two families, page by page, and read its text as a parent: names, age, who is mama, the belly or the baby, the room, the things, the back pages. The story text of the mock is simple on purpose; it may not contradict the questionnaire.
+- Read every picture prompt of one book as an illustrator would, and every question to a reader as a strict teacher would. No story text, no name of the family and no letters in a picture prompt; no hint about earlier attempts in a question to a checker.
+- Pictures: 0 changed pixels outside the area for every plate; nothing painted on a refused plate; no refused picture as an example; the room plate, the portrait and the masters in the manifest are the versions that were approved. A mock stand-in never carries the name of a master or a room plate.
+- The family portrait: only a human approves it, the production really waits, and every way around it fails (engine actor, invisible name, a later version of the portrait, an approval of another project).
+- Money: count the calls in the ledger of one book by kind and lay them next to design §18.2 to §18.11: no question asked twice without a reason, nothing paid again after an interruption. Interrupt the runner at every step boundary of a complete production, once each, and compare the end result with an uninterrupted run.
+- Changing answers: a newer questionnaire while the production runs, a change of the clothes, of the looks and of a name after the portrait was approved: what becomes old, what stays, and does the waiting human get a clear question?
+- Improvements and feedback never change a standard by themselves.
+- Nothing of earlier rounds changed by itself: the demo books, published standards, migrations.
+- Say exactly what round 7 still has to make: the screens, the scenarios of §9.6, the real adapters, the proof plate and the exam of the checker.
