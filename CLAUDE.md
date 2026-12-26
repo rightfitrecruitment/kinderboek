@@ -8,6 +8,12 @@ De eigenaar leert tijdens het bouwen: leg belangrijke beslissingen kort en begri
 gebeuren. Alle projectdocumentatie uit Notion staat letterlijk in `docs/notion/` (export van 25-12-2026); Notion is
 niet meer nodig.
 
+**Standaard V2 gaat vóór.** Sinds 26-12-2026 is `docs/STANDAARD-V2.md` de leidende standaard voor stijl, vaste kamers,
+vragenlijst, verhaal en controles, goedgekeurd door de eigenaar. Zegt dit bestand, de opdracht, het ontwerp of een
+specificatie iets anders, dan geldt Standaard V2; deel 12 noemt de oude regels die vervallen. Er is nog niets van
+gebouwd: de regels hieronder beschrijven de code zoals die nu is, en veranderen pas mee in ronde 5a. De vaste grenzen
+(budget, verzonnen gegevens, sleutels, geen echte bestellingen) veranderen niet.
+
 ## Centrale architectuur
 
 Het systeem bestaat uit vijf samenhangende onderdelen. Alleen wat **nu** bestaat is gebouwd. Van het ontwerp
@@ -17,7 +23,7 @@ Er is nog geen uitvoerder (runner) en geen enkele stap: `pipeline.resolve` geeft
 
 **Verder bouwen:** sinds 25-12-2026 gaat de bouw (ronde 5-8) verder met Claude Code op de pc van de eigenaar (VS Code).
 Lees voordat je verder bouwt `bouw/LEESMIJ.md`: waar de bouw staat, de vaste werkwijze, en het ongecontroleerde halve
-werk van ronde 5.
+werk van ronde 5. Eerst komt ronde 5a: Standaard V2 verwerken.
 
 | # | Onderdeel | Status | Plek in de code |
 |---|-----------|--------|-----------------|
@@ -114,7 +120,8 @@ tests/                         pytest; elke test een eigen lege datamap; adversa
   test_layers.py               wie mag wat importeren (ontwerp §1.2); test_interfaces.py: publieke signaturen (§4)
 docs/                          OPDRACHT-* (de opdracht, bindend), ONTWERP-* (ronde 3-4 gebouwd, 5-8 gepland), IMPLEMENTATIELOGBOEK.md,
                                specs/ (01-03 afgeleid uit Notion; 04 externe diensten), audit-2026-12-18/,
-                               START-HIER.md (begin hier), notion/ (letterlijke export van alle Notion-pagina's)
+                               START-HIER.md (begin hier), STANDAARD-V2.md (de leidende standaard, gaat vóór),
+                               notion/ (letterlijke export van alle Notion-pagina's)
 data/                          database + bestanden (niet in git); back-ups in data/backups/
 bouw/                          overdracht naar de pc: LEESMIJ, pakketkaarten ronde 5-8, aanwijzingen, half werk ronde 5,
                                workflowscripts (geen productcode: de software gebruikt niets hieruit)

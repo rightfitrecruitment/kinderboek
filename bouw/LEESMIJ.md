@@ -4,6 +4,9 @@ Stand: 25-12-2026. Tot nu toe is het systeem gebouwd in een cloudsessie van Clau
 gaat de bouw nu verder met Claude Code in VS Code op de eigen pc. Deze map is de overdracht. Er zit geen
 productcode in: de software gebruikt niets uit `bouw/`.
 
+**Bijgewerkt op 26-12-2026.** De eigenaar keurde `docs/STANDAARD-V2.md` goed. Daarom komt er eerst een **ronde 5a**: die
+standaard verwerken. De startopdracht hieronder is vernieuwd; gebruik de oude niet meer.
+
 - **Deel A** is voor de eigenaar: de pc klaarzetten, in gewone taal.
 - **Deel B** is voor Claude Code op de pc: waar de bouw staat, de vaste werkwijze, en hoe ronde 5 tot en met 8 verder
   gaan.
@@ -52,7 +55,16 @@ Laat Claude daarna bouwen:
 **Startopdracht** (kopieer letterlijk):
 
 ```text
-Lees CLAUDE.md, docs/START-HIER.md en bouw/LEESMIJ.md helemaal en werk volgens deel B van bouw/LEESMIJ.md. Begin met B2: zet deze pc klaar (branch, Python-omgeving) en draai alle tests. Ga daarna zelfstandig verder met ronde 5, en daarna met ronde 6, 7 en 8, volgens de vaste werkwijze: bouwen, onafhankelijk laten controleren, pas dan samenvoegen. Commit en push zoals deel B dat voorschrijft. Vraag mij alleen iets als je sleutels, bestanden, geld of een productbeslissing van mij nodig hebt, of als het werk anders niet verder kan.
+Haal eerst de nieuwste versie van deze branch op. Lees daarna CLAUDE.md, docs/START-HIER.md, docs/STANDAARD-V2.md en bouw/LEESMIJ.md helemaal. Standaard V2 gaat vóór op oudere documenten waar ze verschillen.
+
+Werk volgens deel B van bouw/LEESMIJ.md, in deze volgorde:
+1. B2: zet deze pc klaar en draai alle tests.
+2. Ronde 5a: verwerk Standaard V2 (deel 12 van dat document).
+3. Ronde 5 en ronde 6.
+4. Haal daarna de echte koppelingen (SV2) naar voren en maak één echt testboek: Noah. Doe dat pas als ik een budget heb goedgekeurd.
+5. De rest van ronde 7, en ronde 8.
+
+Houd de vaste werkwijze aan: bouwen, onafhankelijk laten controleren, pas dan samenvoegen. Commit en push zoals deel B dat voorschrijft. Vraag mij alleen iets als je sleutels, bestanden, geld of een productbeslissing van mij nodig hebt, of als het werk anders niet verder kan.
 ```
 
 Goed om te weten:
@@ -73,7 +85,11 @@ Goed om te weten:
 
 ## Deel B — Voor Claude Code op de pc
 
-### B1. Waar de bouw staat (25-12-2026)
+### B1. Waar de bouw staat (25-12-2026, aangevuld op 26-12-2026)
+
+- **Standaard V2 (26-12-2026): goedgekeurd, nog niet gebouwd.** `docs/STANDAARD-V2.md` gaat vóór op CLAUDE.md, de opdracht,
+  het ontwerp, de specificaties en `docs/notion/`. Er is alleen documentatie toegevoegd; `src/` en `tests/` zijn niet
+  veranderd.
 
 - **Branch en commits.** De branch is `claude/relaxed-bohr-f9c2vn` in `rightfitrecruitment/kinderboek`.
   - De laatste stand van de code is `588988c` (de documentatie na ronde 4).
@@ -170,6 +186,18 @@ Goed om te weten:
 
 ### B4. Ronde 5 hervatten
 
+**Eerst ronde 5a: Standaard V2 verwerken.** Lees `docs/STANDAARD-V2.md` helemaal en volg deel 12:
+
+1. Maak zelf de pakketten en aanwijzingen voor ronde 5a: standaarden en testgezinnen, opmaak, vaste kamers. De
+   werkwijze van B3 geldt ook hier.
+2. Werk het ontwerp bij waar Standaard V2 afwijkt (ook de signaturen van §4, want `tests/test_interfaces.py` leest die).
+3. Zet de V2-punten in `extra-<ID>.txt` van elk pakket van ronde 5, en later in de aanwijzingen van ronde 6 en 7. Regels
+   die daar nog 1.1, EB Garamond, één lettergrootte, VIS-S01 of VIS-L01 noemen, vervallen of worden aangepast.
+4. Het halve werk van ronde 5 is gemaakt voor de oude standaard. De bouwer toetst het opnieuw.
+5. De commit waarmee ronde 5a eindigt, is daarna de `<BASIS>` voor de werkkopieën van ronde 5.
+
+Ga daarna verder met ronde 5:
+
 De pakketten zijn EF, E-IN, E-STORY1, E-VQA, E-VIS1 en O1, en ze worden in die volgorde samengevoegd. Alles staat
 klaar in `bouw/rondes/r5/`:
 
@@ -185,8 +213,9 @@ klaar in `bouw/rondes/r5/`:
 In `launch-<ID>.json` vul je `<WERKMAP>`, `<REPO>` en `<BASIS>` in. `venv_python` is `.venv/Scripts/python.exe` op
 Windows en `.venv/bin/python` op Mac of Linux.
 
-Wat is `<BASIS>`? Dat is de commit van deze overdracht: de HEAD van de branch bij de start op de pc. De patches zijn
-gemaakt ten opzichte van `588988c`. Ze raken alleen `src/` en `tests/`, en die zijn na `588988c` niet meer veranderd.
+Wat is `<BASIS>`? Dat is de commit waarmee ronde 5a eindigt: dan de HEAD van de branch. De patches zijn gemaakt ten
+opzichte van `588988c` en raken alleen `src/` en `tests/`. Ronde 5a verandert daar ook bestanden. Past een patch daarna
+niet meer schoon, dan neemt de bouwer het bruikbare deel met de hand over.
 
 1. **Werkkopieën maken.** Maak per pakket een werkkopie met het halve werk erin, bijvoorbeeld
    `bash bouw/hulp/maak_werkkopie.sh C:/kb/werk r5-ef wt/r5-ef HEAD bouw/rondes/r5/half-werk/EF.patch`. Het
@@ -273,7 +302,8 @@ kernachterstand met de volgende migratie (0007).
 Zie ook "Nog nodig van de eigenaar" in het logboek:
 - sleutels: alleen via omgevingsvariabelen of `.env`, nooit in de code en nooit in het gesprek;
 - een goedgekeurd budget;
-- de masterbestanden VIS-S01 en VIS-L01;
+- de zes nieuwste Noah-platen zonder tekst (de nieuwe masters VIS-S02 en VIS-L02) en de goedgekeurde kamerplaten;
+- de oude masterbestanden VIS-S01 en VIS-L01 zijn voor Standaard V2 niet meer nodig;
 - bevestiging van de maten van de drukker;
 - goedkeuring van de voorlopige standaarden en drempels;
 - controle van prijzen en voorwaarden;

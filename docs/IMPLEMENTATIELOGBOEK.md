@@ -62,12 +62,16 @@ andere verdeling; die is vervangen toen het ontwerp klaar was.
 | 2 | Ontwerp van de productie-engine (`3889bc7`), opmaak deel 1 volgens de Master, analyse van de geparkeerde stresstests | klaar: ontwerp vastgelegd; opmaak deel 1 samengevoegd (`70b3d05`); stresstestanalyse samengevoegd (`e7091fd`) |
 | 3 | S0: het hele nieuwe databaseschema in één migratie (0006) | klaar: S0 (`53a8b2b`) en S0-herstel (`34baa94`) elk onafhankelijk goedgekeurd; samengevoegd (`641e87d`) en de samenhang goedgekeurd (`e7ac5a6`) |
 | 4 | C1 productie, lease, herstel; C2 intake, merkmasters, referenties, QA-opslag; CTX stapcontext en pijplijn; SV1 providerinterfaces, mocks, prijzen; ST standaarden en testprofielen; L2 kaft, drie uitvoersoorten, paginaplan | klaar: C1 (`2125457`), C2 (`6d5517d`), CTX (`de7c533`), SV1 (`43f25ab`), ST (`26c1ce3`) en L2 (`e1a41cb`) elk onafhankelijk goedgekeurd (C2, CTX en L2 na één herstelronde); samengevoegd (`6c1ea60` t/m `ef3310a`) en de samenhang goedgekeurd (`f8f4a63`) |
+| 5a | Standaard V2 verwerken (`docs/STANDAARD-V2.md`, deel 12): nieuwe standaarden en vragenlijst 1.2, opmaak, vaste kamers, bijgewerkt ontwerp en aanwijzingen | nog niet begonnen; komt vóór ronde 5 |
 | 5 | EF gateway, providerregister, grootboek; E-IN inputvalidatie en personalisatie; E-STORY1 vaste vorm en vergrendeling; E-VIS1 storyboard en promptcompiler; E-VQA visuele controles; O1 runner, ingangen en besluiten | begonnen vanaf `588988c`, niet af: onderbroken door de weeklimiet (20-12 t/m 25-12) en daarna overgedragen naar de pc van de eigenaar; het halve werk staat ongecontroleerd in `bouw/rondes/r5/half-werk/` (zie `bouw/LEESMIJ.md`) |
 | 6 | E-BRIEF Story Brief en Story Bible; E-STORY2 schrijven, beoordelen, herzien; E-REF referenties; E-ART illustraties, kaft, gerichte correctie; E-BOOK opmaak, integrale controle, reviewpakket; E-FB feedback en verbeterkandidaten. Eerste volledige mock-productie tot "wacht op beoordeling" | nog niet |
 | 7 | SV2 echte adapters; LAB productieoverzicht en beoordelen; T14 scenario's, CLI en demo | nog niet |
 | 8 | DOC documentatie en dekkingsmatrix; eindrapport | nog niet |
 
 ## Voorlopige keuzes (omkeerbaar, uit de opdracht)
+
+Sinds 26-12-2026 gaat `docs/STANDAARD-V2.md` vóór. Voor lettertype, lettergroottes, kleur, tekstvak, aantal platen en
+beeldmodel gelden de keuzes daar; de lijst hieronder beschrijft wat de code nu nog doet.
 
 - Beeldmodel: Nano Banana (Google) als eerste kandidaat, achter een verwisselbare adapter.
 - Taalmodel: Claude als eerste schrijver; de redactie is een aparte, instelbare aanroep.
@@ -439,3 +443,17 @@ elke modelwissel wél met de exacte modelnaam vastgelegd, per aanroep in de data
   - cloud, desktop-app, VS Code en chat delen dezelfde gebruikslimieten;
   - een lokale sessie leest CLAUDE.md zelf;
   - workflows bestaan ook in de VS Code-extensie.
+
+### 26-12-2026 — Standaard V2 goedgekeurd en vastgelegd
+
+- De eigenaar koos de nieuwste Noah-platen als stijl voor alle boeken en wil vaste kamers. Daarna gaf hij akkoord op
+  Standaard V2: vaste maten, een vast huis, vragenlijst 1.2, het verhaalsysteem met routes en vaste onderdelen, en
+  controles waarbij "geen oordeel" stoppen betekent. Alles staat in `docs/STANDAARD-V2.md`. Dat document gaat vóór op
+  oudere documenten.
+- Er komt een ronde 5a vóór ronde 5. Anders bouwt ronde 5 verder op de oude stijl en vragenlijst 1.1. De startopdracht in
+  `bouw/LEESMIJ.md` is daarop aangepast.
+- Bij het nalopen van de code en het ontwerp bleek dat oude regels botsen met Standaard V2. Ze staan in deel 12, met wat er
+  nu geldt. De belangrijkste gaten: merkmasters kennen geen rol voor kamerplaten, en de beeldvraag kent geen basisplaat,
+  geen masker en geen verhouding van 2 op 1.
+- Nog geen goedgekeurde manuscripten: het testverhaal van Lucas en de tekst van Noah 5 tot en met 8.
+- Er is geen code gewijzigd: alleen documenten.

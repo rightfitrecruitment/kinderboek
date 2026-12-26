@@ -22,13 +22,14 @@ hypotheses gescheiden van bewijs (`docs/notion/00-project-instructions.md`).
 | # | Document | Waarom |
 |---|---|---|
 | 1 | `CLAUDE.md` | Werkafspraken, architectuur, regels van het datamodel, codeafspraken, commando's. Bindend. |
-| 2 | `docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md` | De letterlijke opdracht van de eigenaar, met de aanvullende randvoorwaarden. Bindend. |
-| 3 | `docs/IMPLEMENTATIELOGBOEK.md` | Wat er per ronde is gebouwd, de vaste grenzen, wat de eigenaar nog moet aanleveren. |
-| 4 | `README.md`, sectie "Voortgang" | De actuele stand van de software, met bewijsniveau per onderdeel. |
-| 5 | `docs/notion/00-lees-eerst-master-production-standard.md` | De inhoudelijke werkstandaard: product, redactie, beeld, promptsjabloon, goedgekeurde manuscripten, kwaliteitspoorten. |
-| 6 | `docs/ONTWERP-PRODUCTIE-ENGINE.md` | Het ontwerp van de engine. Lees §0, §1 en §9, en verder alleen wat je pakket nodig heeft (het is groot). |
-| 7 | `docs/specs/01` t/m `04` | Uitvoerbare specificaties: intake en personalisatie, verhaal en redactie, beeld/QA/opmaak, externe diensten. |
-| 8 | `docs/notion/README.md` | Index van alle overige projectdocumentatie (onderzoek, vragenlijst, frameworks, webshop). |
+| 2 | `docs/STANDAARD-V2.md` | De leidende standaard sinds 26-12-2026: stijl, vaste kamers, vragenlijst 1.2, verhaalsysteem, controles. Goedgekeurd door de eigenaar. Bindend, en gaat vóór waar een ouder document iets anders zegt. |
+| 3 | `docs/OPDRACHT-AUTONOME-PRODUCTIE-ENGINE.md` | De letterlijke opdracht van de eigenaar, met de aanvullende randvoorwaarden. Bindend, behalve waar Standaard V2 (deel 12) een regel vervangt. |
+| 4 | `docs/IMPLEMENTATIELOGBOEK.md` | Wat er per ronde is gebouwd, de vaste grenzen, wat de eigenaar nog moet aanleveren. |
+| 5 | `README.md`, sectie "Voortgang" | De actuele stand van de software, met bewijsniveau per onderdeel. |
+| 6 | `docs/notion/00-lees-eerst-master-production-standard.md` | De vorige inhoudelijke werkstandaard, geldt nog waar Standaard V2 niets zegt: product, redactie, beeld, promptsjabloon, goedgekeurde manuscripten, kwaliteitspoorten. |
+| 7 | `docs/ONTWERP-PRODUCTIE-ENGINE.md` | Het ontwerp van de engine. Lees §0, §1 en §9, en verder alleen wat je pakket nodig heeft (het is groot). |
+| 8 | `docs/specs/01` t/m `04` | Uitvoerbare specificaties: intake en personalisatie, verhaal en redactie, beeld/QA/opmaak, externe diensten. |
+| 9 | `docs/notion/README.md` | Index van alle overige projectdocumentatie (onderzoek, vragenlijst, frameworks, webshop). |
 
 Lees de bron die bij je taak hoort helemaal, niet alleen een samenvatting.
 
@@ -40,6 +41,7 @@ gaat de bouw verder met Claude Code in VS Code op de pc van de eigenaar.
 
 | Onderwerp | Plek |
 |---|---|
+| **Leidende standaard**: stijl, kamers, vragenlijst 1.2, verhaal, controles | `docs/STANDAARD-V2.md` |
 | Code | `src/kinderboek/` (`core` opslag, `engine` productie, `services` externe diensten, `orchestrator` aansturing, `lab` schermen) |
 | Tests | `tests/` (`python -m pytest`), geparkeerde stresstests in `tests/adversarial/` |
 | Opdracht, ontwerp, logboek | `docs/OPDRACHT-*.md`, `docs/ONTWERP-*.md`, `docs/IMPLEMENTATIELOGBOEK.md` |
@@ -92,6 +94,7 @@ mockproductie; daarna README "Voortgang" en het logboek bijwerken.
 
 | Ronde | Pakketten | Resultaat |
 |---|---|---|
+| 5a (eerst, niet begonnen) | Standaard V2 verwerken: nieuwe standaarden, opmaak, vaste kamers, bijgewerkte aanwijzingen (`docs/STANDAARD-V2.md`, deel 12) | Ronde 5 bouwt op de nieuwe stijl, vragenlijst en werkwijze |
 | 5 (begonnen, niet af) | EF gateway, providerregister, grootboek · E-IN inputvalidatie en personalisatie · E-STORY1 vaste vorm en vergrendeling · E-VIS1 storyboard en promptcompiler · E-VQA visuele controles · O1 runner, ingangen en besluiten | De eerste stappen draaien onder een runner |
 | 6 | E-BRIEF Story Brief en Story Bible · E-STORY2 schrijven, beoordelen, herzien · E-REF referenties · E-ART illustraties, kaft, gerichte correctie · E-BOOK opmaak, integrale controle, reviewpakket · E-FB feedback | Eerste volledige **mock**productie van vragenlijst tot "wacht op beoordeling" |
 | 7 | SV2 echte adapters · LAB productieoverzicht en beoordelen · T14 scenario's, CLI en demo | Echte modellen aansluitbaar (betaalde aanroepen blijven standaard uit) |
@@ -106,6 +109,9 @@ voor de engine. Dezelfde versieerbare stijl- en layoutprofielen, Story Bible, sc
 biedt zowel "kopieer de complete prompt" als de API-route, met dezelfde verantwoording. Geen tweede, losse werkwijze.
 
 ### B. Parallel, buiten de code
+
+Sinds Standaard V2 heeft elk boek 8 verhaalplaten. De tekst van Noah 5 tot en met 8 en het testverhaal van Lucas (deel 9
+en 10 daar) wachten nog op het oordeel van de eigenaar.
 
 1. **Voorbeeldboeken afmaken.** Noah (6 spreads) en Sophie (8 spreads), één spread tegelijk, met QA vóór een beeld
    canon wordt. Volg het hervatprotocol in sectie I van het overdrachtsdocument.
@@ -137,6 +143,8 @@ geen bewezen aanbod.
 
 ## 6. Wat alleen de eigenaar kan aanleveren
 
+- De zes nieuwste **Noah-platen zonder tekst**: dat worden de nieuwe masters VIS-S02 (stijl) en VIS-L02 (opmaak) van
+  Standaard V2. En de geschilderde, goedgekeurde kamerplaten.
 - De originele masterbeelden **VIS-S01** (Sophie keuken, `IMG_8953(3).jpeg`) en **VIS-L01** (Noah race-spread), en
   de overige referentiebeelden; de lijst staat in `docs/notion/README.md`. Zonder deze kan de beeldroute niet echt
   worden getest.
