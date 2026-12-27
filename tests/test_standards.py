@@ -1,5 +1,8 @@
 """Tests voor de standaarden en de vormcontrole van een inzending (pakket ST; ontwerp §4.7 en §7).
 
+De vormcontrole wordt hier met vragenlijst 1.1 getest; die van 1.2 en de standaarden van ronde 5a staan in
+``tests/test_standards_v2.py``.
+
 Een standaard is een onveranderlijk JSON-bestand met een versie. Deze tests bewijzen: de lader kiest de hoogste
 versie op getal, weigert een veranderd of kapot bestand, de vier bestanden van ST zijn voorlopig en vastgepind, en
 ``check_intake_shape`` laat alle testprofielen door en weigert elke vormfout met een Nederlandse melding.
@@ -494,7 +497,8 @@ def design_example() -> dict:
 
 def test_shape_accepts_all_profiles() -> None:
     checked = 0
-    for profile in profiles.all_profiles():
+    # Bewust 1.1: zonder versie geeft all_profiles sinds ronde 5a de profielen van vragenlijst 1.2.
+    for profile in profiles.all_profiles(contract_version="1.1"):
         for submission in (profile.submission, *profile.earlier_submissions, *profile.counterexamples):
             problems = check_intake_shape(submission["payload"], contract())
             assert problems == [], (profile.name, profile.variant, submission["external_id"], problems)
@@ -506,8 +510,8 @@ def test_shape_accepts_all_profiles() -> None:
 
 
 def sophie() -> dict:
-    """Een inzending met elke soort waarde (kaarten, verwijzingen, lijsten, uitleg, toestemming)."""
-    return profiles.load_profile("sophie").submission["payload"]
+    """Een inzending van 1.1 met elke soort waarde (kaarten, verwijzingen, lijsten, uitleg, toestemming)."""
+    return profiles.load_profile("sophie", contract_version="1.1").submission["payload"]
 
 
 def answers_of(payload: dict) -> dict:
@@ -747,7 +751,10 @@ def test_problem_shows_values_briefly_and_safely() -> None:
     payload["answers"]["child_feelings"]["value"] = ["\ud800", 10**5000]
     payload["answers"]["child_address_form"]["value"] = ["\ud800"]  # geen tekst: wordt als JSON getoond
     problems = check_intake_shape(payload, contract())
-    assert len(problems) == 4
+    # Aangescherpt in ronde 5a (bevinding ST-M2): een half teken is nu ook zelf een vormfout, omdat zo'n inzending niet
+    # op te slaan is. De twee halve tekens hierboven geven dus elk een eigen melding, naast de vier die er al waren.
+    assert len(problems) == 6
+    assert sum("de tekst bevat een half teken" in problem for problem in problems) == 2
     assert all(len(problem) < 300 for problem in problems)
     # Ingekort tot 60 tekens: een aanhalingsteken, 58 tekens en "…".
     assert any(f"'{'z' * 58}… is geen keuze" in problem for problem in problems)
@@ -786,7 +793,8 @@ def test_profile_submissions_fit_the_database(backend: Backend) -> None:
     """De inzendingen van de profielen passen in ``intake_submissions`` (migratie 0006): elk eigen external_id
     een eigen project, Levi versie 1 en 2 onder één external_id, en de database blijft heel."""
     submissions: dict[tuple[str, int], dict] = {}
-    for profile in profiles.all_profiles():
+    # Bewust 1.1; de inzendingen van 1.2 staan in tests/test_profiles_v2.py::test_submissions_fit_the_database.
+    for profile in profiles.all_profiles(contract_version="1.1"):
         for submission in (*profile.earlier_submissions, profile.submission, *profile.counterexamples):
             # De oudere Lucas hoort bij beide varianten van Lucas: één inzending.
             submissions.setdefault((submission["external_id"], submission["intake_version"]), submission)
@@ -811,7 +819,7 @@ def test_profile_submissions_fit_the_database(backend: Backend) -> None:
     assert len(stored) == 12 + 2 + 1
     levi = [row for row in stored if row[0] == "profiel-levi-confirmed"]
     assert [row[1] for row in levi] == [1, 2]
-    assert json.loads(levi[1][2]) == profiles.load_profile("levi").submission["payload"]
+    assert json.loads(levi[1][2]) == profiles.load_profile("levi", contract_version="1.1").submission["payload"]
     assert backend.check_integrity() == []
 
 

@@ -162,14 +162,14 @@ TABLE = (
           "near_duplicates mock_judge"),
     Entry("E-BOOK", "engine.bookflow|engine.bookreview", "LAYOUT_STEP ASSEMBLE_STEP AWAIT_STEP RELEASE_STEP "
           "build_layout back_pages_request back_page_problems places_request mock_back_pages mock_places book_is_mock "
-          "integral_check review_package notices_for"),
+          "integral_check review_package notices_for notices_for_project"),
     Entry("E-FB", "engine.feedback", "FEEDBACK_STEP analyse_feedback revision_plan mock_classify"),
     # §4.10
     Entry("CTX", "orchestrator.pipeline", "PipelineNode PIPELINE resolve initial_steps dependencies dependents"),
     Entry("O1", "orchestrator.runner", "GatewayFactory RunReport Runner main"),
     Entry("O1", "orchestrator.api", "SubmissionResult StepView JobStatus ReviewResult JobOutputs "
           "submit_questionnaire run_job start_background_run job_status latest_job submit_review job_outputs "
-          "decide cancel_job resume_job"),
+          "decide cancel_job resume_job LiveReadiness live_readiness"),
     # §4.12 (Standaard V2)
     Entry("V2-STD", "engine.standards", "choice_label image_words"),
     Entry("V2-STD", "profiles", "CONTRACT_VERSIONS"),

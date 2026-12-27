@@ -1,4 +1,4 @@
-"""Vult bouw/rondes/r5/stand-concept.txt in en schrijft stand.txt. Gebruik: python3 -I samenvatting_5a.py <repo> <waarden.json>"""
+"""Vult een stand-concept in en schrijft de stand. Gebruik: python3 -I samenvatting_5a.py <repo> <waarden.json> [concept uit]"""
 import json, re, sys
 from pathlib import Path
 REPO=Path(sys.argv[1]); W=json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
@@ -8,10 +8,12 @@ S={
 "<SAMENVATTING V2-BEELD>": "rooms@0.1 (5 rooms, 11 viewpoints, 2 evening versions, plain paper) and reference_roles@0.2; engine/rooms.py: room_views, choose_views(wishes, rooms, *, available=None) -> ViewPlan(choices, problems), view_problems, box_problem, RoomZone.fits (\"baby\" for the cot); engine/plates.py: plate_size, base_image, paper_plate, build_mask, paste_back -> PasteReport(png, sha256, width, height, changed_outside, model_changed_outside, painted_size), count_changed_outside, proof_plate; ImageRequest with base_image and mask, 2:1 everywhere, the mock painter paints on a base; provider \"openai\" allowed for the illustrator (no adapter yet), KEY_ENVS[\"openai\"].",
 "<SAMENVATTING V2-OPM>": "the book form Standaard V2 beside the older ones: taxonomy.V2_* values, engine.v2_layout(...), change_format, measure_story/StoryMeasure, first_sentence, v2_fixed_sizes; 24 fixed pages with 8 plates, family portrait, 'Zoek mee', 'Samen praten', colophon; page_plan@0.2; ENGINE_VERSION 6; checks v2_scene_count, portrait_missing, search_incomplete, plate_ratio, text_zone_not_empty and others in engine/checks.py. NO JUDGEMENT IS A STOP: core.books.review_findings blocks release and print when the newest verdict of a printed picture is missing, 'Aanpassen' or 'Afgekeurd' (also for older books); a review book is always possible. tests/engine_helpers.make_v2_book(backend, project, ...), python -m kinderboek.demo_v2.",
 }
-t=(REPO/"bouw/rondes/r5/stand-concept.txt").read_text(encoding="utf-8")
+A=[a for a in sys.argv[3:] if not a.startswith("--")]
+BRON=Path(A[0]) if A else REPO/"bouw/rondes/r5/stand-concept.txt"; UIT=Path(A[1]) if A else REPO/"bouw/rondes/r5/stand.txt"
+t=BRON.read_text(encoding="utf-8")
 for k,v in {**S, **{f"<{k}>":v for k,v in W.items()}}.items():
     n=t.count(k); t=t.replace(k,str(v)); print(("%dx"%n), k)
 rest=[r for r in re.findall(r"<[A-Z][A-Z0-9 _-]{2,}>", t) if r not in ("<ID>",)]
 print("nog open:", rest)
 if "--schrijf" in sys.argv and not rest:
-    (REPO/"bouw/rondes/r5/stand.txt").write_text(t,encoding="utf-8"); print("geschreven")
+    UIT.write_text(t,encoding="utf-8"); print("geschreven", UIT)

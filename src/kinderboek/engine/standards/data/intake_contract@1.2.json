@@ -1,0 +1,2733 @@
+{
+ "key": "intake_contract",
+ "version": "1.2",
+ "status": "provisional",
+ "source": "docs/STANDAARD-V2.md deel 5 (de vragen) en deel 12; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.3 (sleutels, soorten en keuzes), §7.2 en §7.4; docs/specs/01-intake-en-personalisatie.md §2 en §8.1 (toestanden, feitklassen, grenzen: overgenomen uit 1.1)",
+ "data": {
+  "contract_version": "1.2",
+  "language": "nl",
+  "notes": [
+   "Standaard V2 deel 5 zegt wat er gevraagd wordt. De sleutels, de keuzelijsten en de plaatjes zijn een voorstel. Een sleutel die in opgeslagen gegevens voorkomt, verandert nooit meer.",
+   "Een inzending: {contract_version, answers, summary_confirmed, summary_confirmed_at, summary_content_hash} (ontwerp §7.4), met contract_version \"1.2\" als tekst. Een ontbrekende sleutel in answers betekent not_answered.",
+   "Een antwoord: {state, value, source_text, markers}. value alleen bij een toestand met has_value; answered vraagt een waarde die niet leeg is (een leeg antwoord heet not_answered).",
+   "question is de letterlijke tekst van Standaard V2 deel 5, requirement wat daar schuin bij staat, [naam] de roepnaam van het kind. Noemt de tekst plaatjes of knoppen, dan toont een formulier die uit het veld zelf (choices, picture_list, help_buttons).",
+   "required = de standaard noemt de vraag verplicht; dat geldt ook voor de vervolgvragen van vraag 5. Het is een regel voor de stap intake_validate: de vormcontrole (check_intake_shape) eist het niet. Beantwoord = een toestand met counts_as_answer; bij unknown_counts telt ook 'weten we nog niet'.",
+   "ask_when = wanneer de vraag gesteld wordt: elk genoemd veld heeft een van de genoemde waarden. Staat er any_of, dan is een van die gevallen genoeg. Zonder ask_when wordt de vraag altijd gesteld. Een vraag die niet gesteld is, ontbreekt of heeft de toestand not_applicable.",
+   "De woorden van de ouder bij 'anders' staan in source_text van het antwoord, behalve bij de aanspreekvorm (child_address_form_other), de knuffel (favourite_toy.kind_other) en een kaart (role).",
+   "Uiterlijk komt altijd uit picture_lists. Een beeldopdracht gebruikt de Engelse woorden bij het plaatje (image_words), nooit eigen woorden.",
+   "Velden met card_only (person.*, pet.*) horen op een kaart van family_members of pet; los in de inzending weigert de vormcontrole ze.",
+   "Verwijzingen wijzen naar het id van een kaart (family_members, pet). Een verwijzing die nergens heen wijst, weigert de inzending (GAP-30).",
+   "Lengtes (voorstel GAP-12): korte tekst hooguit 80 tekens, lange tekst en source_text hooguit 500. Te lang wordt geweigerd, nooit afgekapt.",
+   "minimum_for_story: wat een verhaal minstens nodig heeft, alles van all_of en minstens één van any_of. De vriendelijke vraag terug en de keuze van de route zijn regels voor de stap intake_validate.",
+   "replaces: per sleutel uit 1.1 wat er anders is. new = de sleutel die haar opvolgt, of null als ze vervalt. Een sleutel uit 1.1 die er niet bij staat, betekent nog precies hetzelfde.",
+   "Taal: Nederlands, niet gevraagd (GAP-29)."
+  ],
+  "answer_states": {
+   "answered": {
+    "has_value": true,
+    "counts_as_answer": true,
+    "label": "beantwoord",
+    "meaning": "De ouder gaf een inhoudelijk antwoord."
+   },
+   "unknown": {
+    "has_value": false,
+    "counts_as_answer": false,
+    "label": "onbekend",
+    "meaning": "De ouder zegt uitdrukkelijk het niet te weten. Geen 'nee' en geen 'afwezig'."
+   },
+   "not_answered": {
+    "has_value": false,
+    "counts_as_answer": false,
+    "label": "niet ingevuld",
+    "meaning": "Leeg gelaten of overgeslagen; geen bewijs dat iets er niet is."
+   },
+   "not_applicable": {
+    "has_value": false,
+    "counts_as_answer": false,
+    "label": "niet van toepassing",
+    "meaning": "De vraag is niet gesteld, omdat de voorwaarde niet gold."
+   },
+   "design_freely": {
+    "has_value": false,
+    "counts_as_answer": true,
+    "label": "Kies maar voor ons",
+    "meaning": "Alleen bij het uiterlijk van het kind: de ouder laat de keuze aan ons. Code kiest dan één vast plaatje uit dezelfde lijst en legt die keuze vast (ontwerp §17.3); geen belofte van gelijkenis."
+   },
+   "nothing_noticed": {
+    "has_value": false,
+    "counts_as_answer": true,
+    "label": "niks gemerkt",
+    "meaning": "Alleen bij vraag 15 (finds_difficult): de ouder heeft niets lastigs gemerkt. Dat is een echt antwoord, niet hetzelfde als 'onbekend'."
+   }
+  },
+  "markers": {
+   "vague": {
+    "label": "vaag",
+    "meaning": "Het antwoord is er, maar is vaag ('Een beetje', 'beer'): letterlijk bewaren, niets preciezer maken."
+   },
+   "conflict": {
+    "label": "tegenstrijdig",
+    "meaning": "Antwoorden spreken elkaar tegen ('zorg + geen zorg'): niet stilzwijgend één kiezen."
+   }
+  },
+  "fact_classes": {
+   "parent_stated_fact": {
+    "label": "door de ouder opgegeven feit",
+    "from": "intake"
+   },
+   "parent_observation": {
+    "label": "observatie of uitspraak van het kind",
+    "from": "intake"
+   },
+   "parent_interpretation": {
+    "label": "interpretatie of inschatting van de ouder",
+    "from": "intake"
+   },
+   "parent_expectation": {
+    "label": "voorspelling van de ouder",
+    "from": "intake"
+   },
+   "expected_plan": {
+    "label": "verwacht plan of verwachte gebeurtenis",
+    "from": "intake"
+   },
+   "wish_or_goal": {
+    "label": "wens of doel van de ouder",
+    "from": "intake"
+   },
+   "explicit_exclusion": {
+    "label": "uitdrukkelijke uitsluiting",
+    "from": "intake"
+   },
+   "visual_characteristic": {
+    "label": "uiterlijk kenmerk",
+    "from": "intake"
+   },
+   "creative_fiction": {
+    "label": "verzonnen verhaalgebeurtenis",
+    "from": "engine"
+   }
+  },
+  "limits": {
+   "text_max_length": 80,
+   "long_max_length": 500
+  },
+  "references": {
+   "card_sources": [
+    "family_members",
+    "pet"
+   ],
+   "card_id_pattern": "[a-z0-9][a-z0-9_-]{0,39}",
+   "special_subjects": [
+    "baby",
+    "child",
+    "favourite_toy"
+   ],
+   "note": "child = de hoofdpersoon; baby = de baby (geen kaart); favourite_toy = de knuffel van vraag 13. Deze namen kunnen geen kaart-id zijn, net als de sleutel van een vraag."
+  },
+  "payload_fields": {
+   "contract_version": {
+    "type": "text",
+    "required": true,
+    "note": "Gelijk aan de versie van dit contract, als tekst: \"1.2\" (ontwerp D28)."
+   },
+   "answers": {
+    "type": "answers",
+    "required": true
+   },
+   "summary_confirmed": {
+    "group": 19,
+    "type": "bool",
+    "note": "Ontbreekt = niet bevestigd. Zonder akkoord komt er geen boek: een regel voor de stap intake_validate, niet voor de vormcontrole."
+   },
+   "summary_confirmed_at": {
+    "group": 19,
+    "type": "timestamp",
+    "note": "ISO 8601 met tijdzone."
+   },
+   "summary_content_hash": {
+    "group": 19,
+    "type": "sha256",
+    "note": "sha256_json(answers): wat de samenvatting toonde (GAP-19)."
+   }
+  },
+  "screens": [
+   {
+    "screen": 1,
+    "title": "Jullie kind"
+   },
+   {
+    "screen": 2,
+    "title": "De baby"
+   },
+   {
+    "screen": 3,
+    "title": "Wie komen erin?"
+   },
+   {
+    "screen": 4,
+    "title": "Zo is [naam]"
+   },
+   {
+    "screen": 5,
+    "title": "[naam] en de baby"
+   },
+   {
+    "screen": 6,
+    "title": "Tot slot"
+   }
+  ],
+  "question_groups": [
+   {
+    "group": 1,
+    "screen": 1,
+    "title": "Naam",
+    "question": "Hoe noemen jullie je kind?",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "fields": [
+     "child_name"
+    ]
+   },
+   {
+    "group": 2,
+    "screen": 1,
+    "title": "Leeftijd en aanspreekvorm",
+    "question": "Hoe oud is [naam]: 2, 3, 4 of 5? Schrijven we hij, zij, die, alleen de naam of iets anders?",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "fields": [
+     "child_age",
+     "child_address_form",
+     "child_address_form_other"
+    ]
+   },
+   {
+    "group": 3,
+    "screen": 1,
+    "title": "Uiterlijk",
+    "question": "Hoe ziet [naam] eruit? Kies uit plaatjes: haarkleur, kapsel, huid, ogen, bril. ‘Kies maar voor ons’ mag ook.",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "fields": [
+     "appearance.hair_color",
+     "appearance.hair_style",
+     "appearance.skin_tone",
+     "appearance.eye_color",
+     "appearance.glasses"
+    ]
+   },
+   {
+    "group": 4,
+    "screen": 1,
+    "title": "Kleding",
+    "question": "Wat draagt [naam] het liefst?",
+    "requirement": [
+     "mag leeg"
+    ],
+    "required": false,
+    "fields": [
+     "clothing"
+    ]
+   },
+   {
+    "group": 5,
+    "screen": 2,
+    "title": "Is de baby er al?",
+    "question": "Is de baby er al?",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "follow_ups": [
+     {
+      "ask_when": {
+       "baby_phase": [
+        "expected"
+       ]
+      },
+      "question": "Nee: in welke maand verwachten jullie de baby? Weet [naam] het al? Kies ‘ja’, ‘nee, dit boek mag het vertellen’ of ‘nee, wij vertellen het eerst zelf’. Gaat het boek over het wachten, of over de dagen rond de geboorte?"
+     },
+     {
+      "ask_when": {
+       "baby_phase": [
+        "born"
+       ]
+      },
+      "question": "Ja: hoe oud is de baby?"
+     }
+    ],
+    "fields": [
+     "baby_phase",
+     "baby_due_month",
+     "child_informed",
+     "book_moment",
+     "baby_age_months"
+    ]
+   },
+   {
+    "group": 6,
+    "screen": 2,
+    "title": "Broertje, zusje of verrassing",
+    "question": "Broertje, zusje of nog een verrassing? Heeft de baby een naam die [naam] al mag weten?",
+    "requirement": [
+     "verplicht",
+     "mag leeg"
+    ],
+    "required": true,
+    "fields": [
+     "sibling_kind",
+     "baby_name"
+    ]
+   },
+   {
+    "group": 7,
+    "screen": 3,
+    "title": "Mensen en huisdier",
+    "question": "Kies hooguit 3 mensen en 1 huisdier. Hoe noemt [naam] hen? Hoe zien ze eruit? Vink aan wie zwanger is.",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "fields": [
+     "family_members",
+     "pet"
+    ],
+    "card_fields": [
+     "person.relation",
+     "person.hair_color",
+     "person.hair_style",
+     "person.skin_tone",
+     "person.glasses",
+     "person.facial_hair",
+     "pet.species",
+     "pet.coat",
+     "pet.size"
+    ]
+   },
+   {
+    "group": 8,
+    "screen": 3,
+    "title": "Bij wie tijdens de geboorte",
+    "question": "Bij wie is [naam] als de baby wordt geboren?",
+    "requirement": [
+     "alleen bij een boek over de geboorte; ‘weten we nog niet’ mag"
+    ],
+    "required": false,
+    "fields": [
+     "birth_care_persons"
+    ]
+   },
+   {
+    "group": 9,
+    "screen": 4,
+    "title": "Eén klein moment",
+    "question": "Vertel één klein moment dat echt bij [naam] past. Met wie is dat? Voorbeeld: ‘Elke avond wil hij nog één keer van de trap springen, in papa’s armen.’ Hulpknoppen: voorlezen, koken, stoeien, buiten spelen, in bad, naar bed.",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "fields": [
+     "special_moment",
+     "special_moment_with"
+    ]
+   },
+   {
+    "group": 10,
+    "screen": 4,
+    "title": "Wat het kind het liefst doet",
+    "question": "Wat doet [naam] het liefst?",
+    "requirement": [
+     "1 tot 3 dingen, verplicht"
+    ],
+    "required": true,
+    "fields": [
+     "interests"
+    ]
+   },
+   {
+    "group": 11,
+    "screen": 4,
+    "title": "Lachen",
+    "question": "Waar moet [naam] hard om lachen?",
+    "requirement": [],
+    "required": false,
+    "fields": [
+     "laughs_about"
+    ]
+   },
+   {
+    "group": 12,
+    "screen": 4,
+    "title": "Woord of zinnetje",
+    "question": "Welk woord of zinnetje zegt [naam] vaak?",
+    "requirement": [],
+    "required": false,
+    "fields": [
+     "catchphrase"
+    ]
+   },
+   {
+    "group": 13,
+    "screen": 4,
+    "title": "Lievelingsknuffel",
+    "question": "Heeft [naam] een lievelingsknuffel? Hoe heet die, en hoe ziet die eruit?",
+    "requirement": [
+     "mag leeg"
+    ],
+    "required": false,
+    "fields": [
+     "favourite_toy.name",
+     "favourite_toy.kind",
+     "favourite_toy.kind_other",
+     "favourite_toy.color"
+    ]
+   },
+   {
+    "group": 14,
+    "screen": 5,
+    "title": "Het kind over de baby",
+    "question": "Wat zegt of doet [naam] over de baby? Schrijf het op zoals [naam] het zegt. Knoppen: blij, nieuwsgierig, spannend, boos, verdrietig, wisselt, merkt er niks van. Weet [naam] het nog niet? Dan vragen we wat de ouders verwachten.",
+    "requirement": [],
+    "required": false,
+    "fields": [
+     "feelings_observation",
+     "child_feelings",
+     "parent_expected_reaction"
+    ]
+   },
+   {
+    "group": 15,
+    "screen": 5,
+    "title": "Lastig, en wat helpt",
+    "question": "Wat vindt [naam] lastig, en wat helpt dan? Knoppen: op schoot, even alleen, een grapje, samen iets doen, de knuffel, een liedje. ‘Niks gemerkt’ mag.",
+    "requirement": [],
+    "required": false,
+    "fields": [
+     "finds_difficult",
+     "what_helps"
+    ]
+   },
+   {
+    "group": 16,
+    "screen": 5,
+    "title": "Wat de ouders hopen",
+    "question": "Wat hopen jullie van dit boek? Kies er één. ‘Gewoon plezier’ mag.",
+    "requirement": [],
+    "required": false,
+    "fields": [
+     "parent_goal"
+    ]
+   },
+   {
+    "group": 17,
+    "screen": 6,
+    "title": "Zeker wel en juist niet",
+    "question": "Wat moet er zeker in? En wat juist niet?",
+    "requirement": [
+     "mag leeg"
+    ],
+    "required": false,
+    "fields": [
+     "must_include",
+     "must_avoid",
+     "wish_interpretations"
+    ]
+   },
+   {
+    "group": 18,
+    "screen": 6,
+    "title": "Voorin het boek",
+    "question": "Wat zetten we voorin? ‘Voor … van …’",
+    "requirement": [],
+    "required": false,
+    "fields": [
+     "dedication.for",
+     "dedication.from"
+    ]
+   },
+   {
+    "group": 19,
+    "screen": 6,
+    "title": "Overzicht en akkoord",
+    "question": "Klopt alles? De ouder leest het overzicht en geeft akkoord.",
+    "requirement": [
+     "verplicht"
+    ],
+    "required": true,
+    "fields": [],
+    "payload_fields": [
+     "summary_confirmed",
+     "summary_confirmed_at",
+     "summary_content_hash"
+    ]
+   }
+  ],
+  "fields": {
+   "child_name": {
+    "group": 1,
+    "label": "Roepnaam",
+    "type": "text",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "note": "Alleen de roepnaam, nooit een achternaam."
+   },
+   "child_age": {
+    "group": 2,
+    "label": "Leeftijd",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     2,
+     3,
+     4,
+     5,
+     "other"
+    ],
+    "choice_labels": {
+     "2": "2 jaar",
+     "3": "3 jaar",
+     "4": "4 jaar",
+     "5": "5 jaar",
+     "other": "een andere leeftijd"
+    },
+    "note": "Een geheel getal 2-5 of 'other'; 5 is niet \"5\", niet 5.0 en niet true. Bij een andere leeftijd kijkt een mens; er komt geen automatisch boek."
+   },
+   "child_address_form": {
+    "group": 2,
+    "label": "Hij, zij, die of alleen de naam",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "he",
+     "she",
+     "die",
+     "by_name",
+     "other"
+    ],
+    "choice_labels": {
+     "he": "hij",
+     "she": "zij",
+     "die": "die",
+     "by_name": "alleen de naam",
+     "other": "iets anders"
+    },
+    "other_text_field": "child_address_form_other",
+    "note": "Nooit afleiden uit naam of uiterlijk."
+   },
+   "child_address_form_other": {
+    "group": 2,
+    "label": "Aanspreekvorm: iets anders, namelijk",
+    "type": "text",
+    "code": "C,R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "ask_when": {
+     "child_address_form": [
+      "other"
+     ]
+    }
+   },
+   "appearance.hair_color": {
+    "group": 3,
+    "label": "Uiterlijk: haarkleur",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "blond",
+     "dark_blond",
+     "red",
+     "red_brown",
+     "light_brown",
+     "brown",
+     "dark_brown",
+     "black"
+    ],
+    "choice_labels": {
+     "blond": "blond",
+     "dark_blond": "donkerblond",
+     "red": "rood",
+     "red_brown": "roodbruin",
+     "light_brown": "lichtbruin",
+     "brown": "bruin",
+     "dark_brown": "donkerbruin",
+     "black": "zwart"
+    },
+    "picture_list": "hair_color_child",
+    "state_labels": {
+     "design_freely": "Kies maar voor ons",
+     "unknown": "onbekend"
+    }
+   },
+   "appearance.hair_style": {
+    "group": 3,
+    "label": "Uiterlijk: kapsel",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "very_short",
+     "short_straight",
+     "short_curls",
+     "shoulder_straight",
+     "shoulder_wavy",
+     "long_straight",
+     "long_curls",
+     "ponytail",
+     "two_tails",
+     "braids",
+     "bun",
+     "afro"
+    ],
+    "choice_labels": {
+     "very_short": "heel kort",
+     "short_straight": "kort en steil",
+     "short_curls": "korte krullen",
+     "shoulder_straight": "steil, tot op de schouders",
+     "shoulder_wavy": "golvend, tot op de schouders",
+     "long_straight": "lang en steil",
+     "long_curls": "lange krullen",
+     "ponytail": "paardenstaart",
+     "two_tails": "twee staartjes",
+     "braids": "vlechten",
+     "bun": "knot",
+     "afro": "afro"
+    },
+    "picture_list": "hair_style",
+    "state_labels": {
+     "design_freely": "Kies maar voor ons",
+     "unknown": "onbekend"
+    }
+   },
+   "appearance.skin_tone": {
+    "group": 3,
+    "label": "Uiterlijk: huid",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "very_light",
+     "light",
+     "light_medium",
+     "medium",
+     "brown",
+     "dark_brown"
+    ],
+    "choice_labels": {
+     "very_light": "heel licht",
+     "light": "licht",
+     "light_medium": "licht tot gemiddeld",
+     "medium": "gemiddeld",
+     "brown": "bruin",
+     "dark_brown": "donkerbruin"
+    },
+    "picture_list": "skin_tone",
+    "state_labels": {
+     "design_freely": "Kies maar voor ons",
+     "unknown": "onbekend"
+    }
+   },
+   "appearance.eye_color": {
+    "group": 3,
+    "label": "Uiterlijk: ogen",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "blue",
+     "green",
+     "grey",
+     "hazel",
+     "brown",
+     "dark_brown"
+    ],
+    "choice_labels": {
+     "blue": "blauw",
+     "green": "groen",
+     "grey": "grijs",
+     "hazel": "groenbruin",
+     "brown": "bruin",
+     "dark_brown": "donkerbruin"
+    },
+    "picture_list": "eye_color",
+    "state_labels": {
+     "design_freely": "Kies maar voor ons",
+     "unknown": "onbekend"
+    }
+   },
+   "appearance.glasses": {
+    "group": 3,
+    "label": "Uiterlijk: bril",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "design_freely"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "none",
+     "round",
+     "rectangular"
+    ],
+    "choice_labels": {
+     "none": "geen bril",
+     "round": "ronde bril",
+     "rectangular": "rechthoekige bril"
+    },
+    "picture_list": "glasses",
+    "state_labels": {
+     "design_freely": "Kies maar voor ons",
+     "unknown": "onbekend"
+    }
+   },
+   "clothing": {
+    "group": 4,
+    "label": "Wat het kind het liefst draagt",
+    "type": "text",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "note": "In de woorden van de ouder; er is geen lijst met plaatjes voor kleding."
+   },
+   "baby_phase": {
+    "group": 5,
+    "label": "Is de baby er al?",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "expected",
+     "born"
+    ],
+    "choice_labels": {
+     "expected": "nee, de baby komt nog",
+     "born": "ja, de baby is er al"
+    }
+   },
+   "baby_due_month": {
+    "group": 5,
+    "label": "Maand waarin de baby wordt verwacht",
+    "type": "choice",
+    "code": "C,R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "expected_plan",
+    "ask_when": {
+     "baby_phase": [
+      "expected"
+     ]
+    },
+    "choices": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12
+    ],
+    "choice_labels": {
+     "1": "januari",
+     "2": "februari",
+     "3": "maart",
+     "4": "april",
+     "5": "mei",
+     "6": "juni",
+     "7": "juli",
+     "8": "augustus",
+     "9": "september",
+     "10": "oktober",
+     "11": "november",
+     "12": "december"
+    },
+    "state_labels": {
+     "unknown": "weten we nog niet"
+    },
+    "unknown_counts": true,
+    "note": "Een geheel getal 1-12. Een verwachting: het boek belooft nooit een dag of een maand."
+   },
+   "child_informed": {
+    "group": 5,
+    "label": "Weet het kind het al?",
+    "type": "choice",
+    "code": "C,R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "ask_when": {
+     "baby_phase": [
+      "expected"
+     ]
+    },
+    "choices": [
+     "yes",
+     "no_book_may_tell",
+     "no_parents_tell_first"
+    ],
+    "choice_labels": {
+     "yes": "ja",
+     "no_book_may_tell": "nee, dit boek mag het vertellen",
+     "no_parents_tell_first": "nee, wij vertellen het eerst zelf"
+    }
+   },
+   "book_moment": {
+    "group": 5,
+    "label": "Waar het boek over gaat",
+    "type": "choice",
+    "code": "C,R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "wish_or_goal",
+    "ask_when": {
+     "baby_phase": [
+      "expected"
+     ]
+    },
+    "choices": [
+     "waiting",
+     "around_birth"
+    ],
+    "choice_labels": {
+     "waiting": "het wachten",
+     "around_birth": "de dagen rond de geboorte"
+    }
+   },
+   "baby_age_months": {
+    "group": 5,
+    "label": "Leeftijd van de baby in maanden",
+    "type": "choice",
+    "code": "C,R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "ask_when": {
+     "baby_phase": [
+      "born"
+     ]
+    },
+    "choices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     "older_than_year"
+    ],
+    "choice_labels": {
+     "0": "jonger dan 1 maand",
+     "1": "1 maand",
+     "2": "2 maanden",
+     "3": "3 maanden",
+     "4": "4 maanden",
+     "5": "5 maanden",
+     "6": "6 maanden",
+     "7": "7 maanden",
+     "8": "8 maanden",
+     "9": "9 maanden",
+     "10": "10 maanden",
+     "11": "11 maanden",
+     "12": "12 maanden (1 jaar)",
+     "older_than_year": "ouder dan 1 jaar"
+    },
+    "note": "Een geheel getal 0-12 (hele maanden) of 'older_than_year'. Is de baby ouder dan 1 jaar, dan kijkt een mens of dit boek nog past."
+   },
+   "sibling_kind": {
+    "group": 6,
+    "label": "Broertje, zusje of nog een verrassing",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "brother",
+     "sister",
+     "surprise",
+     "multiple_or_other"
+    ],
+    "choice_labels": {
+     "brother": "broertje",
+     "sister": "zusje",
+     "surprise": "nog een verrassing",
+     "multiple_or_other": "meerling of een andere situatie"
+    },
+    "note": "Bij een meerling of een andere situatie kijkt een mens; er komt geen automatisch boek."
+   },
+   "baby_name": {
+    "group": 6,
+    "label": "Naam van de baby die het kind al mag weten",
+    "type": "text",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "note": "Alleen een voornaam die het kind al mag weten. Er wordt nooit een naam verzonnen."
+   },
+   "family_members": {
+    "group": 7,
+    "label": "Wie er in het boek komen",
+    "type": "list",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "person_card",
+    "max_items": 3,
+    "note": "Hooguit drie mensen; nooit zelf iemand toevoegen. Een huisdier staat bij pet. pregnant = 'zwanger' is aangevinkt: alleen dan is er een dikke buik te zien."
+   },
+   "pet": {
+    "group": 7,
+    "label": "Huisdier",
+    "type": "object",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "pet_card",
+    "note": "Hooguit één huisdier."
+   },
+   "person.relation": {
+    "group": 7,
+    "label": "Wie is dit van het kind?",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "mother",
+     "father",
+     "grandmother",
+     "grandfather",
+     "brother",
+     "sister",
+     "aunt",
+     "uncle",
+     "other"
+    ],
+    "choice_labels": {
+     "mother": "moeder",
+     "father": "vader",
+     "grandmother": "oma",
+     "grandfather": "opa",
+     "brother": "broer",
+     "sister": "zus",
+     "aunt": "tante",
+     "uncle": "oom",
+     "other": "iemand anders"
+    },
+    "card_only": true,
+    "note": "Het onderdeel relation van een kaart: een keuze, geen antwoord met een toestand. Het staat hier zodat het label op te zoeken is. Bij 'iemand anders' staan de woorden van de ouder in role."
+   },
+   "person.hair_color": {
+    "group": 7,
+    "label": "Uiterlijk van een persoon: haarkleur",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "blond",
+     "dark_blond",
+     "red",
+     "red_brown",
+     "light_brown",
+     "brown",
+     "dark_brown",
+     "black",
+     "grey",
+     "white"
+    ],
+    "choice_labels": {
+     "blond": "blond",
+     "dark_blond": "donkerblond",
+     "red": "rood",
+     "red_brown": "roodbruin",
+     "light_brown": "lichtbruin",
+     "brown": "bruin",
+     "dark_brown": "donkerbruin",
+     "black": "zwart",
+     "grey": "grijs",
+     "white": "wit"
+    },
+    "picture_list": "hair_color_adult",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "person.hair_style": {
+    "group": 7,
+    "label": "Uiterlijk van een persoon: kapsel",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "very_short",
+     "short_straight",
+     "short_curls",
+     "shoulder_straight",
+     "shoulder_wavy",
+     "long_straight",
+     "long_curls",
+     "ponytail",
+     "two_tails",
+     "braids",
+     "bun",
+     "afro",
+     "headscarf",
+     "bald"
+    ],
+    "choice_labels": {
+     "very_short": "heel kort",
+     "short_straight": "kort en steil",
+     "short_curls": "korte krullen",
+     "shoulder_straight": "steil, tot op de schouders",
+     "shoulder_wavy": "golvend, tot op de schouders",
+     "long_straight": "lang en steil",
+     "long_curls": "lange krullen",
+     "ponytail": "paardenstaart",
+     "two_tails": "twee staartjes",
+     "braids": "vlechten",
+     "bun": "knot",
+     "afro": "afro",
+     "headscarf": "hoofddoek",
+     "bald": "kaal"
+    },
+    "picture_list": "hair_style",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "person.skin_tone": {
+    "group": 7,
+    "label": "Uiterlijk van een persoon: huid",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "very_light",
+     "light",
+     "light_medium",
+     "medium",
+     "brown",
+     "dark_brown"
+    ],
+    "choice_labels": {
+     "very_light": "heel licht",
+     "light": "licht",
+     "light_medium": "licht tot gemiddeld",
+     "medium": "gemiddeld",
+     "brown": "bruin",
+     "dark_brown": "donkerbruin"
+    },
+    "picture_list": "skin_tone",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "person.glasses": {
+    "group": 7,
+    "label": "Uiterlijk van een persoon: bril",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "none",
+     "round",
+     "rectangular"
+    ],
+    "choice_labels": {
+     "none": "geen bril",
+     "round": "ronde bril",
+     "rectangular": "rechthoekige bril"
+    },
+    "picture_list": "glasses",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "person.facial_hair": {
+    "group": 7,
+    "label": "Uiterlijk van een persoon: baard of snor",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "none",
+     "stubble",
+     "moustache",
+     "beard"
+    ],
+    "choice_labels": {
+     "none": "geen baard of snor",
+     "stubble": "stoppels",
+     "moustache": "snor",
+     "beard": "baard"
+    },
+    "picture_list": "facial_hair",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "pet.species": {
+    "group": 7,
+    "label": "Wat voor dier is het?",
+    "type": "choice",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "dog",
+     "cat",
+     "rabbit",
+     "guinea_pig",
+     "bird",
+     "other"
+    ],
+    "choice_labels": {
+     "dog": "hond",
+     "cat": "kat",
+     "rabbit": "konijn",
+     "guinea_pig": "cavia",
+     "bird": "vogel",
+     "other": "een ander dier"
+    },
+    "picture_list": "pet_species",
+    "card_only": true,
+    "note": "Het onderdeel species van de kaart: een keuze, geen antwoord met een toestand. Het staat hier zodat het label en de Engelse woorden op te zoeken zijn."
+   },
+   "pet.coat": {
+    "group": 7,
+    "label": "Uiterlijk van het huisdier: vacht of veren",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "white",
+     "cream",
+     "brown",
+     "ginger",
+     "grey",
+     "black",
+     "spotted",
+     "striped"
+    ],
+    "choice_labels": {
+     "white": "wit",
+     "cream": "crème",
+     "brown": "bruin",
+     "ginger": "rossig",
+     "grey": "grijs",
+     "black": "zwart",
+     "spotted": "gevlekt",
+     "striped": "gestreept"
+    },
+    "picture_list": "pet_coat",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "pet.size": {
+    "group": 7,
+    "label": "Uiterlijk van het huisdier: grootte",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "small",
+     "medium",
+     "large"
+    ],
+    "choice_labels": {
+     "small": "klein",
+     "medium": "middelgroot",
+     "large": "groot"
+    },
+    "picture_list": "pet_size",
+    "card_only": true,
+    "note": "Hoort op een kaart. De standaard vraagt hoe iedereen eruitziet; ontbreekt het, dan beslist de stap intake_validate wat er gebeurt. Nooit zelf invullen."
+   },
+   "birth_care_persons": {
+    "group": 8,
+    "label": "Bij wie het kind is als de baby wordt geboren",
+    "type": "object",
+    "code": "C,O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "expected_plan",
+    "ask_when": {
+     "book_moment": [
+      "around_birth"
+     ]
+    },
+    "shape": "care",
+    "state_labels": {
+     "unknown": "weten we nog niet"
+    },
+    "unknown_counts": true,
+    "note": "Een plan blijft een plan: 'Oma misschien' is plan_certainty uncertain, geen feit."
+   },
+   "special_moment": {
+    "group": 9,
+    "label": "Eén klein moment dat echt bij het kind past",
+    "type": "long",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "help_buttons": [
+     "voorlezen",
+     "koken",
+     "stoeien",
+     "buiten spelen",
+     "in bad",
+     "naar bed"
+    ],
+    "note": "De hulpknoppen helpen de ouder op weg. Ze worden niet als antwoord opgeslagen."
+   },
+   "special_moment_with": {
+    "group": 9,
+    "label": "Met wie is dat moment?",
+    "type": "object",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "with",
+    "note": "Kaarten van vraag 7, of iemand anders in other_text."
+   },
+   "interests": {
+    "group": 10,
+    "label": "Wat het kind het liefst doet",
+    "type": "list",
+    "code": "R",
+    "required": true,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "shape": "interest",
+    "max_items": 3,
+    "note": "Een tot drie dingen, in de woorden van de ouder."
+   },
+   "laughs_about": {
+    "group": 11,
+    "label": "Waar het kind hard om moet lachen",
+    "type": "long",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_observation"
+   },
+   "catchphrase": {
+    "group": 12,
+    "label": "Woord of zinnetje dat het kind vaak zegt",
+    "type": "text",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_observation",
+    "note": "Letterlijk zoals het kind het zegt."
+   },
+   "favourite_toy.name": {
+    "group": 13,
+    "label": "Lievelingsknuffel: naam",
+    "type": "text",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact"
+   },
+   "favourite_toy.kind": {
+    "group": 13,
+    "label": "Lievelingsknuffel: soort",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "bear",
+     "rabbit",
+     "dinosaur",
+     "dog",
+     "cat",
+     "elephant",
+     "doll",
+     "comfort_cloth",
+     "other"
+    ],
+    "choice_labels": {
+     "bear": "beer",
+     "rabbit": "konijn",
+     "dinosaur": "dinosaurus",
+     "dog": "hond",
+     "cat": "kat",
+     "elephant": "olifant",
+     "doll": "pop",
+     "comfort_cloth": "knuffeldoekje",
+     "other": "iets anders"
+    },
+    "picture_list": "toy_kind",
+    "other_text_field": "favourite_toy.kind_other"
+   },
+   "favourite_toy.kind_other": {
+    "group": 13,
+    "label": "Lievelingsknuffel: iets anders, namelijk",
+    "type": "text",
+    "code": "C,O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "ask_when": {
+     "favourite_toy.kind": [
+      "other"
+     ]
+    }
+   },
+   "favourite_toy.color": {
+    "group": 13,
+    "label": "Lievelingsknuffel: kleur",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "visual_characteristic",
+    "choices": [
+     "white",
+     "cream",
+     "brown",
+     "grey",
+     "yellow",
+     "orange",
+     "red",
+     "pink",
+     "purple",
+     "blue",
+     "green",
+     "multicolour"
+    ],
+    "choice_labels": {
+     "white": "wit",
+     "cream": "crème",
+     "brown": "bruin",
+     "grey": "grijs",
+     "yellow": "geel",
+     "orange": "oranje",
+     "red": "rood",
+     "pink": "roze",
+     "purple": "paars",
+     "blue": "blauw",
+     "green": "groen",
+     "multicolour": "meer kleuren"
+    },
+    "picture_list": "toy_color"
+   },
+   "feelings_observation": {
+    "group": 14,
+    "label": "Wat het kind zegt of doet over de baby",
+    "type": "long",
+    "code": "C,O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_observation",
+    "ask_when": {
+     "any_of": [
+      {
+       "baby_phase": [
+        "born"
+       ]
+      },
+      {
+       "child_informed": [
+        "yes"
+       ]
+      }
+     ]
+    },
+    "note": "Letterlijk zoals het kind het zegt, apart van wat de ouder erbij denkt (child_feelings)."
+   },
+   "child_feelings": {
+    "group": 14,
+    "label": "Hoe het kind het beleeft",
+    "type": "multi_choice",
+    "code": "C,O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_interpretation",
+    "ask_when": {
+     "any_of": [
+      {
+       "baby_phase": [
+        "born"
+       ]
+      },
+      {
+       "child_informed": [
+        "yes"
+       ]
+      }
+     ]
+    },
+    "choices": [
+     "happy",
+     "curious",
+     "insecure_or_afraid",
+     "angry_or_frustrated",
+     "sad",
+     "changeable",
+     "no_clear_reaction"
+    ],
+    "choice_labels": {
+     "happy": "blij",
+     "curious": "nieuwsgierig",
+     "insecure_or_afraid": "spannend",
+     "angry_or_frustrated": "boos",
+     "sad": "verdrietig",
+     "changeable": "wisselt",
+     "no_clear_reaction": "merkt er niks van"
+    }
+   },
+   "parent_expected_reaction": {
+    "group": 14,
+    "label": "Wat de ouders verwachten",
+    "type": "long",
+    "code": "C,O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_expectation",
+    "ask_when": {
+     "child_informed": [
+      "no_book_may_tell",
+      "no_parents_tell_first"
+     ]
+    },
+    "note": "Een verwachting van de ouders, geen gevoel dat het kind al heeft."
+   },
+   "finds_difficult": {
+    "group": 15,
+    "label": "Wat het kind lastig vindt",
+    "type": "long",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable",
+     "nothing_noticed"
+    ],
+    "fact_class": "parent_interpretation",
+    "state_labels": {
+     "nothing_noticed": "niks gemerkt"
+    },
+    "fact_class_rule": "parent_expectation als het kind het nog niet weet (child_informed is no_book_may_tell of no_parents_tell_first): dan is het een verwachting, geen waarneming"
+   },
+   "what_helps": {
+    "group": 15,
+    "label": "Wat dan helpt",
+    "type": "multi_choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "choices": [
+     "on_lap",
+     "alone_for_a_while",
+     "a_joke",
+     "do_something_together",
+     "the_cuddly_toy",
+     "a_song"
+    ],
+    "choice_labels": {
+     "on_lap": "op schoot",
+     "alone_for_a_while": "even alleen",
+     "a_joke": "een grapje",
+     "do_something_together": "samen iets doen",
+     "the_cuddly_toy": "de knuffel",
+     "a_song": "een liedje"
+    }
+   },
+   "parent_goal": {
+    "group": 16,
+    "label": "Wat de ouders van dit boek hopen",
+    "type": "choice",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "wish_or_goal",
+    "choices": [
+     "talk_together",
+     "understand_changes",
+     "know_what_baby_can_do",
+     "feel_loved",
+     "get_used_to_daily_life",
+     "discover_news",
+     "enjoyment",
+     "other"
+    ],
+    "choice_labels": {
+     "talk_together": "samen praten",
+     "understand_changes": "begrijpen wat er verandert",
+     "know_what_baby_can_do": "weten wat een baby kan",
+     "feel_loved": "zich geliefd voelen",
+     "get_used_to_daily_life": "wennen aan het dagelijks leven",
+     "discover_news": "het nieuws ontdekken",
+     "enjoyment": "gewoon plezier",
+     "other": "iets anders"
+    },
+    "other_text": "source_text",
+    "note": "Precies één keuze. Bij 'iets anders' staan de woorden van de ouder in source_text."
+   },
+   "must_include": {
+    "group": 17,
+    "label": "Wat er zeker in moet",
+    "type": "long",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "wish_or_goal"
+   },
+   "must_avoid": {
+    "group": 17,
+    "label": "Wat er juist niet in mag",
+    "type": "long",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "explicit_exclusion"
+   },
+   "wish_interpretations": {
+    "group": 17,
+    "label": "Uitleg van een dubbelzinnige wens, bevestigd in het overzicht",
+    "type": "list",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": null,
+    "shape": "interpretation",
+    "max_items": 6,
+    "note": "Alleen nodig als een wens op twee manieren te lezen is. Geen persoonlijk feit. Hooguit zes is een voorstel: drie bij wat er zeker in moet en drie bij wat er niet in mag."
+   },
+   "dedication.for": {
+    "group": 18,
+    "label": "Voorin het boek: voor",
+    "type": "text",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "note": "‘Voor …’: alleen voornamen of rolwoorden, letterlijk zoals de ouder het schrijft."
+   },
+   "dedication.from": {
+    "group": 18,
+    "label": "Voorin het boek: van",
+    "type": "text",
+    "code": "O",
+    "required": false,
+    "states": [
+     "answered",
+     "unknown",
+     "not_answered",
+     "not_applicable"
+    ],
+    "fact_class": "parent_stated_fact",
+    "note": "‘van …’: alleen voornamen of rolwoorden, letterlijk zoals de ouder het schrijft."
+   }
+  },
+  "shapes": {
+   "person_card": {
+    "properties": {
+     "id": {
+      "type": "card_id"
+     },
+     "kind": {
+      "type": "choice",
+      "choices": [
+       "person"
+      ],
+      "required": true,
+      "choice_labels": {
+       "person": "persoon"
+      }
+     },
+     "relation": {
+      "type": "choice",
+      "choices": [
+       "mother",
+       "father",
+       "grandmother",
+       "grandfather",
+       "brother",
+       "sister",
+       "aunt",
+       "uncle",
+       "other"
+      ],
+      "required": true,
+      "choice_labels": {
+       "mother": "moeder",
+       "father": "vader",
+       "grandmother": "oma",
+       "grandfather": "opa",
+       "brother": "broer",
+       "sister": "zus",
+       "aunt": "tante",
+       "uncle": "oom",
+       "other": "iemand anders"
+      }
+     },
+     "role": {
+      "type": "text"
+     },
+     "called_by_child": {
+      "type": "text",
+      "required": true,
+      "min_length": 1
+     },
+     "pregnant": {
+      "type": "bool"
+     },
+     "appearance": {
+      "type": "answers",
+      "fields": {
+       "hair_color": "person.hair_color",
+       "hair_style": "person.hair_style",
+       "skin_tone": "person.skin_tone",
+       "glasses": "person.glasses",
+       "facial_hair": "person.facial_hair"
+      }
+     }
+    },
+    "note": "Een persoon: relation is de vaste relatie tot het kind, called_by_child hoe het kind diegene noemt, role de woorden van de ouder als relation 'other' is. pregnant alleen als de ouder het aanvinkt. 'id' is nodig als iets naar de kaart verwijst. Geen achternaam."
+   },
+   "pet_card": {
+    "properties": {
+     "id": {
+      "type": "card_id"
+     },
+     "kind": {
+      "type": "choice",
+      "choices": [
+       "pet"
+      ],
+      "required": true,
+      "choice_labels": {
+       "pet": "huisdier"
+      }
+     },
+     "species": {
+      "type": "choice",
+      "choices": [
+       "dog",
+       "cat",
+       "rabbit",
+       "guinea_pig",
+       "bird",
+       "other"
+      ],
+      "required": true,
+      "choice_labels": {
+       "dog": "hond",
+       "cat": "kat",
+       "rabbit": "konijn",
+       "guinea_pig": "cavia",
+       "bird": "vogel",
+       "other": "een ander dier"
+      }
+     },
+     "role": {
+      "type": "text"
+     },
+     "name": {
+      "type": "text"
+     },
+     "appearance": {
+      "type": "answers",
+      "fields": {
+       "coat": "pet.coat",
+       "size": "pet.size"
+      }
+     }
+    },
+    "note": "Het huisdier: species is het soort dier, role de woorden van de ouder (nodig bij 'other'), name de naam. 'id' is nodig als iets naar de kaart verwijst."
+   },
+   "care": {
+    "properties": {
+     "refs": {
+      "type": "refs",
+      "ref": "card",
+      "max_items": 3
+     },
+     "other_text": {
+      "type": "text"
+     },
+     "plan_certainty": {
+      "type": "choice",
+      "choices": [
+       "expected",
+       "uncertain"
+      ],
+      "choice_labels": {
+       "expected": "verwacht plan",
+       "uncertain": "onzeker ('misschien', 'en/of')"
+      }
+     }
+    },
+    "note": "Hooguit drie kaarten uit family_members, of iemand anders in other_text; 'weten we nog niet' = toestand unknown. 'Werkelijk gebeurd' uit 1.1 vervalt: de vraag wordt alleen gesteld als de baby er nog niet is."
+   },
+   "with": {
+    "properties": {
+     "refs": {
+      "type": "refs",
+      "ref": "card",
+      "max_items": 4
+     },
+     "other_text": {
+      "type": "text"
+     }
+    },
+    "note": "Hooguit vier kaarten (drie mensen en het huisdier), of iemand anders in other_text."
+   },
+   "interest": {
+    "properties": {
+     "source_text": {
+      "type": "text",
+      "required": true,
+      "min_length": 1
+     },
+     "normalized": {
+      "type": "text"
+     }
+    },
+    "note": "source_text = de letterlijke invoer; normalized = de samengevoegde, specifieke interesse."
+   },
+   "interpretation": {
+    "properties": {
+     "field": {
+      "type": "choice",
+      "choices": [
+       "must_include",
+       "must_avoid"
+      ]
+     },
+     "source_text": {
+      "type": "long",
+      "required": true,
+      "min_length": 1
+     },
+     "interpretation": {
+      "type": "long",
+      "required": true,
+      "min_length": 1
+     },
+     "confirmed": {
+      "type": "bool",
+      "required": true
+     }
+    }
+   }
+  },
+  "picture_lists": {
+   "hair_color_child": {
+    "label": "haarkleur van een kind",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "blond",
+      "label": "blond",
+      "image_words": "blond hair"
+     },
+     {
+      "key": "dark_blond",
+      "label": "donkerblond",
+      "image_words": "dark blond hair"
+     },
+     {
+      "key": "red",
+      "label": "rood",
+      "image_words": "red hair"
+     },
+     {
+      "key": "red_brown",
+      "label": "roodbruin",
+      "image_words": "reddish-brown hair"
+     },
+     {
+      "key": "light_brown",
+      "label": "lichtbruin",
+      "image_words": "light brown hair"
+     },
+     {
+      "key": "brown",
+      "label": "bruin",
+      "image_words": "brown hair"
+     },
+     {
+      "key": "dark_brown",
+      "label": "donkerbruin",
+      "image_words": "dark brown hair"
+     },
+     {
+      "key": "black",
+      "label": "zwart",
+      "image_words": "black hair"
+     }
+    ]
+   },
+   "hair_color_adult": {
+    "label": "haarkleur van iemand op een kaart",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "blond",
+      "label": "blond",
+      "image_words": "blond hair"
+     },
+     {
+      "key": "dark_blond",
+      "label": "donkerblond",
+      "image_words": "dark blond hair"
+     },
+     {
+      "key": "red",
+      "label": "rood",
+      "image_words": "red hair"
+     },
+     {
+      "key": "red_brown",
+      "label": "roodbruin",
+      "image_words": "reddish-brown hair"
+     },
+     {
+      "key": "light_brown",
+      "label": "lichtbruin",
+      "image_words": "light brown hair"
+     },
+     {
+      "key": "brown",
+      "label": "bruin",
+      "image_words": "brown hair"
+     },
+     {
+      "key": "dark_brown",
+      "label": "donkerbruin",
+      "image_words": "dark brown hair"
+     },
+     {
+      "key": "black",
+      "label": "zwart",
+      "image_words": "black hair"
+     },
+     {
+      "key": "grey",
+      "label": "grijs",
+      "image_words": "grey hair"
+     },
+     {
+      "key": "white",
+      "label": "wit",
+      "image_words": "white hair"
+     }
+    ]
+   },
+   "hair_style": {
+    "label": "kapsel",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "note": "Bij een hoofddoek of een kaal hoofd is geen haar te zien: een beeldopdracht laat de haarkleur dan weg. adults_only: niet te kiezen voor het kind zelf.",
+    "choices": [
+     {
+      "key": "very_short",
+      "label": "heel kort",
+      "image_words": "very short cropped hair"
+     },
+     {
+      "key": "short_straight",
+      "label": "kort en steil",
+      "image_words": "short straight hair"
+     },
+     {
+      "key": "short_curls",
+      "label": "korte krullen",
+      "image_words": "short curly hair"
+     },
+     {
+      "key": "shoulder_straight",
+      "label": "steil, tot op de schouders",
+      "image_words": "straight shoulder-length hair"
+     },
+     {
+      "key": "shoulder_wavy",
+      "label": "golvend, tot op de schouders",
+      "image_words": "wavy shoulder-length hair"
+     },
+     {
+      "key": "long_straight",
+      "label": "lang en steil",
+      "image_words": "long straight hair"
+     },
+     {
+      "key": "long_curls",
+      "label": "lange krullen",
+      "image_words": "long curly hair"
+     },
+     {
+      "key": "ponytail",
+      "label": "paardenstaart",
+      "image_words": "hair in a ponytail"
+     },
+     {
+      "key": "two_tails",
+      "label": "twee staartjes",
+      "image_words": "hair in two pigtails"
+     },
+     {
+      "key": "braids",
+      "label": "vlechten",
+      "image_words": "braided hair"
+     },
+     {
+      "key": "bun",
+      "label": "knot",
+      "image_words": "hair tied up in a bun"
+     },
+     {
+      "key": "afro",
+      "label": "afro",
+      "image_words": "a rounded afro hairstyle"
+     },
+     {
+      "key": "headscarf",
+      "label": "hoofddoek",
+      "image_words": "a headscarf that covers the hair",
+      "adults_only": true
+     },
+     {
+      "key": "bald",
+      "label": "kaal",
+      "image_words": "a bald head",
+      "adults_only": true
+     }
+    ]
+   },
+   "skin_tone": {
+    "label": "huid",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "very_light",
+      "label": "heel licht",
+      "image_words": "very light skin"
+     },
+     {
+      "key": "light",
+      "label": "licht",
+      "image_words": "light skin"
+     },
+     {
+      "key": "light_medium",
+      "label": "licht tot gemiddeld",
+      "image_words": "light to medium skin"
+     },
+     {
+      "key": "medium",
+      "label": "gemiddeld",
+      "image_words": "medium skin tone"
+     },
+     {
+      "key": "brown",
+      "label": "bruin",
+      "image_words": "brown skin"
+     },
+     {
+      "key": "dark_brown",
+      "label": "donkerbruin",
+      "image_words": "dark brown skin"
+     }
+    ]
+   },
+   "eye_color": {
+    "label": "ogen",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "blue",
+      "label": "blauw",
+      "image_words": "blue eyes"
+     },
+     {
+      "key": "green",
+      "label": "groen",
+      "image_words": "green eyes"
+     },
+     {
+      "key": "grey",
+      "label": "grijs",
+      "image_words": "grey eyes"
+     },
+     {
+      "key": "hazel",
+      "label": "groenbruin",
+      "image_words": "hazel eyes"
+     },
+     {
+      "key": "brown",
+      "label": "bruin",
+      "image_words": "brown eyes"
+     },
+     {
+      "key": "dark_brown",
+      "label": "donkerbruin",
+      "image_words": "dark brown eyes"
+     }
+    ]
+   },
+   "glasses": {
+    "label": "bril",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "none",
+      "label": "geen bril",
+      "image_words": "no glasses"
+     },
+     {
+      "key": "round",
+      "label": "ronde bril",
+      "image_words": "round glasses"
+     },
+     {
+      "key": "rectangular",
+      "label": "rechthoekige bril",
+      "image_words": "rectangular glasses"
+     }
+    ]
+   },
+   "facial_hair": {
+    "label": "baard of snor",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "none",
+      "label": "geen baard of snor",
+      "image_words": "no facial hair"
+     },
+     {
+      "key": "stubble",
+      "label": "stoppels",
+      "image_words": "light stubble"
+     },
+     {
+      "key": "moustache",
+      "label": "snor",
+      "image_words": "a moustache"
+     },
+     {
+      "key": "beard",
+      "label": "baard",
+      "image_words": "a beard"
+     }
+    ]
+   },
+   "pet_species": {
+    "label": "huisdier",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "note": "Bij een ander dier staan de woorden van de ouder in role van de kaart; image_words is dan te algemeen om te tekenen.",
+    "choices": [
+     {
+      "key": "dog",
+      "label": "hond",
+      "image_words": "a dog"
+     },
+     {
+      "key": "cat",
+      "label": "kat",
+      "image_words": "a cat"
+     },
+     {
+      "key": "rabbit",
+      "label": "konijn",
+      "image_words": "a rabbit"
+     },
+     {
+      "key": "guinea_pig",
+      "label": "cavia",
+      "image_words": "a guinea pig"
+     },
+     {
+      "key": "bird",
+      "label": "vogel",
+      "image_words": "a small bird"
+     },
+     {
+      "key": "other",
+      "label": "een ander dier",
+      "image_words": "a small pet animal"
+     }
+    ]
+   },
+   "pet_coat": {
+    "label": "vacht of veren",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "white",
+      "label": "wit",
+      "image_words": "white colouring"
+     },
+     {
+      "key": "cream",
+      "label": "crème",
+      "image_words": "cream colouring"
+     },
+     {
+      "key": "brown",
+      "label": "bruin",
+      "image_words": "brown colouring"
+     },
+     {
+      "key": "ginger",
+      "label": "rossig",
+      "image_words": "ginger colouring"
+     },
+     {
+      "key": "grey",
+      "label": "grijs",
+      "image_words": "grey colouring"
+     },
+     {
+      "key": "black",
+      "label": "zwart",
+      "image_words": "black colouring"
+     },
+     {
+      "key": "spotted",
+      "label": "gevlekt",
+      "image_words": "spotted markings"
+     },
+     {
+      "key": "striped",
+      "label": "gestreept",
+      "image_words": "striped markings"
+     }
+    ]
+   },
+   "pet_size": {
+    "label": "grootte van het huisdier",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "small",
+      "label": "klein",
+      "image_words": "a small build"
+     },
+     {
+      "key": "medium",
+      "label": "middelgroot",
+      "image_words": "a medium build"
+     },
+     {
+      "key": "large",
+      "label": "groot",
+      "image_words": "a large build"
+     }
+    ]
+   },
+   "toy_kind": {
+    "label": "soort knuffel",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "note": "Bij iets anders staan de woorden van de ouder in favourite_toy.kind_other; image_words is dan te algemeen om te tekenen.",
+    "choices": [
+     {
+      "key": "bear",
+      "label": "beer",
+      "image_words": "a soft toy bear"
+     },
+     {
+      "key": "rabbit",
+      "label": "konijn",
+      "image_words": "a soft toy rabbit"
+     },
+     {
+      "key": "dinosaur",
+      "label": "dinosaurus",
+      "image_words": "a soft toy dinosaur"
+     },
+     {
+      "key": "dog",
+      "label": "hond",
+      "image_words": "a soft toy dog"
+     },
+     {
+      "key": "cat",
+      "label": "kat",
+      "image_words": "a soft toy cat"
+     },
+     {
+      "key": "elephant",
+      "label": "olifant",
+      "image_words": "a soft toy elephant"
+     },
+     {
+      "key": "doll",
+      "label": "pop",
+      "image_words": "a soft cloth doll"
+     },
+     {
+      "key": "comfort_cloth",
+      "label": "knuffeldoekje",
+      "image_words": "a small comfort blanket"
+     },
+     {
+      "key": "other",
+      "label": "iets anders",
+      "image_words": "a soft toy"
+     }
+    ]
+   },
+   "toy_color": {
+    "label": "kleur van de knuffel",
+    "basis": "voorstel van de lead, de eigenaar kiest de definitieve plaatjes",
+    "choices": [
+     {
+      "key": "white",
+      "label": "wit",
+      "image_words": "white fabric"
+     },
+     {
+      "key": "cream",
+      "label": "crème",
+      "image_words": "cream fabric"
+     },
+     {
+      "key": "brown",
+      "label": "bruin",
+      "image_words": "brown fabric"
+     },
+     {
+      "key": "grey",
+      "label": "grijs",
+      "image_words": "grey fabric"
+     },
+     {
+      "key": "yellow",
+      "label": "geel",
+      "image_words": "yellow fabric"
+     },
+     {
+      "key": "orange",
+      "label": "oranje",
+      "image_words": "orange fabric"
+     },
+     {
+      "key": "red",
+      "label": "rood",
+      "image_words": "red fabric"
+     },
+     {
+      "key": "pink",
+      "label": "roze",
+      "image_words": "pink fabric"
+     },
+     {
+      "key": "purple",
+      "label": "paars",
+      "image_words": "purple fabric"
+     },
+     {
+      "key": "blue",
+      "label": "blauw",
+      "image_words": "blue fabric"
+     },
+     {
+      "key": "green",
+      "label": "groen",
+      "image_words": "green fabric"
+     },
+     {
+      "key": "multicolour",
+      "label": "meer kleuren",
+      "image_words": "multicoloured fabric"
+     }
+    ]
+   }
+  },
+  "minimum_for_story": {
+   "all_of": [
+    "special_moment",
+    "interests"
+   ],
+   "any_of": [
+    "laughs_about",
+    "catchphrase",
+    "feelings_observation"
+   ]
+  },
+  "summary_notices": [
+   "Hoe de baby eruitziet, vragen we niet: wij ontwerpen de baby zelf, dus in het boek kan de baby er anders uitzien dan in het echt."
+  ],
+  "replaces": {
+   "child_age_note": {
+    "new": null,
+    "reason": "Standaard V2 vraagt alleen de leeftijd: 2, 3, 4 of 5. Een opmerking als 'bijna 4' telde nergens voor mee."
+   },
+   "child_informed": {
+    "new": "child_informed",
+    "reason": "Zelfde vraag, andere keuzes. 'Nee' is gesplitst: dit boek mag het vertellen, of de ouders vertellen het eerst zelf. 'Niet duidelijk' vervalt. Alleen 'ja' blijft hetzelfde antwoord."
+   },
+   "sibling_kind": {
+    "new": "sibling_kind",
+    "reason": "Zelfde vraag. 'Neutraal' vervalt. 'Nog een verrassing' is nu een keuze (surprise); in 1.1 was dat de toestand unknown."
+   },
+   "usage_moment": {
+    "new": null,
+    "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."
+   },
+   "family_members": {
+    "new": "family_members",
+    "reason": "Zelfde vraag, andere kaart: hooguit drie mensen, een vaste relatie, 'zwanger' als vinkje en uiterlijk uit plaatjes. Een huisdier staat alleen nog bij pet."
+   },
+   "birth_care_persons": {
+    "new": "birth_care_persons",
+    "reason": "Zelfde vraag, alleen nog bij een boek over de dagen rond de geboorte. 'Werkelijk gebeurd' vervalt: de baby is er dan nog niet."
+   },
+   "first_meeting_place": {
+    "new": null,
+    "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."
+   },
+   "child_feelings": {
+    "new": "child_feelings",
+    "reason": "Zelfde vraag en dezelfde sleutels, met de zeven knoppen van Standaard V2 als label. 'Anders' en 'onbekend' vervallen als keuze; onbekend is een toestand."
+   },
+   "child_expectation": {
+    "new": "feelings_observation",
+    "reason": "Wat het kind verwacht, hoort nu bij vraag 14: wat zegt of doet het kind over de baby?"
+   },
+   "baby_knowledge": {
+    "new": null,
+    "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."
+   },
+   "child_concerns": {
+    "new": "finds_difficult",
+    "reason": "Was een lijst met keuzes, nu in de woorden van de ouder. 'Niets opgemerkt' is de toestand nothing_noticed."
+   },
+   "concerns_basis": {
+    "new": null,
+    "reason": "Was een afgeleid veld bij child_concerns. Of iets gezien is of verwacht, volgt nu uit child_informed (zie fact_class_rule bij finds_difficult)."
+   },
+   "concerns_example": {
+    "new": "finds_difficult",
+    "reason": "Een voorbeeld hoort nu gewoon in het antwoord op vraag 15."
+   },
+   "parent_goals": {
+    "new": "parent_goal",
+    "reason": "Standaard V2 vraagt precies één doel; een tweede doel en 'geen voorkeur' vervallen."
+   },
+   "special_moment": {
+    "new": "special_moment",
+    "reason": "Zelfde vraag, nu verplicht en met ruimte voor een paar zinnen (500 in plaats van 80 tekens)."
+   },
+   "favourite_toy.description": {
+    "new": "favourite_toy.kind",
+    "reason": "Was vrije tekst, nu een soort en een kleur uit plaatjes (favourite_toy.kind en favourite_toy.color)."
+   },
+   "favourite_color": {
+    "new": null,
+    "reason": "Standaard V2 vraagt niet meer naar de lievelingskleur."
+   },
+   "favourite_food": {
+    "new": null,
+    "reason": "Standaard V2 vraagt niet meer naar het lievelingseten."
+   },
+   "pet": {
+    "new": "pet",
+    "reason": "Zelfde vraag, andere kaart: het soort dier, de vacht en de grootte komen uit plaatjes."
+   },
+   "must_have_details": {
+    "new": null,
+    "reason": "Wat er zeker in moet, staat in de woorden van de ouder bij vraag 17 (must_include)."
+   },
+   "appearance.hair_color": {
+    "new": "appearance.hair_color",
+    "reason": "Was vrije tekst, nu een keuze uit plaatjes. De woorden van de ouder blijven in source_text staan."
+   },
+   "appearance.hair_style": {
+    "new": "appearance.hair_style",
+    "reason": "Was vrije tekst, nu een keuze uit plaatjes. De woorden van de ouder blijven in source_text staan."
+   },
+   "appearance.skin_tone": {
+    "new": "appearance.skin_tone",
+    "reason": "Was vrije tekst, nu een keuze uit plaatjes. De woorden van de ouder blijven in source_text staan."
+   },
+   "appearance.eye_color": {
+    "new": "appearance.eye_color",
+    "reason": "Was vrije tekst, nu een keuze uit plaatjes. De woorden van de ouder blijven in source_text staan."
+   },
+   "appearance.distinguishing_features": {
+    "new": null,
+    "reason": "Uiterlijk komt alleen nog uit plaatjes. Een bril is een eigen keuze (appearance.glasses)."
+   },
+   "illustrative_design_consent": {
+    "new": null,
+    "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."
+   }
+  },
+  "not_in_contract": [
+   {
+    "key": "child_age_note",
+    "reason": "Standaard V2 vraagt alleen de leeftijd: 2, 3, 4 of 5. Een opmerking als 'bijna 4' telde nergens voor mee."
+   },
+   {
+    "key": "usage_moment",
+    "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."
+   },
+   {
+    "key": "first_meeting_place",
+    "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."
+   },
+   {
+    "key": "child_expectation",
+    "reason": "Wat het kind verwacht, hoort nu bij vraag 14: wat zegt of doet het kind over de baby?"
+   },
+   {
+    "key": "baby_knowledge",
+    "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."
+   },
+   {
+    "key": "child_concerns",
+    "reason": "Was een lijst met keuzes, nu in de woorden van de ouder. 'Niets opgemerkt' is de toestand nothing_noticed."
+   },
+   {
+    "key": "concerns_basis",
+    "reason": "Was een afgeleid veld bij child_concerns. Of iets gezien is of verwacht, volgt nu uit child_informed (zie fact_class_rule bij finds_difficult)."
+   },
+   {
+    "key": "concerns_example",
+    "reason": "Een voorbeeld hoort nu gewoon in het antwoord op vraag 15."
+   },
+   {
+    "key": "parent_goals",
+    "reason": "Standaard V2 vraagt precies één doel; een tweede doel en 'geen voorkeur' vervallen."
+   },
+   {
+    "key": "favourite_toy.description",
+    "reason": "Was vrije tekst, nu een soort en een kleur uit plaatjes (favourite_toy.kind en favourite_toy.color)."
+   },
+   {
+    "key": "favourite_color",
+    "reason": "Standaard V2 vraagt niet meer naar de lievelingskleur."
+   },
+   {
+    "key": "favourite_food",
+    "reason": "Standaard V2 vraagt niet meer naar het lievelingseten."
+   },
+   {
+    "key": "must_have_details",
+    "reason": "Wat er zeker in moet, staat in de woorden van de ouder bij vraag 17 (must_include)."
+   },
+   {
+    "key": "appearance.distinguishing_features",
+    "reason": "Uiterlijk komt alleen nog uit plaatjes. Een bril is een eigen keuze (appearance.glasses)."
+   },
+   {
+    "key": "illustrative_design_consent",
+    "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."
+   },
+   {
+    "key": "reference_photo",
+    "reason": "Geen foto's: niet van kinderen en niet van voorwerpen (Standaard V2, privacy)."
+   },
+   {
+    "key": "declined",
+    "reason": "'Zeg ik liever niet' is geen keuze: wat niet verplicht is, mag leeg blijven (GAP-02)."
+   },
+   {
+    "key": "personality",
+    "reason": "De lijst vraagt niet naar karakter; het wordt ook niet afgeleid (GAP-24)."
+   },
+   {
+    "key": "questionnaire_version",
+    "reason": "Heet hier contract_version (ontwerp D28)."
+   }
+  ]
+ }
+}

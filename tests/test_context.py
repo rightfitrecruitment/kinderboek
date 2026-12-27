@@ -84,7 +84,12 @@ def test_jobconfig_roundtrip_and_refusals() -> None:
     mock, live = mock_config(), live_config()
     assert {role.provider for role in mock.roles.values()} == {"mock"}
     assert "mock" not in {role.provider for role in live.roles.values()}
-    assert (mock.roles["illustrator"].image_size, mock.roles["illustrator"].aspect_ratio) == ("4K", "16:9")
+    # V2-BEELD (ronde 5a): was "16:9". Volgens Standaard V2 is elke dubbele pagina 2:1 (ontwerp §17.6); een productie
+    # van vóór ronde 5a houdt haar eigen 16:9 (test_old_job_configs_still_load).
+    for config in (mock, live):
+        assert (config.roles["illustrator"].image_size, config.roles["illustrator"].aspect_ratio) == ("4K", "2:1")
+        assert dict(config.masters) == {"style_master": "VIS-S02", "layout_master": "VIS-L02"}
+        assert dict(config.temporary_retries) == {"google": 2, "openai": 2, "anthropic": 0, "mock": 2}
     assert all(not role.fallback_provider for role in live.roles.values())  # reservemodel standaard uit (O-6)
     assert (mock.standards, mock.engine_version) == (PINS, 4)
     assert JobConfig.default("mock", standards={}, engine_version=engine.ENGINE_VERSION).engine_version == engine.ENGINE_VERSION
@@ -110,6 +115,13 @@ def test_jobconfig_roundtrip_and_refusals() -> None:
         ({**data, "attempt_caps_micros": {"writer": -1}}, "attempt_caps_micros"),
         ({**data, "keep_image_on_slot_change": ["X1"]}, "promptvak"),
         ({**data, "temporary_retries": {"google": 2}}, "temporary_retries"),
+        ({**data, "temporary_retries": {**data["temporary_retries"], "onbekend": 1}}, "temporary_retries"),
+        ({**data, "temporary_retries": {**data["temporary_retries"], "openai": -1}}, "temporary_retries"),
+        ({**data, "temporary_retries": [["google", 2]]}, "temporary_retries"),
+        ({**data, "temporary_retries": ["google", "openai", "anthropic", "mock"]}, "temporary_retries"),
+        # alleen OpenAI mag ontbreken (kwam er later bij); een andere dienst nooit, ook niet als geen rol haar gebruikt
+        ({**data, "temporary_retries": {"openai": 2, "anthropic": 0, "mock": 2}}, "temporary_retries"),
+        ({**data, "temporary_retries": {"google": 2, "openai": 2, "mock": 2}}, "temporary_retries"),
         ({**data, "retry_wait_seconds": [60.0, 1.0]}, "kortste"),
         ({**data, "retry_wait_seconds": [1.0, math.inf]}, "wachttijd"),
         ({**data, "book": {"page_target": 24}}, "book"),
@@ -137,6 +149,121 @@ def test_jobconfig_roundtrip_and_refusals() -> None:
     assert config.step_caps_micros == {"scene_art": 10}
     with pytest.raises(dataclasses.FrozenInstanceError):
         config.mode = "live"  # type: ignore[misc]
+
+
+def test_live_illustrator_may_use_openai() -> None:
+    """OpenAI is een tweede keuze voor de beelden, en alleen daarvoor; per boek één dienst (ontwerp §17.1 en §17.6)."""
+    model = "fictief-beeldmodel"
+    live, mock = live_config(), mock_config()
+    chosen = with_role(live, "illustrator", provider="openai", model=model)
+    assert JobConfig.from_dict(json.loads(json.dumps(chosen.to_dict()))) == chosen
+    assert (chosen.roles["illustrator"].provider, chosen.roles["illustrator"].aspect_ratio) == ("openai", "2:1")
+    # Een andere dienst is een ander deel van de instellingen: gemaakte beelden zijn dan verouderd.
+    assert config_part(chosen, "roles.illustrator") != config_part(live, "roles.illustrator")
+    assert config_part(chosen, "roles.writer") == config_part(live, "roles.writer")
+    # Zolang de eigenaar niet heeft gekozen, blijft de standaard Google.
+    assert live.roles["illustrator"].provider == "google"
+
+    # Tekst en beoordelen kunnen er niet mee, ook niet als reserve.
+    for role in ("writer", "editor", "storyboard", "vision"):
+        with pytest.raises(ValidationError, match=f"alleen beelden; rol '{role}'"):
+            with_role(live, role, provider="openai", model=model)
+        with pytest.raises(ValidationError, match=f"alleen beelden; rol '{role}'"):
+            with_role(live, role, fallback_provider="openai", fallback_model=model)
+    # Een proefproductie gebruikt alleen nepdiensten.
+    with pytest.raises(ValidationError, match="alleen nepdiensten"):
+        with_role(mock, "illustrator", provider="openai", model=model)
+
+    # Nooit binnen een boek wisselen van dienst: een reservemodel van een andere dienst wordt geweigerd ...
+    for provider, reserve in (("google", "openai"), ("openai", "google"), ("google", "anthropic")):
+        with pytest.raises(ValidationError, match="van dezelfde dienst"):
+            with_role(live, "illustrator", provider=provider, model=model, fallback_provider=reserve, fallback_model=model)
+    # ... en een ander model van dezelfde dienst mag, zoals een oudere productie het kan hebben.
+    for provider in ("google", "openai"):
+        config = with_role(live, "illustrator", provider=provider, model=model, fallback_provider=provider,
+                           fallback_model="fictief-reservemodel")
+        assert JobConfig.from_dict(config.to_dict()) == config
+    # Voor tekst verandert er niets: daar mag het reservemodel van een andere dienst zijn (O-6).
+    assert with_role(live, "writer", fallback_provider="google", fallback_model="fictief-tekstmodel")
+
+    # Wie OpenAI gebruikt, zegt ook hoe vaak een tijdelijke storing opnieuw mag.
+    without = {name: count for name, count in live.temporary_retries.items() if name != "openai"}
+    with pytest.raises(ValidationError, match="temporary_retries"):
+        dataclasses.replace(chosen, temporary_retries=without)
+    assert dataclasses.replace(chosen, temporary_retries={**without, "openai": 0}).temporary_retries["openai"] == 0
+
+
+def old_config(mode: str) -> dict:
+    """Instellingen zoals ze vóór ronde 5a in de database kwamen, letterlijk: 16:9, VIS-S01 en geen openai."""
+    text = {"live": ("anthropic",) + ("claude-opus-5-5",) * 4, "mock": ("mock", *(f"mock-{r}-1" for r in (
+        "writer", "editor", "storyboard", "vision")))}[mode]
+    painter = {"live": ("google", "gemini-nano-banana-3"), "mock": ("mock", "mock-painter-1")}[mode]
+
+    def role(provider: str, model: str, image_size: str = "", aspect_ratio: str = "") -> dict:
+        return {"provider": provider, "model": model, "fallback_provider": "", "fallback_model": "", "max_tokens": 4096,
+                "effort": "", "image_size": image_size, "aspect_ratio": aspect_ratio, "max_price_micros": None}
+
+    return {
+        "mode": mode,
+        "roles": {**{name: role(text[0], model) for name, model in zip(("writer", "editor", "storyboard", "vision"), text[1:],
+                                                                      strict=True)},
+                  "illustrator": role(*painter, "4K", "16:9")},
+        "step_caps_micros": {}, "attempt_caps_micros": {}, "keep_image_on_slot_change": ["P01"], "max_image_attempts": 3,
+        "max_manuscript_versions": 3, "failed_output_attempts": 3, "max_comparative_rounds": 2,
+        "temporary_retries": {"google": 2, "anthropic": 0, "mock": 2}, "retry_wait_seconds": [1.0, 60.0],
+        "book": {"page_target": 24, "product_id": "boek_hc_21x21", "language": "nl"},
+        "standards": {"intake_contract": {"version": "1.1.0", "sha256": "c" * 64}}, "engine_version": 4,
+        "masters": {"style_master": "VIS-S01", "layout_master": "VIS-L01"}, "provisional_standards_accepted_by": "",
+        "mock": {"faults": [], "seed": "dear-chapter", "simulated_cost_micros": 0},
+    }
+
+
+def test_old_job_configs_still_load() -> None:
+    """Een productie van vóór ronde 5a laadt precies zoals ze is opgeslagen, met dezelfde vingerafdrukken.
+
+    De hashes zijn gemeten op de code van vóór ronde 5a (6acd0ba). Verandert er een, dan zou elke stap van een oudere
+    productie verouderd lijken en opnieuw (betaald) worden gemaakt.
+    """
+    measured = {
+        "live": {"": "e318864683c6a59846d33db796a56a48fe64d4403f775fcb697c3c385c686922",
+                 "roles": "9674ef8aedbf325fef0bfaa314c74bb986a6f4968979132d40f8c5b18547f76d",
+                 "roles.illustrator": "b1bef32b9411e818a53adef6a7ef7a04208d17934cf4b1453e465d15babb39b0",
+                 "masters": "be5517fd7e18d93e997e5114999c4068de6d4f7b86b9b16a75635620018e62b9"},
+        "mock": {"": "07d27c51136c7b96180dd09a7ee33834a12d2e7b07613fd9d6956d6b02278360",
+                 "roles": "6e37460bd6584c37ae7d300606ee33de827420a522b1003dc213564c646cd2ea",
+                 "roles.illustrator": "28e9b29258d2b5fddf78e60bc42dbd96517bb39798b09d5767c38429935dffc1",
+                 "masters": "be5517fd7e18d93e997e5114999c4068de6d4f7b86b9b16a75635620018e62b9"},
+    }
+    for mode, expected in measured.items():
+        stored = old_config(mode)
+        config = JobConfig.from_dict(json.loads(json.dumps(stored)))
+        assert config.to_dict() == stored  # er komt niets bij en er valt niets weg, ook niet in temporary_retries
+        assert sha256_json(config.to_dict()) == expected.pop("")
+        assert {path: config_part(config, path).sha256 for path in expected} == expected
+        assert config.roles["illustrator"].aspect_ratio == "16:9" and "openai" not in config.temporary_retries
+        # Ook een nieuwe versie van die instellingen (een ander plafond) houdt de rest zoals het was.
+        changed = dataclasses.replace(config, max_image_attempts=4)
+        assert changed.to_dict() == {**stored, "max_image_attempts": 4}
+    # Met een reservemodel van dezelfde dienst, zoals een oudere productie dat kan hebben.
+    stored = old_config("live")
+    stored["roles"]["illustrator"].update(fallback_provider="google", fallback_model="fictief-reservemodel")
+    assert JobConfig.from_dict(stored).to_dict() == stored
+    # Wisselt zo'n productie alsnog naar OpenAI, dan moet er staan hoe vaak een storing daar opnieuw mag.
+    stored["roles"]["illustrator"].update(provider="openai", fallback_provider="", fallback_model="")
+    with pytest.raises(ValidationError, match="temporary_retries"):
+        JobConfig.from_dict(stored)
+    stored["temporary_retries"]["openai"] = 1
+    assert JobConfig.from_dict(stored).to_dict() == stored
+
+
+def test_old_settings_in_the_database_still_work(backend: Backend) -> None:
+    """Hetzelfde via de database: een stap van een oudere productie krijgt haar eigen instellingen terug."""
+    config = JobConfig.from_dict(old_config("mock"))
+    ctx = make_context(backend, step_key="personalization", config=config)
+    with backend.db.read() as conn:
+        row = conn.execute("SELECT config FROM production_job_configs WHERE id = ?", (ctx.job_config_id,)).fetchone()
+    assert json.loads(row["config"]) == old_config("mock")
+    assert JobConfig.from_dict(json.loads(row["config"])) == ctx.config == config
 
 
 def test_fingerprint_independent_of_order() -> None:
@@ -366,7 +493,10 @@ def test_input_ref_and_role_config_refuse_bad_values() -> None:
                  ("artifact", "x", True, "a" * 64), ("artifact", "x", None, "A" * 64), ("artifact", "x", None, "a" * 63)):
         with pytest.raises(ValidationError):
             InputRef(*args)
-    for changes in ({"provider": "openai"}, {"model": ""}, {"model": " x"}, {"fallback_provider": "anthropic"},
+    # V2-BEELD (ronde 5a): "openai" was hier het voorbeeld van een onbekende dienst; die bestaat nu, maar alleen voor de
+    # illustrator (test_live_illustrator_may_use_openai). Een dienst die niet bestaat, wordt nog steeds geweigerd.
+    for changes in ({"provider": "onbekend"}, {"provider": "OpenAI"}, {"provider": ""}, {"model": ""}, {"model": " x"},
+                    {"fallback_provider": "anthropic"},
                     {"fallback_provider": "anthropic", "fallback_model": "claude-opus-5-5"}, {"max_tokens": 0},
                     {"image_size": "4k"}, {"aspect_ratio": "16x9"}, {"max_price_micros": -1}, {"effort": None}):
         with pytest.raises(ValidationError):

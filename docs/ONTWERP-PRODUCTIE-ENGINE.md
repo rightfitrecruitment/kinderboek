@@ -1028,6 +1028,8 @@ class ImageRequest:
     aspect_ratio: str = "16:9"
     image_size: str = "4K"
     metadata: Mapping[str, str] = field(default_factory=dict)
+    base_image: ImageInput | None = None    # de vaste plaat die blijft staan (§17.6)
+    mask: ImageInput | None = None          # grijstinten-PNG, even groot als base_image: wit = mag beschilderd worden
 
 @dataclass(frozen=True)
 class VisionCheck:
@@ -1131,7 +1133,7 @@ class PaintSpec:
     width: int; height: int; seed: str; label: str
     ivory_zone: tuple[float, float, float, float] | None = (0.0, 0.0, 0.38, 1.0)   # links, boven, rechts, onder (fractie)
     mark: str = "MOCK – geen echte illustratie"
-    defect: str = ""            # "" | "busy_text_zone" | "low_contrast" | "letters"
+    defect: str = ""            # "" | "busy_text_zone" | "low_contrast" | "letters" | "paint_outside_mask"
 IMAGE_SIZES: Mapping[tuple[str, str], tuple[int, int]]   # spec 04 §2.3: ("16:9", "4K") -> (5440, 3060), ("16:9", "2K") -> (2720, 1530), ...
 def paint(spec: PaintSpec) -> bytes                      # PNG, sRGB, deterministisch per seed
 
@@ -1169,7 +1171,7 @@ def estimate_vision_micros(price: Price, request: VisionRequest) -> int
 def actual_micros(price: Price, usage: Usage, *, image_size: str = "") -> int
 
 PAID_CALLS_ENV = "KINDERBOEK_PAID_CALLS"         # alleen exact "1" zet betaalde aanroepen aan
-KEY_ENVS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+KEY_ENVS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
 @dataclass(frozen=True)
 class EnvironmentCheck:
     paid_calls_enabled: bool
@@ -1230,11 +1232,11 @@ ROLES = ("writer", "editor", "storyboard", "illustrator", "vision")
 
 @dataclass(frozen=True)
 class RoleConfig:
-    provider: str                       # "mock" | "anthropic" | "google"
+    provider: str                       # "mock" | "anthropic" | "google" | "openai"
     model: str
     fallback_provider: str = ""; fallback_model: str = ""     # standaard leeg (O-6)
     max_tokens: int = 4096; effort: str = ""
-    image_size: str = ""; aspect_ratio: str = ""              # alleen illustrator: "4K", "16:9"
+    image_size: str = ""; aspect_ratio: str = ""              # alleen illustrator: "4K", "2:1"
     max_price_micros: int | None = None # alleen live: bovengrens per aanroep als de prijs niet bevestigd is (O-12);
                                         # telt niet mee in config_part (een prijsplafond maakt geen stap verouderd)
 
@@ -1249,12 +1251,12 @@ class JobConfig:
     max_manuscript_versions: int = 3                      # eerste versie + 2 revisies
     failed_output_attempts: int = 3
     max_comparative_rounds: int = 2
-    temporary_retries: Mapping[str, int] = field(default_factory=lambda: {"google": 2, "anthropic": 0, "mock": 2})
+    temporary_retries: Mapping[str, int] = field(default_factory=lambda: {"google": 2, "openai": 2, "anthropic": 0, "mock": 2})
     retry_wait_seconds: tuple[float, float] = (1.0, 60.0)
     book: Mapping[str, Any] = field(default_factory=lambda: {"page_target": 24, "product_id": "boek_hc_21x21", "language": "nl"})
     standards: Mapping[str, Mapping[str, str]] = field(default_factory=dict)   # key -> {"version", "sha256"}
     engine_version: int = 0                               # engine.ENGINE_VERSION bij het aanmaken
-    masters: Mapping[str, str] = field(default_factory=lambda: {"style_master": "VIS-S01", "layout_master": "VIS-L01"})
+    masters: Mapping[str, str] = field(default_factory=lambda: {"style_master": "VIS-S02", "layout_master": "VIS-L02"})
     provisional_standards_accepted_by: str = ""           # alleen live: een mens aanvaardt voorlopige standaarden voor deze productie
     mock: Mapping[str, Any] = field(default_factory=lambda: {"faults": [], "seed": "dear-chapter", "simulated_cost_micros": 0})
     def to_dict(self) -> dict
@@ -1382,10 +1384,13 @@ class Profile:
     earlier_submissions: tuple[dict, ...]   # lagere intakeversies met dezelfde external_id (alleen Levi: de kortere eerste inzending)
     counterexamples: tuple[dict, ...]       # andere profielbronnen met een eigen external_id, alleen voor de test op
                                             # profielscheiding (alleen Lucas: de oudere Lucas met Playmobil, spec 01 §7.5, PL-14)
-    expected: dict                  # {"outcome": "pass"|"needs_input"|"blocked", "reason": str, "rules": [..], "questions": [..], "notes": str}
+    expected: dict                  # 1.1: {"outcome", "reason", "rules", "questions", "notes"}; 1.2: {"outcome", "route", "reason", "open_fields", "notes"}
     source: str                     # "docs/specs/01-intake-en-personalisatie.md §7.x"
-def load_profile(name: str, variant: str = "confirmed") -> Profile
-def all_profiles() -> list[Profile]
+    contract_version: str = "1.1"
+    provenance: Mapping[str, str] = field(default_factory=dict)      # 1.2: antwoord -> taken_over | converted | fictitious
+    not_carried_over: tuple[dict, ...] = ()                          # 1.2: {"key", "reason"} per antwoord uit 1.1 dat niet meekomt
+def load_profile(name: str, variant: str = "confirmed", *, contract_version: str = "1.2") -> Profile
+def all_profiles(*, contract_version: str = "1.2") -> list[Profile]
 ```
 
 ### 4.8 `engine/gateway.py` en `engine/providers.py` (EF)
@@ -1633,7 +1638,8 @@ class PaintedImage:
     settings: dict[str, str]                        # voor generation_settings (§18.9)
 def paint_image(ctx: StepContext, request: ImageRequest, *, plate: PlateUse | None = None, mask: bytes | None = None,
                 sequence: int = 0) -> PaintedImage
-    # §18.9 punt 2 en 3, voor het portret, de voorwerpen, elke plaat en de kaft; zet base_image en mask zelf in de aanvraag
+    # §18.9 punt 2 en 3, voor het portret, de voorwerpen, elke plaat en de kaft; zet base_image en mask zelf in de aanvraag;
+    # heeft het antwoord een content_box, dan snijdt hij precies dat deel uit (zonder verlies) vóór het terugplakken
 
 # engine/illustration.py, engine/autorevise.py (E-ART)
 ART_STEP: StepDefinition                            # ('scene_art', ('scene', 'cover'))
@@ -1666,7 +1672,10 @@ def findings_from_readings(readings: Sequence[GatewayResult], checks: Sequence[V
                            scene_id: int | None, level: str, target_type: str) -> list[QAFinding]
     # één of twee lezingen van dezelfde vragen; alleen goed als elke lezing 'pass' geeft met zekerheid medium of high (§18.10)
 def judge_image(ctx: StepContext, inp: ImageCheckInput, *, story_text: str = "", references: Sequence[ImageInput] = (),
-                previous: Mapping[str, Any] | None = None, attempt: int = 1) -> list[QAFinding]
+                previous: Mapping[str, Any] | None = None, attempt: int = 1,
+                excused: Mapping[str, str] | None = None) -> list[QAFinding]
+    # excused: vraag -> Nederlandse reden, alleen voor de proef van de controleur (PROEF, §18.16). Zo'n vraag wordt niet
+    # gemeten en niet gesteld, vraagt geen basis of voorbeeld, geeft geen bevinding en houdt de lezingen niet tegen
     # eerst code; na een critical van de code geen betaalde lezing, anders twee losse (sequence 1 en 2); bouwt de vraag zelf
     # (beeld, basis, voorbeelden, detailvakken, tekst en brief) en slaat niets op; voor E-REF en E-ART. attempt gaat alleen
     # in de metadata (niet in de vraag en niet in request_hash), zodat een gescripte fout per poging te richten is
@@ -1699,9 +1708,11 @@ def mock_places(request: VisionRequest, context: CallContext) -> dict
 def book_is_mock(backend: Backend, plan: BookPlan, *, job_is_mock: bool) -> bool
 def integral_check(ctx: StepContext, plan: BookPlan, review_export: BookExport, lock: ArtifactRecord) -> dict   # inhoud book_qa_report
     # verify_lock, check_exact_text, volledigheid (elke spread een gekozen beeld met status 'selected', de kaft), lettertypen,
-    # open blokkerende bevindingen, en de integrale beoordeling (vision, overlappende groepen + samenvatting)
+    # open blokkerende bevindingen, en de vraag 'book' over de bladzijden van de review-PDF (altijd een signaal, §18.10)
 def review_package(ctx: StepContext, plan: BookPlan, review_export: BookExport, report: ArtifactRecord) -> dict
 def notices_for(ctx: StepContext) -> tuple[str, ...]   # ("Gemaakt met voorlopige standaarden",) als standards.not_approved() niet leeg is
+def notices_for_project(backend: Backend, project_id: int) -> tuple[str, ...]   # voor wie geen stap is (de knop in het Lab);
+    # notices_for gebruikt haar
 
 # engine/feedback.py (E-FB)
 FEEDBACK_STEP: StepDefinition                       # ('feedback', ('review',))
@@ -1794,6 +1805,11 @@ def decide(backend: Backend, job_id: int, *, kind: str, actor: str, reason: str,
            data: Mapping[str, Any] | None = None) -> JobStatus      # kind in taxonomy.DECISION_KINDS; via backend.decisions
 def cancel_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> JobStatus
 def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> JobStatus   # awaiting_human_review -> queued
+@dataclass(frozen=True)
+class LiveReadiness:
+    paid_calls_enabled: bool; keys: Mapping[str, bool]; refusals: tuple[str, ...]    # keys: dienst -> is er een bruikbare sleutel
+def live_readiness(*, env: Mapping[str, str] | None = None) -> LiveReadiness
+    # leest alleen, via services.settings; geeft nooit (een deel van) een sleutel terug; voor het Lab, de CLI en trials
 ```
 
 `python -m kinderboek.orchestrator` (`__main__.py`, T14):
@@ -1807,7 +1823,7 @@ def resume_job(backend: Backend, job_id: int, *, actor: str, reason: str) -> Job
 | `outputs JOB` | `job_outputs` met paden van de PDF's |
 | `resume JOB --actor NAAM --reason TEKST` | `resume_job` |
 | `decide JOB --kind SOORT --actor NAAM --reason TEKST [--data JSON]` | `decide`; zonder `--kind` toont hij welke beslissing er wacht en met welke opdracht je die neemt (ook het gezinsportret) |
-| `budget JOB --project EURO\|--job EURO --actor NAAM --reason TEKST` | het budget van het project of van de productie, via `decide` en `backend.production` |
+| `budget JOB --project USD\|--job USD --actor NAAM --reason TEKST` | het budget van het project of van de productie, in dollars (zoals alle bedragen), via `decide` en `backend.production` |
 | `masters list\|import\|release\|retire …` | de merkmasters (`backend.references`) en de kamerplaten (`backend.rooms`); vrijgeven vraagt altijd een naam |
 | algemeen: `--data-dir PAD` | zet `KINDERBOEK_DATA_DIR` voor deze aanroep |
 
@@ -2286,9 +2302,10 @@ mock, is niet bewezen (§8.4).
    6. Hergebruik: is `fp` gelijk aan `production_steps.input_fingerprint` (de laatste geslaagde uitvoering van deze
       stap, dus ook de nieuwste documenten), dan `start_run` en meteen `complete_run('succeeded', outputs=<die van
       die uitvoering> + {"reused_from_run_id": id})`. Geen handler, geen aanroep, de afhankelijke stappen blijven zoals
-      ze zijn. Komt een oudere invoer terug (A → B → A), dan draait de stap gewoon; de gateway hergebruikt dan de
-      antwoorden uit het grootboek (zelfde sleutel en vraag), dus zonder nieuwe betaalde aanroep. Alleen een beeld
-      wordt dan wel opnieuw gemaakt: een nieuwe poging krijgt altijd een nieuw nummer (§6.3 punt 1).
+      ze zijn. Twee stappen worden nooit hergebruikt: `await_review` en `release`. Hun werk is de overgang van de
+      productie, niet hun uitvoer. Komt een oudere invoer terug (A → B → A), dan draait de stap gewoon; de gateway
+      hergebruikt dan de antwoorden uit het grootboek (zelfde sleutel en vraag), dus zonder nieuwe betaalde aanroep.
+      Alleen een beeld wordt dan wel opnieuw gemaakt: een nieuwe poging krijgt altijd een nieuw nummer (§6.3 punt 1).
    7. `run = start_run(step.id, input_fingerprint=fp, inputs=[r.as_list() for r in refs],
       job_config_id=latest_config(job_id).id, runner=name)`; `ctx.gateway = gateway_factory(backend, job,
       config_version, step, run)` (standaard `engine.gateway.make_gateway`, EF).
@@ -2304,8 +2321,10 @@ mock, is niet bewezen (§8.4).
         `dependents(step)`), `skipped`, en de productieovergang: `waiting_input` → `needs_input` (detail met
         `questions`), `blocked` → `blocked` (detail met `cause`), `result.job_transition` → die status. Na een
         overgang: stop.
-6. Geen uitvoerbare stap en geen overgang → `blocked` `internal_error` ("geen uitvoerbare stap"); dat kan alleen
-   bij een fout in de pijplijn. `max_steps` bereikt → `release_lease(status='queued')`.
+6. Geen uitvoerbare stap en geen overgang. Zijn alle stappen `succeeded` of `skipped`, dan is er niets veranderd: de
+   runner zet `await_review` één keer op `stale` ("Geen wijziging gevonden: het boek gaat opnieuw ter beoordeling.") en
+   de productie wacht weer op een mens, met dezelfde fingerprint. Anders → `blocked` `internal_error` ("geen uitvoerbare
+   stap"); dat kan alleen bij een fout in de pijplijn. `max_steps` bereikt → `release_lease(status='queued')`.
 
 `run_job` = `production.reconcile(job_id, actor=<runner>)` en daarna `Runner(...).run(job_id, max_steps=...)`.
 
@@ -2370,12 +2389,18 @@ die correctie: (1) automatische correcties uit `image_qa_report.correction` (met
 `comparative_qa_report.send_back` (met `scope == X`), alleen zolang hun `brief_sha256` gelijk is aan de huidige brief
 van X (een nieuwe brief maakt oude automatische correcties vervallen); (2) correcties van een mens uit
 `revision_plan.corrections` voor X; een correctie met `replaces_previous` vervangt de eerdere correcties van een mens
-voor X. Een latere ronde zonder nieuwe correctie voor X verandert de invoer van `prompt_compile X` dus niet, en er
+voor X. Dat is alleen zo als de nieuwe opmerking een eerdere terugneemt of tegenspreekt; bij twijfel niet, want elke
+poging begint op de schone kamer en wat vervangen is, is weg. (3) Een correctie bij een bevinding die een mens aanvaardde
+of vals alarm noemde (`qa_labels`; `question` van de correctie wijst de uitkomst van dat verslag aan), telt niet mee.
+Aanvaardt een mens zo een poging, dan tellen ook de verslagen van latere pogingen van vóór dat besluit niet meer. De
+beeldopdracht is dan weer precies die van het aanvaarde beeld, en een latere nieuwe formulering houdt dat beeld. Een
+latere ronde zonder nieuwe correctie voor X verandert de invoer van `prompt_compile X` dus niet, en er
 ontstaat geen lus. Stuurt `comparative_qa` scènes terug, dan geeft de stap `stale = tuple(("prompt_compile", s)
 for s in send_back_scopes)` en nooit `scene_art` (die zou dezelfde vingerafdruk hebben en hergebruikt worden).
 
 **Tellers en hun venster.** `failed_output_attempts`: per vraag van de gateway binnen één uitvoering. Rondes van
-`comparative_qa`: de eigen rapporten van deze productie sinds de laatste uitgevoerde `await_review`; na
+`comparative_qa`: de eigen rapporten van deze productie sinds de laatste uitgevoerde `await_review` of het laatste
+besluit van een mens over deze stap, wat later is; na
 `max_comparative_rounds` met nog een blokkerende bevinding: `visual_qa_not_passed`. Pogingen van `scene_art X`:
 sinds het laatste gekozen beeld van X of het laatste menselijke besluit voor X, wat later is. Een `retry` begint
 zo een nieuw venster; `accept_findings` laat de stap eerst de laatste poging opnieuw beoordelen met `choose(...,
@@ -2416,6 +2441,11 @@ Voor elke `text`/`image`/`vision(request, role=…, purpose=…, sequence=…)` 
      `book_check_failed`). Zonder die basis kreeg de stap na zo'n besluit het afgekeurde antwoord weer uit het
      grootboek. Een `retry` na een storing telt niet mee: wat al betaald is, blijft bruikbaar. De twee lezingen van een
      beeld (1 en 2) hebben geen basis nodig: een ander beeld is een andere vraag.
+   - **Een antwoord dat het schema volgt, maar door de eigen controle van de stap zakt** (een citaat dat niet in de tekst
+     staat, een brief die een regel breekt), staat in het grootboek als `succeeded`. Dezelfde vraag met hetzelfde nummer
+     geeft dus hetzelfde antwoord. Elke herhaling krijgt daarom een volgend eigen nummer, hooguit `failed_output_attempts`
+     vragen in totaal. Lukt het dan nog niet, dan stopt de stap met een reden die als afgekeurde inhoud telt, nooit met
+     `provider_needs_human` of `internal_error`: anders krijgt een mens die opnieuw laat proberen dezelfde antwoorden.
 2. Eerder geweigerd: `ledger.was_rejected(project_id, h)` → `ProviderRejected`; geen rij, geen aanroep.
 3. Hergebruik: `ledger.find_reusable(project_id, key, h, is_mock=<modus>, models=<primair en reserve>)` →
    `GatewayResult(reused=True)` met het antwoord uit het grootboek (een beeld via `response_image`, dat de hash
@@ -2561,8 +2591,8 @@ de productie- en projectstatus. Elk besluit opent voor die stap een nieuw venste
 | `approve_paid_calls` | live, niet `running`, niet afgerond; er is een projectbudget | nieuwe versie met `paid_calls_approved_by = actor`; bij `paid_calls_disabled`: `reset_step` + `queued` |
 | `set_price_cap` | `blocked` `needs_human_decision`, `cause = 'price_unknown'` | `data = {role, max_price_micros}`: nieuwe versie met `roles.<rol>.max_price_micros`; `reset_step` + `queued` (het plafond telt niet in de vingerafdruk). `test_decisions.py::test_set_price_cap_unblocks_price_unknown` (O1) |
 | `accept_provisional_standards` | live, niet afgerond | nieuwe versie met `config.provisional_standards_accepted_by = actor`; bij `cause = 'provisional_standards'` `reset_step` + `queued`. Een uitzondering op spec 02 §8.7 (D25, O-25): reviewpakket, Lab en elke review- en released-PDF dragen "Gemaakt met voorlopige standaarden", en `final` kan dan niet (N11) |
-| `retry` | `blocked` met `provider_unavailable`, `provider_needs_human`, `internal_error`, `book_check_failed`, `master_missing`, `credentials_missing`, `paid_calls_disabled`, `editorial_not_passed`, `visual_qa_not_passed` | `reset_step` van de geblokkeerde stap + `queued`, met een nieuw venster en, als de inhoud was afgekeurd, nieuwe vraagnummers (§6.3 punt 1); geweigerd bij `provider_rejected` ("een geweigerde vraag wordt nooit opnieuw gestuurd; pas de invoer aan of stop"). `data.step_key` en `data.scope` mogen ontbreken: het besluit legt dan de stap uit `status_detail` vast. `data.note` (mag leeg) gaat als extra opdracht mee in de volgende vraag van `story_concept`, `manuscript`, `storyboard` of `layout`; bij `scene_art` is dat `data.brief_change` (§18.9) |
-| `accept_findings` | `blocked` `editorial_not_passed` of `visual_qa_not_passed` | `data = {step_key, scope, image_id?, items: [{result_id, label}]}`, `label` = `accepted` of `false_positive`; alle blokkerende uitkomsten van die poging horen erbij; een `critical` (blocker) alleen als `false_positive` (VR-02). Per uitkomst een `qa_labels`-rij; het gekoppelde issue → `wont_fix` (accepted) of `withdrawn` (false_positive) met de reden; bij een beeld een menselijke `reviews`-rij `approved` (reviewer = actor), zodat het afgekeurde beeld gekozen mag worden (A7); `reset_step` + `queued`. De stap beoordeelt dan de laatste poging opnieuw met `passes`/`choose(waived=…)`, zonder aanroep en zonder nieuwe controle: hij leest de bestaande uitkomsten en schrijft geen nieuwe `qa_results`, `reviews` of issues voor die poging (anders is de menselijke `approved` niet meer de laatste beoordeling, A7). `test_illustration.py::test_accept_findings_selects_rejected_attempt` (E-ART), `test_scenarios_review.py::test_visual_override_then_final_not_blocked_by_issue` (T14) |
+| `retry` | `blocked` met `provider_unavailable`, `provider_needs_human`, `internal_error`, `book_check_failed`, `master_missing`, `credentials_missing`, `paid_calls_disabled`, `editorial_not_passed`, `visual_qa_not_passed` | `reset_step` van de geblokkeerde stap + `queued`, met een nieuw venster en, als de inhoud was afgekeurd, nieuwe vraagnummers (§6.3 punt 1); bij `provider_rejected` alleen samen met een wijziging door een mens: `data.brief_change` bij een plaat, `data.note` bij `story_concept`, `manuscript`, `storyboard` of `layout` ("een geweigerde vraag wordt nooit opnieuw gestuurd; pas de invoer aan of stop"). Precies dezelfde vraag blijft geweigerd, door de gateway en de database, en er komt nooit een ander model. `data.step_key` en `data.scope` mogen ontbreken: het besluit legt dan de stap uit `status_detail` vast. `data.note` (mag leeg) gaat als extra opdracht mee in de volgende vraag van `story_concept`, `manuscript`, `storyboard` of `layout`; bij `scene_art` is dat `data.brief_change` (§18.9) |
+| `accept_findings` | `blocked` `editorial_not_passed` of `visual_qa_not_passed` | `data = {step_key, scope, image_id?, items: [{result_id, label}]}`, `label` = `accepted` of `false_positive`; alle blokkerende uitkomsten van die poging horen erbij, en zonder uitkomsten valt er niets te aanvaarden (dan wijst de melding naar `retry`); een `critical` (blocker) alleen als `false_positive` (VR-02). Per uitkomst een `qa_labels`-rij; het gekoppelde issue → `wont_fix` (accepted) of `withdrawn` (false_positive) met de reden; bij een beeld een menselijke `reviews`-rij `approved` (reviewer = actor), zodat het afgekeurde beeld gekozen mag worden (A7); gaan de uitkomsten over meer beelden (`comparative_qa`), dan voor elk van die beelden een; `reset_step` + `queued`. De stap beoordeelt dan de laatste poging opnieuw met `passes`/`choose(waived=…)`, zonder aanroep en zonder nieuwe controle: hij leest de bestaande uitkomsten en schrijft geen nieuwe `qa_results`, `reviews` of issues voor die poging (anders is de menselijke `approved` niet meer de laatste beoordeling, A7). `test_illustration.py::test_accept_findings_selects_rejected_attempt` (E-ART), `test_scenarios_review.py::test_visual_override_then_final_not_blocked_by_issue` (T14) |
 | `resolve_open_decision` | `needs_input` `brief_open_decision`; `blocked` `needs_human_decision` met `cause` `stop_human` of `theme_doubt`; `blocked` `sensitive_content` | `data = {step_key, scope, answers}` (bij `theme_doubt`: `answers.choice` = `accept` of `revise`, plus `note`); de stap neemt het besluit als invoer; `reset_step` + `queued`. Een vraag aan de ouder (`clarification_needed`) wordt beantwoord met een nieuwe intakeversie, niet hier |
 | `choose_cover` | `awaiting_human_review` | `data.image_id` = een kaftkandidaat van dit project zonder blokkerende bevinding en zonder bezwaar van `images.rejected_file_problem` (N12); `layout` `stale`; productie `queued` |
 
@@ -4216,8 +4246,9 @@ krijgt `card_frame`:
 - **Een open beslissing** staat in `story_brief.open_decisions[{key, question, options[{key, label}], answer, decided_by,
   reason}]`, bijvoorbeeld `key = "brand:<woord>"` met de keuzes `keep` en `plain`. Is er een zonder antwoord, dan eindigt de
   stap `waiting_input` met reden `brief_open_decision` en dezelfde vragen in `status_detail`. Het antwoord is
-  `resolve_open_decision` met `answers = {"brand:<woord>": "plain"}`; een antwoord op een vraag die er niet is, weigert de
-  stap met een duidelijke melding.
+  `resolve_open_decision` met `answers = {"brand:<woord>": "plain"}`; een antwoord op een vraag die er
+  niet is, of een keuze die er niet bij staat, verandert niets: de stap noemt het in de melding en vraagt opnieuw. Per
+  vraag telt het laatste geldige antwoord.
 
 **De Story Bible uit 1.2** (`personalization_fields`; vervangt de tabel van §5.8):
 
@@ -4375,7 +4406,7 @@ geen versie).
   `verdict` is `yes` (het klopt), `no` of `unknown`; bij criteria `good`, `sufficient`, `insufficient` of `unknown`.
   `findings[]` = `{subject, spread_no, quote, observation, severity, suggestion}`. Een `quote` die niet letterlijk in
   de tekst staat of een onderdeel dat ontbreekt, maakt het antwoord onbruikbaar (`reading_problems`): dezelfde vraag
-  nog eens, binnen `failed_output_attempts`.
+  nog eens met het volgende nummer, hooguit `failed_output_attempts` keer in totaal (§6.3 punt 1).
 - **`assemble_review`** maakt daar één `editorial_review` van, zonder model: de vorm van §2.3 met `facts_reading{}` en
   `fresh_reading{}` (de antwoorden zoals gegeven) erbij. Elke bevinding krijgt een nummer `v<versie>-<nr>`. ‘Nee’ en
   ‘weet niet’ worden een bevinding (hieronder). Een vorige blokkerende bevinding die `partly` of `not` is, staat weer
@@ -4543,8 +4574,10 @@ het kind en het huisdier erbij. De baby alleen als hij geboren is, in de armen v
 links naar rechts, door code: eerste persoonskaart, de baby, het kind, tweede en derde persoonskaart, het huisdier.
 `names[]` volgt die volgorde met de aanspreeknamen; heeft de knuffel een naam, dan staat er “Lucas met Beer”.
 De engine geeft het portret nooit een status (§17.5): het blijft `candidate`, ook na een mislukte poging, want dan komt
-er een nieuwe versie. Alleen een mens zet het op `approved` of `rejected`. Een voorwerp krijgt wel `provisional` of
-`rejected` van de engine.
+er een nieuwe versie. Alleen een mens zet het op `approved` of `rejected`. Een voorwerp wordt `provisional` na
+een geslaagde controle. Een mislukte poging blijft `candidate` (haar beoordeling en bevindingen zeggen dat zij zakte) en
+wordt pas `rejected` als een latere versie is geslaagd: een afgekeurd voorbeeld en zijn bestand komen nooit terug, en dan
+kon een mens die poging niet meer aanvaarden.
 
 **Wachten op een mens.** Is het portret door de controle, dan eindigt de stap `waiting_input` en wordt de productie
 `needs_input` met reden `brief_open_decision` (de sleutel blijft, want de database kent alleen deze; het label wordt
@@ -4593,7 +4626,8 @@ proefproductie keurt zichzelf niet goed. De tests en de demo gebruiken een herke
 2. `ImageRequest(task="scene_art", prompt, references, aspect_ratio="2:1", image_size, base_image, mask)` naar de rol
    `illustrator`.
 3. `paste_back(basis, antwoord, masker)`. Alleen het **teruggeplakte** PNG-bestand wordt een beeld van het project;
-   het ruwe antwoord van de dienst blijft in het grootboek. `changed_outside` moet 0 zijn, anders stopt de stap
+   het ruwe antwoord van de dienst blijft in het grootboek, byte voor byte. Kent de dienst geen 2:1 (Google), dan zegt
+   `content_box` in het antwoord welk deel gevraagd was; `paint_image` snijdt dat er eerst uit (nooit vergroten of uitrekken). `changed_outside` moet 0 zijn, anders stopt de stap
    (`blocked` `internal_error`: dat hoort nooit te gebeuren). Is het antwoord niet 2 op 1 of te klein, dan valt er
    niets terug te plakken: het ruwe bestand wordt wel bewaard, krijgt een `critical` op vraag 1 en telt als poging.
    Punt 2 en 3 doet `paint_image` (E-REF), ook voor het portret.
@@ -4618,9 +4652,15 @@ proefproductie keurt zichzelf niet goed. De tests en de demo gebruiken een herke
    dan geeft hij die uitkomst opnieuw. Pas anders volgt de volgende poging. Zo kost een onderbreking nooit een tweede
    beeld.
 
-**`comparative_qa`** legt de acht platen, de kaft en het portret naast elkaar (VS09): ziet iemand of iets er ergens
-anders uit zonder reden? Eén lezing; ‘weet niet’ is nee. Bijna-dubbel (QA-NEW04) vergelijkt twee platen met dezelfde
-`plate_key` alleen binnen het vlak, anders lijkt elke plaat in dezelfde kamer dubbel; het blijft een signaal.
+**`comparative_qa`** legt de acht platen, de kaft en het portret naast elkaar (VS09, §18.10): ziet iemand of iets er
+ergens anders uit zonder reden? Alle tien de beelden gaan verkleind mee in één aanroep; geen groepen van vier zoals
+in §10.6, want dan liggen plaat 1 en plaat 8 nooit naast elkaar. Eén lezing; ‘weet niet’ is nee. Een blokkerende
+bevinding noemt de platen waar zij over gaat, en alleen die gaan terug. Noemt zij geen plaat, of alleen het portret, dan
+valt er niets terug te sturen: de stap stopt meteen (`blocked` `visual_qa_not_passed`) en de melding noemt de uitwegen
+(aanvaarden en zo nodig bij de beoordeling een ander portret vragen, of opnieuw laten kijken). Na `accept_findings`
+beoordeelt de stap eerst zijn eigen laatste verslag opnieuw, zonder aanroep; na `retry` beginnen de rondes opnieuw.
+Bijna-dubbel (QA-NEW04) vergelijkt twee platen met dezelfde `plate_key` alleen binnen het vlak, anders lijkt elke plaat
+in dezelfde kamer dubbel; het blijft een signaal.
 
 ### 18.10 De 18 vragen (E-VQA)
 
@@ -4651,7 +4691,20 @@ is `check_id` = `<code>.<vraag>` (`VS04.7`); in `qa_results` is `rule_id` de cod
 | zonder nummer: de stijl van de Noah-platen | VS01 | kijker | reject | P12 |
 | zonder nummer: het licht past bij dag of avond | VS07 | kijker | reject | P12 |
 
-VS09 (hele boek), VS10 (na een correctie is niets anders stukgegaan, code) en QA-NEW01, 02, 04 en 05 blijven zoals ze
+**Drie vragen over meer beelden tegelijk** staan in dezelfde standaard, onder `book_questions`, alle drie met code VS09.
+`vision_checks` gaat alleen over één beeld en houdt haar vier doelen.
+
+- `people` en `things` horen bij het vergelijken (één aanroep, taak `comparative_qa`, door E-ART), met alle tien de
+  beelden naast elkaar. `people`: is iedereen op elke plaat en op de kaft dezelfde persoon als op het portret?
+  (`critical`). `things`: zien kleren, dingen, kleuren en tekenstijl er overal hetzelfde uit, behalve waar een brief een
+  verschil noemt? (`reject`). Elk beeld dat anders moet, krijgt een eigen uitkomst met zijn nummer (`image_index`). Een
+  uitkomst zonder nummer, of over het portret zelf, is altijd `reject`: er is dan geen plaat om terug te sturen, en een
+  mens moet haar kunnen aanvaarden (§6.8).
+- `book` hoort bij het samenstellen (taak `integral_qa`, door E-BOOK), met de dubbele bladzijden van de review-PDF:
+  hoort elke tekst bij de plaat ernaast, en valt er iets op wat een ouder bij het voorlezen als fout ziet? Altijd
+  `signal`.
+
+VS10 (na een correctie is niets anders stukgegaan, code) en QA-NEW01, 02, 04 en 05 blijven zoals ze
 zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen ornament.
 
 - **Twee keer, los van elkaar.** De dertien vragen voor de kijker (4 en 7 tot en met 18) en de twee zonder nummer gaan
@@ -4672,8 +4725,8 @@ zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen or
   er iets onveiligs te zien is, 16 of iedereen op de vloer of, op papier, op een eigen zachte schaduw staat. Vraag 18 gaat
   over wat op allebei de platen te zien is; wat er maar op één staat, telt niet. Kan een vraag die wél hoort niet gesteld
   worden (een voorbeeld ontbreekt), dan is dat een fout in de keten en stopt de stap.
-- **Vraag 6** vergelijkt wat het manifest gebruikte met wat nu geldt: de vergrendelde tekst, de kamerplaat, de masters,
-  het portret en de voorwerpen. Bij het portret zelf tellen de geldende voorwerpen met status `provisional`: een mens
+- **Vraag 6** vergelijkt wat het manifest gebruikte met wat nu geldt: de vergrendelde tekst, de vrijgegeven kamerplaat en
+  masters (in mock de proefversies die `reference_plan` noemt), het portret en de voorwerpen die een mens goedkeurde. Bij het portret zelf tellen de geldende voorwerpen met status `provisional`: een mens
   keurt ze pas samen met het portret goed. De vorige plaat (`PREVIOUS_SPREAD`) telt niet mee, want die mag later nog
   wisselen (§6.2).
 - **Eén fout per vraag.** `core/qa.py` voegt bevindingen nu samen per code; dan zou vraag 13 in de fout van vraag 7
@@ -4708,7 +4761,7 @@ zijn; QA-NEW03 (het paginaornament) wordt niet meer gevraagd, want er is geen or
 | 8 platen | de gekozen beelden |
 | ‘Zoek mee’ en ‘Samen praten’ | uit het vergrendelde verhaal (hieronder) |
 | colofon | de tekst uit `taxonomy.V2_BOOK_LAYOUT` (voorstel, tot de eigenaar er een geeft) |
-| kaft | het besluit van een mens, anders het voorstel van `scene_art cover` |
+| kaft | het laatste besluit van een mens (`choose_cover`, of `cover_choice` in een `revision_plan`), zolang een mens daarna geen nieuwe kaft vroeg (route `cover_image`); anders het voorstel van `scene_art cover` |
 
 **‘Zoek mee’ en ‘Samen praten’** (`back_pages@0.1`):
 
@@ -4747,11 +4800,18 @@ zelf naar elke plaat’ (`checker_unproven`). Een vraag met
   geen status van een voorbeeld: het verzoek staat in `reference_changes`, en `ref:<KEY>` maakt een nieuwe versie die weer
   op een mens wacht. Gaat de opmerking over de kleren van iemand in het hele boek (`about = "clothes"`), dan begint het bij
   `storyboard`. Gaat zij over haar, huid of bril zoals die in de vragenlijst staan (`about = "looks"`), dan eindigt de stap
-  `waiting_input` met `clarification_needed`: dat kan alleen met een verbeterde vragenlijst.
+  `waiting_input` met `brief_open_decision` en één vraag: klopt de vragenlijst echt niet? Zo ja, dan is er een verbeterde
+  vragenlijst nodig; die vervangt deze productie, en de melding noemt de andere opmerkingen letterlijk, want een nieuwe
+  productie leest ze niet. Klopt de vragenlijst wel, dan zegt een mens dat met `answers = {"looks": "not_meant"}`: de stap
+  loopt opnieuw, voert alle opmerkingen uit en behandelt deze als `about = "image"`. Een model kiest de soort; een mens
+  moet die keuze kunnen verbeteren.
 - Bij de routes `image_only`, `cover_image` en `portrait` maakt `image_note` (§18.7) van de opmerking de Engelse opdracht;
   `revision_plan` bewaart beide: `text` (Engels, voor de schilder) en `comment` (de woorden van de mens).
 - `brief_change` mag een andere kamer of kijkhoek vragen (§18.6). `layout_changes[]` krijgt `part`: `search`, `talk`,
-  `colophon`, `dedication` of `""`.
+  `colophon` of `dedication`. Bij de opdracht en het colofon hoort `text`: de nieuwe woorden, letterlijk zoals de mens ze
+  tussen aanhalingstekens zet; zij gelden alleen voor dit boek en de vragenlijst verandert niet. Zonder zulke woorden
+  wordt er niets opnieuw gemaakt en vraagt de melding om de letterlijke tekst. Een opmerking over de letter, de maten of de
+  volgorde van de bladzijden is van klasse `system`: die liggen vast in Standaard V2.
 - Een opmerking over de kamer zelf (“de bank hoort groen”) is van klasse `system`: de kamerplaat geldt voor alle
   boeken en alleen een mens geeft een andere vrij.
 - **Elke gemiste fout wordt een voorstel voor een nieuwe vraag.** Zegt een mens dat de controle iets miste (label
@@ -4778,11 +4838,17 @@ zelf naar elke plaat’ (`checker_unproven`). Een vraag met
 | `comparative_qa_report` | `send_back[].corrections[]` in plaats van `send_back[].correction` |
 | `page_plan` | altijd 24 pagina's; erbij: `back_pages{search[], rejected[], talk{}, attempts}` |
 | `review_package` | erbij: `human_checks[]`, `portrait{image_id, approved_by, approved_at}`, `objects[{ref_key, image_id}]`, `route` |
-| `revision_plan` | `layout_changes[{part, comment}]`; `font_size` vervalt (de maten liggen vast); `corrections[]` ook met `comment`; erbij: `reference_changes[{ref_key, about, comment, corrections[{slot, text}]}]` |
+| `feedback_analysis` | `items[]` ook met `about`, `part`, `text` en `corrections[{slot, text}]` (de Engelse opdrachten van `image_note`) |
+| `revision_plan` | de zwakste basis van zijn delen; `layout_changes[{part, comment, text}]`, `text` alleen bij de opdracht en het colofon; `font_size` vervalt (de maten liggen vast); `corrections[]` ook met `comment`; erbij: `reference_changes[{ref_key, about, comment, corrections[{slot, text}]}]` |
 | `human_decision` | erbij: `status_reason` (§2.3); bij `retry` mag `data.note` of `data.brief_change`, bij het portret `answers.about` (§18.8) |
 
 De regel van §5.4 blijft: een correctie hoort bij de brief waarop zij is gemaakt (`brief_sha256`); verandert de brief,
-dan vervalt zij.
+dan vervalt zij. Bij de kaft telt de brief daarvoor zonder `title` en `subtitle`: een nieuwe titel laat geen correctie
+vervallen en geeft geen nieuwe kaft.
+
+**Wanneer blijft een beeld staan?** Als in het nieuwe manifest de vakken, de plaat, de stijl, het sjabloon, het model, de
+correcties en de voorbeelden gelijk zijn aan die van het gekozen beeld. Alleen `spread{}`, `scene_brief_sha256` en de
+vorige plaat (`PREVIOUS_SPREAD`) mogen anders zijn.
 
 ### 18.14 Invoer per stap, waar die van §6.2 afwijkt
 
@@ -4797,10 +4863,10 @@ dan vervalt zij.
 | `storyboard` | ook uit `personalization_analysis` (deel): `figures`, `route`, `toy`, `exclusions` en het antwoord op vraag 4; `rooms`, `style_profile`, `editorial` (merkwoorden) en `prompt_template` (de poort voor vrije tekst); besluiten `retry` over deze stap, `retry` met `brief_change`, en `change` over kleren; `reference_changes` over kleren |
 | `references ''` | ook `rooms`, `style_profile`; live de vrijgegeven kamerplaten van de gebruikte sleutels |
 | `references ref:K` | ook `roles.vision`, `roles.storyboard` (voor `image_note`), `visual_checks`, `style_profile`, `rooms` (portret); de besluiten en `reference_changes` die K raken (§18.8); bij het portret de geldende voorwerpen en hun status en de status van het portret zelf |
-| `prompt_compile X` | ook `rooms`, `style_profile`, de plaat en het portret; geen titel en geen spreadtekst als inhoud, alleen `spread_sha256` voor het manifest. De stap leest titel, teksten, namen en merkwoorden wel voor de poort (`never_in_prompt`): die kan een opdracht weigeren, maar verandert haar nooit |
-| `scene_art X` | ook `rooms`; de spreadtekst (deel) voor vraag 11 tot en met 13 |
-| `comparative_qa` | ook het portret; besluiten `retry` over deze stap |
-| `feedback review:N` | ook `roles.storyboard` (voor `image_note`) en `prompt_template` |
+| `prompt_compile X` | ook `rooms`, `style_profile`, de plaat en het portret; geen titel en geen spreadtekst als inhoud, alleen `spread_sha256` voor het manifest. De stap leest titel, teksten, namen en merkwoorden wel voor de poort (`never_in_prompt`): die kan een opdracht weigeren, maar verandert haar nooit. Ook de sha256 van het masker (`build_mask(used_zones(…), maat)`): verandert de rand of de vorm van het vlak in de code, dan wordt de opdracht opnieuw gemaakt |
+| `scene_art X` | ook `rooms`; de spreadtekst (deel) voor vraag 11 tot en met 13; het nieuwste oordeel van een mens bij elk beeld van X als dat afkeurt (`rejected` of `needs_changes`: id en oordeel; niet de status van het beeld, want die zet de stap zelf) |
+| `comparative_qa` | ook het portret; de labels `false_positive`/`accepted` bij uitkomsten van deze stap en het laatste besluit van een mens over deze stap |
+| `feedback review:N` | ook `roles.storyboard` (voor `image_note`) en `prompt_template`; besluiten `resolve_open_decision` over deze stap; de labels `missed` van deze productie |
 | `layout` | ook `roles.writer`, `roles.vision`, `back_pages`, `rooms`, `page_plan@0.2`, het goedgekeurde portret, de scènebriefs, vraag 18; besluiten `retry` over deze stap |
 
 ### 18.15 Mock
@@ -4830,7 +4896,7 @@ dan vervalt zij.
 
 | Pakket | Wat Standaard V2 toevoegt |
 |---|---|
-| SV2 | drie adapters; het masker omzetten naar wat de dienst wil; 16:9 bijsnijden naar 2:1 als de dienst geen 2:1 kent; prijzen opnieuw nakijken (`pricing@0.3`) |
+| SV2 | de adapters van drie diensten; het masker omzetten naar wat de dienst wil; bij een dienst zonder 2:1 vraagt de adapter 16:9 en geeft hij in `content_box` aan welk deel gevraagd was; de losse voorbeelden houden hun nummer (een kaart van het vlak gaat als laatste mee). De prijzen kijkt de hoofdsessie opnieuw na (`pricing@0.3`) |
 | LAB | het wachtmoment met portret en voorwerpen (goedkeuren of met reden terug), kamerplaten importeren en vrijgeven, de drie kaarten met het oordeel, de bevindingen per vraag met beide lezingen, de vragen voor de mens bij de eindcontrole, nieuwe productie met vragenlijst 1.2 |
 | T14 | een volledige proefproductie voor alle zes gezinnen (met een gemaakt geval voor `baby_joins_in`); een generale repetitie: elke vraag van een volledige proefproductie gaat zonder netwerk langs de echte adapters |
 | PROEF (nieuw) | `python -m kinderboek.orchestrator.trials`: `plate` (dezelfde proefplaat bij Google en OpenAI), `checker` (de afgekeurde Noah-platen en Noah A en B moeten afvallen, de goedgekeurde slagen, met precies dezelfde vragen als in een boek) en `series` (1, 6 of 18 boeken; elke fout, correctie, aanroep en kostenpost geteld naast de grens van deel 7). Alles buiten de boeken om, met een eigen budget; kiezen en vrijgeven doet een mens |
@@ -4912,8 +4978,8 @@ Staat er ‘mens’, dan kan software het niet bewijzen; staat er ‘budget’, 
 | 7 | geen oordeel is stop, ‘Aanpassen’ ook | V2-OPM | `test_v2_review_rule.py::test_no_verdict_blocks_release_and_final`, `::test_needs_changes_blocks` |
 | 7 | ‘weet niet’ is nee, bij tekst, plaat en het hele boek | E-STORY1, E-VQA, E-ART | `test_editorial.py::test_unknown_is_no`, `test_visualqa.py::test_unknown_is_no`, `test_illustration.py::test_comparative_unknown_is_no` |
 | 7 | de 18 vragen, twee keer los van elkaar, zonder te horen wat er is gerepareerd | E-VQA | `test_visualqa.py::test_all_18_questions_have_one_owner`, `::test_two_readings_all_combinations`, `::test_viewer_never_hears_about_attempts` |
-| 7 | alle platen naast elkaar | E-ART | `test_illustration.py::test_comparative_groups_of_four_overlap_one` |
-| 7 | vraagt een mens iets opnieuw, dan komt er echt iets nieuws en niet het oude antwoord | lead, E-REF, E-ART, E-STORY2 | `test_context.py::test_sequence_base_counts_only_content_retries`, `test_reference_engine.py::test_same_note_twice_gives_new_portrait`, `test_illustration.py::test_same_correction_twice_gives_new_attempt`, `test_story.py::test_retry_asks_again` |
+| 7 | alle platen naast elkaar | E-ART | `test_illustration.py::test_comparative_all_ten_pictures_in_one_question` |
+| 7 | vraagt een mens iets opnieuw, dan komt er echt iets nieuws en niet het oude antwoord | lead, E-REF, E-ART, E-STORY2, E-FB | `test_context.py::test_sequence_base_counts_only_content_retries`, `test_reference_engine.py::test_same_note_twice_gives_new_portrait`, `test_illustration.py::test_same_correction_twice_gives_new_attempt`, `test_story.py::test_retry_asks_again`, `test_feedback.py::test_same_comment_twice_gives_new_picture` |
 | 7 | een mens keurt precies deze versie goed | L2, E-BOOK | `test_bookflow.py::test_change_after_approval_needs_new_review` |
 | 7 | eerst de controleur testen met de bekende fouten | PROEF | `test_trials.py::test_checker_found_missed_wrongly_refused`; de uitkomst: budget |
 | 7 | een gemiste fout wordt een voorstel voor een nieuwe vraag; de eigenaar keurt de lijst goed | E-FB, LAB | `test_feedback.py::test_missed_error_becomes_candidate_question` |

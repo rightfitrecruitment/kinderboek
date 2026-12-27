@@ -11,7 +11,7 @@
   "src/kinderboek/services/claude.py",
   "src/kinderboek/services/google_image.py",
   "src/kinderboek/services/openai_image.py",
-  "src/kinderboek/services/classify.py",
+  "src/kinderboek/services/classify.py", "src/kinderboek/services/settings.py en tests/test_services_settings.py (alleen V2-BEELD-m5: geen bytes van .env in een fout)",
   "pyproject.toml (alleen de pakketten en de markering live)",
   "constraints.txt",
   "tests/test_services_claude.py",
@@ -19,10 +19,12 @@
   "tests/test_services_openai.py",
   "tests/test_services_classify.py",
   "tests/test_services_live.py",
-  "tests/fake_transport.py"
+  "tests/fake_transport.py",
+  "tests/test_layers.py (alleen: `openai` bij PROVIDER_SDKS, `kinderboek.services.openai_image` bij SDK_MODULES, de uitleg en de melding daarbij, en een goed en een fout voorbeeld)",
+  "tests/test_providers_registry.py (alleen de tests die 'adapter nog niet gebouwd' verwachten)"
  ],
  "migration": "none",
  "design_sections": "§4.5, §6.3, §17.6, §18.9, §18.16, spec 04 volledig (hoofdstuk 10 voor OpenAI).",
  "delivers": "`ClaudeTextProvider`, `ClaudeVisionProvider`, `GoogleImageProvider`, `OpenAIImageProvider`, `classify_anthropic_error`, `classify_google_error`, `classify_openai_error`, `anthropic_outcome`, `google_outcome`, `openai_outcome`.",
- "acceptance": "(echte pakketten met een nep-transport, `no_network` aan) `test_services_claude.py::test_request_shape`, `::test_outcomes_refusal_truncated_unexpected`, `::test_sdk_retries_recorded`, `::test_never_fallbacks_param`, `::test_key_never_in_error`, `::test_schema_is_cleaned_in_a_copy`, `::test_vision_images_downscaled`, `::test_vision_answer_shape`, `::test_vision_instruction_versioned`; `test_services_google.py::test_request_shape`, `::test_base_and_area_map_first`, `::test_two_to_one_via_sixteen_nine_keeps_every_point_in_place`, `::test_blocked_finish_reasons`, `::test_no_image`, `::test_timeout_outcome_unknown`, `::test_one_request_only`; `test_services_openai.py::test_edit_with_base_and_mask`, `::test_mask_alpha_zero_wherever_paint_is_allowed`, `::test_reference_order_and_limit`, `::test_generate_without_pictures`, `::test_fixed_settings_store_false_moderation_auto`, `::test_policy_error_is_blocked`, `::test_one_request_only`, `::test_usage_and_served_model`; `test_services_classify.py::test_status_table[...]` (elke status en uitzondering van drie pakketten), `::test_unknown_never_goes_to_another_model`; voor alle vier: `::test_refuses_to_start[...]`, `::test_metadata_never_leaves`; `test_services_live.py::test_live_is_skipped_without_the_extra_switch`; `test_layers.py` ongewijzigd groen en een nieuw proces laadt geen van de drie pakketten."
+ "acceptance": "(echte pakketten met een nep-transport, `no_network` aan) `test_services_claude.py::test_request_shape`, `::test_outcomes_refusal_truncated_unexpected`, `::test_sdk_retries_recorded`, `::test_never_fallbacks_param`, `::test_key_never_in_error`, `::test_schema_is_cleaned_in_a_copy`, `::test_vision_images_downscaled`, `::test_vision_answer_shape`, `::test_vision_instruction_versioned`; `test_services_google.py::test_request_shape`, `::test_base_first_references_in_order_map_last`, `::test_two_to_one_via_sixteen_nine_keeps_every_point_in_place`, `::test_bytes_stay_as_they_came_and_content_box_is_right`, `::test_at_most_fourteen_pictures`, `::test_blocked_finish_reasons`, `::test_no_image`, `::test_timeout_outcome_unknown`, `::test_one_request_only`; `test_services_openai.py::test_edit_with_base_and_mask`, `::test_mask_alpha_zero_wherever_paint_is_allowed`, `::test_reference_order_and_limit`, `::test_generate_without_pictures`, `::test_cover_at_4k_gets_the_largest_allowed_square`, `::test_fixed_settings_store_false_moderation_auto`, `::test_nothing_from_the_environment_decides_who_pays`, `::test_policy_error_is_blocked`, `::test_one_request_only`, `::test_usage_and_served_model`; `test_services_classify.py::test_status_table[...]` (elke status en uitzondering van drie pakketten), `::test_unknown_never_goes_to_another_model`, `::test_504_is_possibly_paid[...]`; voor alle vier: `::test_refuses_to_start[...]`, `::test_metadata_never_leaves`, `::test_answer_without_a_model_name`; `test_services_live.py::test_live_is_skipped_without_the_extra_switch`, `::test_live_needs_a_maximum_and_a_name`; `test_layers.py` groen met alleen die twee toevoegingen (§1.2 noemt ze al); een nieuw proces laadt geen van de pakketten `anthropic`, `google.genai`, `openai`, `httpx2` en `pydantic`."
 }

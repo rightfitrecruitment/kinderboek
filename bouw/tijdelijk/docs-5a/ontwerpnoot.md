@@ -17,4 +17,6 @@ voor. Bewust anders of erbij:
 {NOOT_KERN}
 {NOOT_OPM}
 - **Wijzigingen van de lead bij het samenvoegen** (al verwerkt in §4.6, §4.12 en §17.3 tot en met §17.6): het vlak `cot`
-  met `RoomZone.fits`, het verplichte uiterlijk en `parent_expected_reaction` in het contract, en de derde master `VIS-S03`.
+  met `RoomZone.fits`, het verplichte uiterlijk en `parent_expected_reaction` in het contract, de derde master `VIS-S03`,
+  `hides_hair` en vijf extra vachtkleuren in het contract, en `core.filestore.mock_mark`: een bestand dat zelf zegt dat het
+  een proefbeeld is, wordt nooit een kamerplaat of merkmaster.

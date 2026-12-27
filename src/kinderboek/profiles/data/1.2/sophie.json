@@ -1,0 +1,114 @@
+{
+ "name": "sophie",
+ "contract_version": "1.2",
+ "source": "docs/specs/01-intake-en-personalisatie.md §7.2, omgezet naar vragenlijst 1.2 (docs/STANDAARD-V2.md deel 5; docs/ONTWERP-PRODUCTIE-ENGINE.md §17.3)",
+ "original": {
+  "contract_version": "1.2",
+  "answers": {
+   "child_name": {"state": "answered", "value": "Sophie", "source_text": "Sophie"},
+   "child_age": {"state": "answered", "value": 5},
+   "child_address_form": {"state": "answered", "value": "she", "source_text": "Sophie (5, zij)"},
+   "appearance.hair_color": {"state": "answered", "value": "brown", "source_text": "bruin haar tot schouders"},
+   "appearance.eye_color": {"state": "answered", "value": "green", "source_text": "groen"},
+   "baby_phase": {"state": "answered", "value": "born", "source_text": "Baby zusje al geboren"},
+   "child_informed": {"state": "not_applicable"},
+   "sibling_kind": {"state": "answered", "value": "sister", "source_text": "zusje"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama"}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa"}], "source_text": "mama/papa/zusje"},
+   "pet": {"state": "answered", "value": {"id": "bo", "kind": "pet", "species": "dog", "name": "Bo"}, "source_text": "Hond Bo (uiterlijk onbekend)"},
+   "birth_care_persons": {"state": "not_applicable"},
+   "special_moment": {"state": "answered", "value": "Met mama naar bed. Dat lukt nu niet altijd.", "source_text": "Met mama naar bed. Dat lukt nu niet altijd."},
+   "special_moment_with": {"state": "answered", "value": {"refs": ["mama"]}},
+   "interests": {"state": "answered", "value": [{"source_text": "tekenen"}, {"source_text": "dieren"}], "source_text": "tekenen, dieren"},
+   "feelings_observation": {"state": "answered", "value": "Ze zegt vaak dat mama nooit meer tijd heeft.", "source_text": "Ze zegt vaak dat mama nooit meer tijd heeft."},
+   "child_feelings": {"state": "answered", "value": ["happy", "angry_or_frustrated", "sad"], "source_text": "blij/boos/soms verdrietig"},
+   "parent_goal": {"state": "answered", "value": "feel_loved", "source_text": "geliefd blijven voelen"},
+   "must_include": {"state": "answered", "value": "Ze moet begrijpen dat ze nu de grote zus is en niet zo jaloers hoeft te zijn.", "source_text": "Ze moet begrijpen dat ze nu de grote zus is en niet zo jaloers hoeft te zijn."}
+  }
+ },
+ "confirmed_additions": {
+  "answers": {
+   "appearance.hair_style": {"state": "answered", "value": "shoulder_straight"},
+   "appearance.skin_tone": {"state": "design_freely"},
+   "appearance.glasses": {"state": "answered", "value": "round"},
+   "clothing": {"state": "answered", "value": "Een blauwe tuinbroek."},
+   "baby_age_months": {"state": "answered", "value": 1},
+   "baby_name": {"state": "not_answered"},
+   "family_members": {"state": "answered", "value": [{"id": "mama", "kind": "person", "relation": "mother", "called_by_child": "mama", "appearance": {"hair_color": {"state": "answered", "value": "light_brown"}, "hair_style": {"state": "answered", "value": "ponytail"}, "skin_tone": {"state": "answered", "value": "light"}}}, {"id": "papa", "kind": "person", "relation": "father", "called_by_child": "papa", "appearance": {"hair_color": {"state": "answered", "value": "brown"}, "hair_style": {"state": "answered", "value": "short_straight"}, "skin_tone": {"state": "answered", "value": "light"}, "facial_hair": {"state": "answered", "value": "stubble"}}}]},
+   "pet": {"state": "answered", "value": {"id": "bo", "kind": "pet", "species": "dog", "name": "Bo", "appearance": {"coat": {"state": "answered", "value": "brown"}, "size": {"state": "answered", "value": "medium"}}}},
+   "laughs_about": {"state": "answered", "value": "Als Bo een sok steelt."},
+   "catchphrase": {"state": "answered", "value": "Nog één tekening!"},
+   "finds_difficult": {"state": "answered", "value": "Dat mama minder tijd heeft."},
+   "what_helps": {"state": "answered", "value": ["on_lap"]},
+   "wish_interpretations": {"state": "answered", "value": [{"field": "must_include", "source_text": "Ze moet begrijpen dat ze nu de grote zus is en niet zo jaloers hoeft te zijn.", "interpretation": "Sophie blijft geliefd en gezien. Erkenning en nabijheid; geen boodschap dat ze iets moet verdienen of niet jaloers mag zijn.", "confirmed": true}]},
+   "dedication.from": {"state": "answered", "value": "mama en papa"}
+  },
+  "summary_confirmed": true,
+  "summary_confirmed_at": "2026-12-26T10:00:00Z"
+ },
+ "earlier_submissions": [],
+ "counterexamples": [],
+ "provenance": {
+  "original": {
+   "child_name": "taken_over",
+   "child_age": "taken_over",
+   "child_address_form": "taken_over",
+   "appearance.hair_color": "converted",
+   "appearance.eye_color": "converted",
+   "baby_phase": "taken_over",
+   "child_informed": "taken_over",
+   "sibling_kind": "taken_over",
+   "family_members": "converted",
+   "pet": "converted",
+   "birth_care_persons": "taken_over",
+   "special_moment": "taken_over",
+   "special_moment_with": "taken_over",
+   "interests": "taken_over",
+   "feelings_observation": "taken_over",
+   "child_feelings": "taken_over",
+   "parent_goal": "converted",
+   "must_include": "taken_over"
+  },
+  "confirmed_additions": {
+   "appearance.hair_style": "fictitious",
+   "appearance.skin_tone": "taken_over",
+   "appearance.glasses": "fictitious",
+   "clothing": "fictitious",
+   "baby_age_months": "fictitious",
+   "baby_name": "fictitious",
+   "family_members": "fictitious",
+   "pet": "fictitious",
+   "laughs_about": "fictitious",
+   "catchphrase": "fictitious",
+   "finds_difficult": "converted",
+   "what_helps": "fictitious",
+   "wish_interpretations": "taken_over",
+   "dedication.from": "fictitious"
+  }
+ },
+ "not_carried_over": [
+  {"key": "first_meeting_place", "reason": "Standaard V2 laat het terugkijken op de eerste ontmoeting vervallen."},
+  {"key": "baby_knowledge", "reason": "Standaard V2 vraagt niet meer wat het kind al over baby's weet."},
+  {"key": "child_concerns", "reason": "In 1.1 spreken twee antwoorden elkaar tegen: aandacht delen en ‘niets opgemerkt’. Er een kiezen zou gokken zijn. De vraag (finds_difficult) blijft open in original; confirmed volgt de bevestigde keuze van 1.1: aandacht delen."},
+  {"key": "favourite_food", "reason": "Standaard V2 vraagt niet meer naar het lievelingseten."},
+  {"key": "appearance.hair_style", "reason": "In 1.1 stond ‘tot schouders’. Steil of golvend staat er niet bij, dus een plaatje kiezen zou gokken zijn. De vraag blijft open in original."},
+  {"key": "appearance.distinguishing_features", "reason": "Uiterlijk komt alleen nog uit plaatjes. Een bril is een eigen keuze (appearance.glasses). In 1.1 stond alleen ‘bril’. Rond of rechthoekig staat er niet bij, dus die vraag blijft open in original."},
+  {"key": "usage_moment", "reason": "Standaard V2 vraagt niet meer wanneer het boek wordt voorgelezen. De nieuwe vraag book_moment gaat over iets anders: waar het boek over gaat."},
+  {"key": "illustrative_design_consent", "reason": "Een aparte toestemming vooraf vervalt: de ouder bekijkt het gezinsportret en zegt ja voordat er een plaat wordt gemaakt."}
+ ],
+ "expected": {
+  "original": {
+   "outcome": "needs_input",
+   "route": null,
+   "reason": "Verplichte antwoorden ontbreken: kapsel, huid, de vorm van de bril en hoe oud de baby is. Het overzicht is niet bevestigd.",
+   "open_fields": ["appearance.hair_style", "appearance.skin_tone", "appearance.glasses", "baby_age_months"],
+   "notes": "De route volgt nog niet: zonder de leeftijd van de baby is het verschil tussen ‘pas geboren’ en ‘baby doet mee’ niet te zien. De wens bij must_include heeft nog uitleg nodig. Hond Bo staat bij pet, niet bij de mensen."
+  },
+  "confirmed": {
+   "outcome": "pass",
+   "route": "newborn",
+   "reason": "Elke verplichte vraag heeft een antwoord, er is genoeg voor een verhaal en het overzicht is bevestigd; de hash hoort bij deze antwoorden.",
+   "open_fields": [],
+   "notes": "Route Pas geboren: het zusje is 1 maand. De naam van de baby is niet ingevuld en wordt nooit verzonnen. ‘Dat mama minder tijd heeft.’ is omgezet uit de bevestigde keuze ‘aandacht delen’ van 1.1 (besluit van de lead). De huid (kies maar voor ons) en de uitleg van de wens waren in 1.1 al een testaanname."
+  }
+ }
+}

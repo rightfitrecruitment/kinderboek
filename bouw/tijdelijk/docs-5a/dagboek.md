@@ -9,9 +9,18 @@
     het schildervlak en het terugplakken. {RONDES_BEELD};
   - V2-OPM (`{COMMIT_OPM}`): de boekvorm Standaard V2, het scherm ervoor, het voorbeeldboek en "geen oordeel is stop".
     {RONDES_OPM}.
-- **Samengevoegd** in {COMMIT_INTEGRATIE}. Daarbij voerde de lead nog drie wijzigingen door die tijdens de bouw nodig
-  bleken (`bouw/rondes/r5a/lead_wijzigingen.py`): een schildervlak voor de slapende baby in het bedje, het uiterlijk van
-  iedereen in het boek is een verplichte vraag, en een derde master (VIS-S03, de stijl van dichterbij).
+- **Samengevoegd**, het laatste pakket in {COMMIT_INTEGRATIE}. De eerste drie pakketten waren eerder klaar en gingen één
+  voor één voor, elk met de volledige suite erachter.
+- **Wijzigingen van de lead** (`619d81f` en het herstel daarna), die tijdens de bouw nodig bleken: een schildervlak voor
+  de slapende baby in het bedje, het uiterlijk van iedereen in het boek is een verplichte vraag, en een derde master
+  (VIS-S03, de stijl van dichterbij). Een onafhankelijke controleur bekeek ze als een gewoon pakket en keurde de eerste
+  versie niet helemaal goed. De belangrijkste vondst: een proefkamer kon als echte kamerplaat of master worden vrijgegeven,
+  omdat de kern alleen in de database keek. Nu leest ze ook in het bestand zelf dat het een proefbeeld is, bij het
+  importeren en bij het vrijgeven.
+- **Bewust geaccepteerd:** drie standaarden van deze ronde (`intake_contract@1.2`, `style_profile@0.1`, `rooms@0.1`)
+  veranderden nog toen ze al kort op de hoofdtak stonden. Er was geen enkele productie mee gemaakt en de ronde was nog
+  open. Ontwerp §4.7 zegt nu precies wanneer een standaard vastligt: als de samenhangcontrole van haar ronde is geslaagd,
+  of eerder, zodra er één productie mee is gemaakt.
 - **Gemeten na het samenvoegen**, op Linux met Python 3.13.18:
   - de volledige suite: {N_TOTAAL} geslaagd ({N_NIEUW} nieuw);
   - de geparkeerde stresstests: {PARK_OK} geslaagd, {PARK_X} verwacht-falend, 0 mislukt. De ene stresstest die op een

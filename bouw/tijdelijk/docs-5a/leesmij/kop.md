@@ -9,7 +9,8 @@ software gebruikt niets uit `bouw/`.
   gaan.
 
 De cloudmachine wordt opgeruimd als hij een tijd niets doet. Wat niet op GitHub staat, kan verloren gaan. Push daarom
-tussendoor, ook de takken van de pakketten.
+tussendoor, ook de takken van de pakketten. Werk dat nog bij een bouwer of controleur ligt, krijgt een reservekopie op
+`wt/<naam>-tussenstand`: niet gecontroleerd, nooit samenvoegen. De goedgekeurde versie komt altijd op `wt/<naam>` zelf.
 
 ---
 

@@ -1,4 +1,4 @@
-"""Rijbouwers voor de tabellen van de productie-engine (migratie 0006), voor tests.
+"""Rijbouwers voor de tabellen van de productie-engine (migratie 0006) en de kamerplaten (0007), voor tests.
 
 Elke functie voegt met gewone SQL één geldige rij toe en geeft het id terug. Ontbrekende waarden krijgen
 een geldige standaard (een volgend versienummer, een hash die bij de inhoud past, wie en wanneer); elke
@@ -122,9 +122,10 @@ _TRANSITIONS: dict[str, Mapping[str, tuple[str, ...]]] = {
     "brand_masters": taxonomy.MASTER_TRANSITIONS,
     "project_references": taxonomy.REFERENCE_TRANSITIONS,
     "improvement_candidates": taxonomy.IMPROVEMENT_TRANSITIONS,
+    "room_plates": taxonomy.MASTER_TRANSITIONS,  # een kamerplaat volgt dezelfde statussen als een master (0007)
 }
 
-#: De stand van een rij: de kolommen die na het toevoegen nog mogen wijzigen (deel 4 van migratie 0006).
+#: De stand van een rij: de kolommen die na het toevoegen nog mogen wijzigen (0006 deel 4 en 0007 deel 2).
 #: Een bouwer voegt de rij toe zonder deze kolommen en zet ze bij de laatste overgang.
 _STATE_COLUMNS: dict[str, frozenset[str]] = {
     "production_jobs": frozenset(
@@ -141,6 +142,7 @@ _STATE_COLUMNS: dict[str, frozenset[str]] = {
         }
     ),
     "brand_masters": frozenset({"status", "released_by", "released_at", "retired_by", "retired_at", "note"}),
+    "room_plates": frozenset({"status", "released_by", "released_at", "retired_by", "retired_at", "note"}),
     "project_references": frozenset(
         {"status", "usage_note", "decided_by", "decided_at", "decision_note", "is_archived"}
     ),
@@ -212,7 +214,7 @@ def _state_of(table: str, status: str, row: Mapping[str, Any]) -> dict[str, Any]
             state["served_model"] = row["requested_model"]
         if status == "unknown_outcome":
             state["possibly_paid"] = True
-    elif table == "brand_masters" and status in ("released", "retired"):
+    elif table in ("brand_masters", "room_plates") and status in ("released", "retired"):
         state.update({f"{status}_by": TESTER, f"{status}_at": now})
     elif table == "project_references" and status != "candidate":
         state.update(decided_by=RUNNER if status == "provisional" else TESTER, decided_at=now)
@@ -635,6 +637,34 @@ def brand_master(
     }
     values.setdefault("version_no", next_number(conn, "brand_masters", "version_no", master_key=master_key))
     return _create(conn, "brand_masters", values, direct=direct)
+
+
+def room_plate(
+    conn: sqlite3.Connection, room: str, view: str, light: str = "day", /, *, direct: bool = False, **columns: Any
+) -> int:
+    """Een versie van een kamerplaat (``room_plates``, migratie 0007). Zonder bestand erbij, zoals ``brand_master``.
+
+    De sleutel volgt uit de kamer, de kijkhoek en de stand (LIVING-ROOM-WHOLE-DAY). De hash hangt aan de sleutel:
+    twee kamerplaten krijgen zo vanzelf een verschillend bestand, want één bestand kan er geen twee zijn."""
+    values: dict[str, Any] = {
+        "plate_key": f"{room}-{view}-{light}".replace("_", "-").upper(),
+        "room": room,
+        "view": view,
+        "light": light,
+        "file_ext": "png",
+        "mime_type": "image/png",
+        "byte_size": 1,
+        "width": 2,
+        "height": 1,
+        "source_note": "Fictieve testkamer, geen echte kamerplaat.",
+        "status": "imported",
+        "imported_by": TESTER,
+        "imported_at": utc_now(),
+        **columns,
+    }
+    values.setdefault("sha256", sha256_text(f"kamerplaat {values['plate_key']}"))
+    values.setdefault("version_no", next_number(conn, "room_plates", "version_no", plate_key=values["plate_key"]))
+    return _create(conn, "room_plates", values, direct=direct)
 
 
 def project_reference(

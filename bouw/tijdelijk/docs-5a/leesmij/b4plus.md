@@ -10,13 +10,13 @@ Alles staat klaar in `bouw/rondes/r5/`:
 | `launch-<ID>.json` | de argumenten voor de workflow |
 | `basiscommit.py` | kleine wijzigingen van de lead die vóór de werkkopieën in de hoofdtak moeten |
 | `start_werkkopieen.sh` | maakt de zes werkkopieën, met het halve werk erin voor zover het nog past |
-| `stand-concept.txt` | concept voor `stand.txt`: waar de bouw staat; de lead vult het in na de basiscommit |
+| `stand-vroeg.txt`, `stand.txt` | waar de bouw stond toen een pakket begon |
 | `half-werk/<ID>.patch`, `half-werk/STATUS.md` | het ongecontroleerde halve werk |
 
-1. **Basiscommit van de lead.** `python3 -I bouw/rondes/r5/basiscommit.py <REPO>` kijkt of alles past, met `--schrijf`
-   voert het de wijzigingen door. Draai daarna de volledige suite en leg het vast. Die commit is `<BASIS>`.
-2. **`stand.txt`** schrijven vanuit `stand-concept.txt`.
-3. **Werkkopieën:** `bash bouw/rondes/r5/start_werkkopieen.sh <BASIS>`. Het script zegt welke bestanden uit het halve
+1. **Basiscommit van de lead.** Gemaakt met `bouw/rondes/r5/basiscommit.py`, door een onafhankelijke controleur nagekeken en
+   vastgelegd op `wt/r5-basis`. Voeg die tak samen met de hoofdtak vóór het eerste pakket van ronde 5.
+2. **`stand.txt`** (E-STORY1 en E-VQA) en **`stand-vroeg.txt`** (EF, E-IN, E-VIS1 en O1, die eerder begonnen).
+3. **Werkkopieën:** `bash bouw/rondes/r5/start_werkkopieen.sh <BASIS> [pakketten]`. Het script zegt welke bestanden uit het halve
    werk niet meer passen. De paden bovenin horen bij de cloudsessie van 26-12-2026: pas ze zo nodig aan.
 4. **Workflows starten**, per pakket met de argumenten uit `launch-<ID>.json` (vul `<WERKMAP>`, `<REPO>` en `<BASIS>` in):
    EF, E-IN, E-STORY1 en E-VQA met `pakket.js`; E-VIS1 en O1 met `pakket-tweedelig.js`.

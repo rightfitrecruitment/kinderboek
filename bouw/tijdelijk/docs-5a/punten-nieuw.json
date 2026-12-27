@@ -1,0 +1,154 @@
+[
+ {
+  "id": "V2-STD-m1",
+  "severity": "minor",
+  "title": "Vragenlijst 1.2: de Engelse woorden bij 'vogel' en 'ander dier' zeiden 'small', terwijl de grootte een eigen keuze is",
+  "location": "src/kinderboek/engine/standards/data/intake_contract@1.2.json",
+  "owner": "lead (ronde 5a)",
+  "state_after_gate": "opgelost bij het samenvoegen van ronde 5a: 'small' is uit de twee zinnen gehaald, vóórdat iets de versie 1.2 gebruikte"
+ },
+ {
+  "id": "V2-STD-m2",
+  "severity": "minor",
+  "title": "Een huisdier kan worden aangewezen als degene die tijdens de bevalling op het kind past",
+  "location": "engine/standards/__init__.py (check_references)",
+  "owner": "E-IN (ronde 5)",
+  "state_after_gate": "open; staat in bouw/rondes/r5/extra-E-IN.txt punt 5 (een verwijzing naar de dierenkaart is een vraag)"
+ },
+ {
+  "id": "V2-STD-m3",
+  "severity": "minor",
+  "title": "Prijsschatting van beelden: het commentaar over Google klopt niet meer, en voor OpenAI is de echte prijs nog niet uit te rekenen",
+  "location": "src/kinderboek/services/pricing.py",
+  "owner": "EF (ronde 5) en SV2",
+  "state_after_gate": "open; staat in bouw/rondes/r5/extra-EF.txt punt 4c en bouw/rondes/r7/extra-SV2.txt punt 14"
+ },
+ {
+  "id": "V2-KERN-F1",
+  "severity": "minor",
+  "title": "Zes tekens die leeg worden getekend (zoals U+3164) tellen als zichtbaar: 'engine:...' daarachter gaat door voor een mens",
+  "location": "src/kinderboek/core/references.py (_visible, _is_engine)",
+  "owner": "KERN2 (ronde 7)",
+  "state_after_gate": "open; staat in bouw/rondes/r7/extra-KERN2.txt punt 6"
+ },
+ {
+  "id": "V2-KERN-F2",
+  "severity": "minor",
+  "title": "Met gewone SQL kan een rij 'FAMILY-PORTRAIT ' (met een spatie) langs de bewaking van 0007; de service weigert zo'n sleutel en geen code leest haar als het portret",
+  "location": "src/kinderboek/core/migrations/0007_room_plates.sql",
+  "owner": "KERN2 (ronde 7, migratie 0008)",
+  "state_after_gate": "open; staat in bouw/rondes/r7/extra-KERN2.txt punt 4"
+ },
+ {
+  "id": "V2-KERN-F3",
+  "severity": "minor",
+  "title": "Herstelt een gewone import een bestand dat ook van een master of kamerplaat is, dan krijgen die geen logregel file.repaired",
+  "location": "src/kinderboek/core/images.py (_record_repairs)",
+  "owner": "KERN2 (ronde 7)",
+  "state_after_gate": "open; staat in bouw/rondes/r7/extra-KERN2.txt punt 2"
+ },
+ {
+  "id": "V2-KERN-F5",
+  "severity": "minor",
+  "title": "Een database die langer dan 30 seconden op slot zit, geeft een kale sqlite3-fout in plaats van een Nederlandse melding (de hele kern, al van eerder)",
+  "location": "src/kinderboek/core/db.py",
+  "owner": "KERN2 (ronde 7)",
+  "state_after_gate": "open; staat in bouw/rondes/r7/extra-KERN2.txt punt 2. Er gaat niets verloren: opnieuw proberen werkt"
+ },
+ {
+  "id": "V2-BEELD-m1",
+  "severity": "minor",
+  "title": "Van twee gescripte schilderfouten op dezelfde aanroep wordt alleen de eerste geschilderd, zonder melding",
+  "location": "src/kinderboek/services/mock.py",
+  "owner": "E-VQA (ronde 5)",
+  "state_after_gate": "open; staat in bouw/rondes/r5/extra-E-VQA.txt punt 10"
+ },
+ {
+  "id": "V2-BEELD-m2",
+  "severity": "minor",
+  "title": "Het soort bestand dat bij de vaste plaat staat, wordt niet vergeleken met het echte bestand",
+  "location": "src/kinderboek/services/types.py (ImageRequest)",
+  "owner": "EF (ronde 5)",
+  "state_after_gate": "open; staat in bouw/rondes/r5/extra-EF.txt punt 4b"
+ },
+ {
+  "id": "V2-BEELD-m3",
+  "severity": "minor",
+  "title": "Een PNG die met gAMA zegt dat zij geen sRGB is, wordt gelezen alsof zij dat wel is (alleen bij platen uit een 3D-programma)",
+  "location": "src/kinderboek/engine/plates.py",
+  "owner": "E-REF (ronde 6)",
+  "state_after_gate": "open; staat in bouw/rondes/r6/extra-E-REF.txt punt 2"
+ },
+ {
+  "id": "V2-BEELD-m4",
+  "severity": "minor",
+  "title": "De drempel 24 voor 'veranderd' stond in geen enkele test",
+  "location": "tests/test_coherence_round5a.py",
+  "owner": "lead (ronde 5a)",
+  "state_after_gate": "opgelost bij het samenvoegen van ronde 5a: het getal ligt nu vast in een test"
+ },
+ {
+  "id": "V2-BEELD-m5",
+  "severity": "minor",
+  "title": "Is .env geen UTF-8, dan hangen de bytes van het bestand (met de sleutel) nog aan de fout; de melding zelf is schoon",
+  "location": "src/kinderboek/services/settings.py (read_environment)",
+  "owner": "SV2 (ronde 7)",
+  "state_after_gate": "open; staat in bouw/rondes/r7/extra-SV2.txt punt 4"
+ },
+ {
+  "id": "V2-BEELD-m6",
+  "severity": "minor",
+  "title": "De kostenschatting telt de vaste plaat en het masker niet mee als invoer",
+  "location": "src/kinderboek/services/pricing.py",
+  "owner": "EF (ronde 5)",
+  "state_after_gate": "open; staat in bouw/rondes/r5/extra-EF.txt punt 4c"
+ },
+ {
+  "id": "LEAD5A-M1",
+  "severity": "major",
+  "title": "Drie standaarden van ronde 5a veranderden nog nadat ze al kort op de hoofdtak stonden",
+  "location": "docs/ONTWERP-PRODUCTIE-ENGINE.md §4.7",
+  "owner": "lead (ronde 5a)",
+  "state_after_gate": "bewust aanvaard: geen productie, geen runner, ronde nog open; §4.7 zegt nu wanneer een standaard vastligt, en het staat in het logboek"
+ },
+ {
+  "id": "LEAD5A-M2",
+  "severity": "major",
+  "title": "Een proefkamer of een geschilderd proefbeeld kon als echte kamerplaat of als merkmaster worden vrijgegeven",
+  "location": "src/kinderboek/core/references.py, core/rooms.py",
+  "owner": "lead (ronde 5a)",
+  "state_after_gate": "opgelost: de kern leest ook in het bestand zelf dat het een proefbeeld is, bij het importeren en bij het vrijgeven"
+ },
+ {
+  "id": "LEAD5A-m1",
+  "severity": "minor",
+  "title": "De kern geeft een kamerplaat vrij die de engine daarna niet kan openen (CMYK, doorzichtig, 16 bits, te klein)",
+  "location": "src/kinderboek/core/rooms.py, engine/plates.py",
+  "owner": "E-REF (ronde 6)",
+  "state_after_gate": "open: PLAN_STEP opent elke plaat al één keer met base_image, vóór de eerste betaalde aanroep (aanwijzing 2 van E-REF)"
+ },
+ {
+  "id": "LEAD5A-m9",
+  "severity": "minor",
+  "title": "Niemand weigert een content_box die groter is dan het beeld",
+  "location": "src/kinderboek/services/types.py",
+  "owner": "EF (ronde 5)",
+  "state_after_gate": "open: de gateway telt zo'n antwoord als onbruikbaar (aanwijzing 8 van EF)"
+ },
+ {
+  "id": "LEAD5A-m11",
+  "severity": "minor",
+  "title": "Een antwoord op een vraag die niet gesteld hoorde te worden, mag niet meetellen voor minimum_for_story.any_of",
+  "location": "src/kinderboek/engine/standards/data/intake_contract@1.2.json",
+  "owner": "E-IN (ronde 5)",
+  "state_after_gate": "open: staat in de aanwijzingen van E-IN"
+ },
+ {
+  "id": "LEAD5A-obs",
+  "severity": "minor",
+  "title": "Eén bestand voor twee merkmasters, of voor een master en een kamerplaat, kan met gewone SQL; check_integrity zegt er niets van",
+  "location": "src/kinderboek/core/migrations",
+  "owner": "KERN2 (ronde 7)",
+  "state_after_gate": "open: migratie 0008 (aanwijzing 4 van KERN2)"
+ }
+]

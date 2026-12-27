@@ -7,6 +7,18 @@ productcode in: de software gebruikt niets uit `bouw/`.
 **Bijgewerkt op 26-12-2026.** De eigenaar keurde `docs/STANDAARD-V2.md` goed. Daarom komt er eerst een **ronde 5a**: die
 standaard verwerken. De startopdracht hieronder is vernieuwd; gebruik de oude niet meer.
 
+**Tussenstand van 26-12-2026, 's avonds (cloudsessie).** Ronde 5a wordt nu gebouwd, in de cloud. Is deze sessie gestopt?
+Dan staat alles hier:
+
+- `wt/r5a-std`: pakket V2-STD, onafhankelijk goedgekeurd, nog niet samengevoegd.
+- `wt/r5a-kern-tussenstand`, `wt/r5a-beeld-tussenstand` en `wt/r5a-opm-tussenstand`: reservekopieën van V2-KERN, V2-BEELD en
+  V2-OPM. **Niet gecontroleerd**: eerst laten controleren (`bouw/rondes/r5a/attacks-<ID>.txt`), dan pas samenvoegen. Staat er
+  op `wt/r5a-kern` (enzovoort) een nieuwere commit, dan gaat die voor: die is goedgekeurd.
+- `bouw/rondes/r5a/integratie.txt`: hoe de vier worden samengevoegd, met de wijzigingen van de hoofdsessie.
+- `wt/hoofdsessie-tussenstand`, map `bouw/tijdelijk/`: scripts en teksten van de hoofdsessie, onder andere voor de documentatie na
+  ronde 5a (`docs-5a/`).
+- De opdrachten voor ronde 5 tot en met 8 staan klaar in `bouw/rondes/r5` tot en met `r8`.
+
 - **Deel A** is voor de eigenaar: de pc klaarzetten, in gewone taal.
 - **Deel B** is voor Claude Code op de pc: waar de bouw staat, de vaste werkwijze, en hoe ronde 5 tot en met 8 verder
   gaan.

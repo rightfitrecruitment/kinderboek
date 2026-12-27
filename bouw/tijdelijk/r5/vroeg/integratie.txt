@@ -1,0 +1,43 @@
+Round 5: the production engine gets its gateway, its runner and its first real steps. The design of THIS round is chapter 18 of docs/ONTWERP-PRODUCTIE-ENGINE.md (with §4.8 and §4.9 for the names and §17 for what round 5a built); docs/STANDAARD-V2.md goes before everything. The common note for the builders was bouw/rondes/r5/stand.txt; what each package had to do is in bouw/rondes/r5/<ID>.json and extra-<ID>.txt.
+
+The six packages, in merge order:
+- EF: core/ledger.py (LedgerService), engine/gateway.py, engine/providers.py; small repairs in services/testing.py, types.py, pricing.py, core/production.py and engine/context.py.
+- E-IN: engine/intake.py (IV rules, route), engine/personalization.py (facts, figures, image words), intake_rules@1.2, personalization_rules@0.3.
+- E-STORY1: engine/manuscript.py (fixed form, lock), engine/editorial.py (counting, checks by code, the verdict of the readers), length_profiles@0.2, counting_rule@1.0, manuscript_form@1.0, editorial@1.1.
+- E-VQA: engine/visualqa.py (the 18 questions), visual_checks@1.2, cover_checks@0.2; two mock faults; one key per question in core/qa.py.
+- E-VIS1: engine/storyboard.py, engine/promptcompiler.py, storyboard@0.2, prompt_template@2.0, reference_prompt@0.2, cover_prompt@0.2.
+- O1: orchestrator/runner.py, orchestrator/api.py, core/decisions.py, two points in orchestrator/pipeline.py.
+
+Where the packages started. EF, E-IN, E-VIS1 and O1 were built from branch wt/r5-basis: the first three packages of round 5a, the changes of the lead and the base commit of this round, WITHOUT V2-OPM (the V2 book). E-STORY1 and E-VQA were built from the main branch, with V2-OPM. The four early packages did not need it, but they meet it here for the first time.
+
+What meets here for the first time:
+- ScriptedGateway became as strict as the real gateway in EF (an answer that does not follow request.json_schema is a failed output). The other five were built against the lenient one. A test that turns red because of that has a scripted answer or a schema that is wrong: correct the answer or the schema to what chapter 18 says, never the strictness.
+- Every package was built against a small fake of its neighbours, marked "INTEGRATIE". Replace each of them whose real module now exists: in the tests of the six packages, and the older ones marked "INTEGRATIE (ronde 5, EF)" and "(ronde 5, O1)" in tests/test_production.py, tests/test_production_recovery.py and tests/test_backend_files.py (LedgerService instead of plain SQL; decisions.submit_review instead of the fake). The fakes marked "ronde 6" stay.
+- The V2 book meets the four early packages: submit_review, decide and a release follow the rule "no judgement is a stop" (core.books.review_findings: a printed picture without a newest human verdict, or with 'Aanpassen', stops 'released' and 'final'); engine_version is 6 in a new JobConfig; compile_for_scene and the storyboard work with the demo of the V2 book; the V2_* values of core.taxonomy are the same numbers as in rooms@0.1, storyboard@0.2 and prompt_template@2.0. In their reports these packages name, under not_done, what they could not try.
+- tests/test_interfaces.py: add the six packages to ALWAYS when every name of §4 for them exists (the table PACKAGES already lists them).
+
+Integration edits that are expected from you (small, uncommitted):
+1. tests/test_coherence_round5.py, new, with the REAL modules of all six packages and the real runner and gateway with mock providers:
+   a. Each of the six 'confirmed' families through orchestrator.api.submit_questionnaire and run_job: intake_validate and personalization succeed, then the production stops at story_brief with "stap nog niet gebouwd". The rows: one job, two step runs, their documents with the right basis, provider_calls only for the judgement question, no costs, no events without a label.
+   b. Each of the six 'original' families: needs_input with exactly the questions the profile expects, in Dutch, one per open point; then the confirmed version as intake_version 2: the old job is cancelled or superseded as the design says and the new one runs on.
+   c. Every standard key and check code that one package writes and another reads, both ways: the codes and correction slots in visual_checks@1.2 and cover_checks@0.2 against what storyboard.corrections_for and prompt_template@2.0 know, the slots of prompt_template@2.0 against what compile_scene_prompt fills, the keys of the personalization document against what storyboard, promptcompiler and editorial read, the words of style_profile@0.1 in the prompts.
+   d. corrections_from of E-VQA and corrections_for of E-VIS1 speak the same shape: a rejected proof plate gives corrections, the next prompt contains them, and the third refusal stops.
+   e. The limits that stand in two places agree: 48 words and the text box in editorial and in the layout of V2-OPM (the fit check gives the same verdict as the PDF), at most four figures, the paint zones of rooms@0.1 in storyboard, prompt and mask.
+2. Nothing else, unless a red suite asks for it.
+
+For the independent coherence checker, in particular:
+- Lay chapter 18 (§18.1-§18.7, §18.9, §18.10, §18.13-§18.15, §18.17) next to the merged code, sentence by sentence. A rule that exists twice in the code, with two different words or numbers, is a finding; so is a rule of the design that nobody built and nobody reports as "later".
+- The end-to-end part (design §9.5, row 5, adapted to chapter 18): as in 1a and 1b, but by hand with your own probe, from the command line entry too. Read every question and message as a parent and as the owner would: is it clear what to do? A confirmed family with one required answer taken away gives exactly one question about it. A questionnaire of version 1.1, one without a version and one with a damaged shape are refused at the entrance, with a Dutch message and a logged event.
+- Money, the most important rule of the project: search the merged code for every path that could reach a live provider. Without the switch exactly '1', without a human approver on the newest configuration or without a budget there must be no path, also not through resume, retry, decide, a fallback or a background run. Try it with recording stand-ins for the live adapters. An unknown price stops; an answer whose real cost cannot be calculated keeps the ceiling in every budget.
+- Interrupt the runner at every boundary you can find (before the call, after the answer, after the document, before the step is finished; also with a second runner that takes over an expired lease): nothing is paid or stored twice, and the result is the same as without the interruption.
+- The number of a question (§6.3 point 1): a human retry after refused content really asks again, a retry after a technical fault reuses what was paid.
+- Compile the prompts for the V2 demo book (python -m kinderboek.demo_v2) with the merged storyboard and compiler, as far as the documents exist: READ the prompts as an illustrator would. No story text, no names, no letters asked for, no placeholder left open, the style words literally from the standard, the area named once and the same as in the mask.
+- The rules for a sleeping baby (own empty cot, on its back, sleeping bag, no small toys within reach) in every place where they matter: the storyboard checks, the prompt, the questions of the picture check.
+- Nothing of what round 5a delivered changed by itself: the V2 demo book and the old demo book give the same pages, published standards are byte for byte the same, no migration was touched.
+- Say exactly which hand-overs round 6 still has to make, and which names of chapter 18 round 6 can count on now.
+
+Speed without less testing: pytest-xdist is installed in the main .venv as a help (it is not a dependency of the project). Run every full suite as "nice -n 5 .venv/bin/python -m pytest -q -n 4": the same tests, on four processes, in about 5 minutes. If a test fails, run it once alone without -n; does it pass then, find out why (shared state between tests is a finding too) and report it. Never leave a suite out because it is slow.
+
+Attribution lines for commit messages in this session, also for the messages of the merges themselves. End every message, after an empty line, with literally these two lines:
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Hp8T5Fvu77jrmJcLtexGox

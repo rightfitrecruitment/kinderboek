@@ -1,0 +1,11 @@
+{
+ "DATUM": "27-12-2026",
+ "BASIS": "@@BASIS@@",
+ "SAMENVATTING INTEGRATIE": "(a) rooms@0.1 has a paint zone 'cot' with \"fits\": \"baby\" in hall_nursery / door_open, and RoomZone.fits; (b) in intake_contract@1.2 the looks on a card are required for whoever is in the book (hair colour, hair style, skin tone; for a pet coat and size; glasses and facial hair may stay empty), parent_expected_reaction counts for the minimum of a story, and the English words of 'bird' and 'other' animal no longer say 'small'; (c) a third master VIS-S03 (style, closer), key style_master_close in JobConfig.masters; an older configuration with two masters still loads unchanged with the same fingerprints.; (d) core.filestore.mock_mark(data): a file that says itself that it is a mock (a text field 'mock' in the PNG, as the mock painter and the proof rooms write it) is refused as a room plate and as a master, at import and again at release; (e) in intake_contract@1.2 the choices 'headscarf' and 'bald' of hair_style carry \"hides_hair\": true (then the hair colour is not needed and not painted) and pet_coat has yellow, orange, green, blue and multicolour as well; (f) engine/rooms.py refuses a house without a cot, two cots in one viewpoint and a size on a fixed spot. An independent verifier checked these changes and the base commit of this round before you started.",
+ "WELKE PATCHES NIET MEER SCHOON PASTEN": "@@PATCHES@@",
+ "AANTAL": "@@AANTAL@@",
+ "WAARSCHUWINGEN": "@@WAARSCHUWINGEN@@",
+ "SECONDEN": "@@SECONDEN@@",
+ "SECONDEN2": "@@SECONDEN@@",
+ "PARKED": "@@PARKED@@"
+}

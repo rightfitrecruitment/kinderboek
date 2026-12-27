@@ -1,0 +1,14 @@
+{
+ "round": "5a",
+ "scratch": "/tmp/claude-0/s/145802736819/scratchpad/werk",
+ "main_tree": "/home/user/kinderboek",
+ "venv_python": ".venv/bin/python",
+ "branches": [
+  {"id": "V2-STD", "branch": "wt/r5a-std", "note": "contract 1.2, style_profile, pricing 0.2, families 1.2"},
+  {"id": "V2-KERN", "branch": "wt/r5a-kern", "note": "migration 0007, core/rooms.py, family portrait"},
+  {"id": "V2-BEELD", "branch": "wt/r5a-beeld", "note": "rooms, plates, base picture and mask"},
+  {"id": "V2-OPM", "branch": "wt/r5a-opm", "note": "V2 book, Lab screen, demo_v2, no judgement is a stop"}
+ ],
+ "stand": "READ FIRST, COMPLETELY: /home/user/kinderboek/bouw/rondes/r5a/integratie.txt (the full order for this integration, with the changes of the lead that you make directly after the four merges, what the coherence checker has to look at, how to run the suites in parallel and the exact attribution lines for commit messages). After that docs/STANDAARD-V2.md (it takes precedence over everything older) and chapter 17 of docs/ONTWERP-PRODUCTIE-ENGINE.md.",
+ "reports": "The reports of the builders and of the verifiers are in /tmp/claude-0/s/145802736819/scratchpad/werk/r5a-rapporten.txt. READ THAT FILE COMPLETELY before the first merge: per package what was built, the deviations, the requests for other packages, and the open findings of the verifier."
+}

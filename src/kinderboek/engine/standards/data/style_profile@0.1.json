@@ -1,0 +1,150 @@
+{
+ "key": "style_profile",
+ "version": "0.1",
+ "status": "provisional",
+ "source": "docs/STANDAARD-V2.md deel 2 (stijl, vast stijlblok, vaste maten en scherpte); docs/ONTWERP-PRODUCTIE-ENGINE.md §17.4 en §17.5",
+ "data": {
+  "notes": [
+   "style_block is letterlijk het vaste Engelse stijlblok van Standaard V2 deel 2. Verander er nooit een woord aan: een ander stijlblok is een nieuwe versie van deze standaard.",
+   "style_sentences is dezelfde tekst in zeven zinnen. Met één spatie ertussen zijn ze samen precies style_block.",
+   "Voorstel van de lead: een zin die niet bij het soort beeld of het licht past, laat een beeldopdracht weg (kinds en lights). De standaard zelf geeft alleen het hele blok. De lege linkerkant hoort bij een plaat en bij het gezinsportret: op de kaft zet de code de titel, en een voorbeeld van één ding heeft geen tekstvak. 'Warm daylight' past niet bij een avond.",
+   "masters: de merkmasters met de Noah-platen. Alleen een mens geeft een merkmaster vrij; tot die tijd is er geen vrijgegeven stijlvoorbeeld.",
+   "Of een beeldmodel met dit blok echt deze stijl maakt, is nog niet bewezen."
+  ],
+  "style_block": "Soft, warm watercolour children's picture book illustration with fine coloured-pencil lines. Matte paint, visible paper grain, natural human proportions, rosy cheeks, lively and believable expressions. Warm daylight. Plain cream paper, colour #FDEBD4. The scene fades softly into empty cream paper on the left; the left 30 percent of the image stays completely empty. No text, no letters, no numbers, no signature, no decorative branches or borders. No glossy skin or hair, no heavy hatching, no 3D render look, no photographic look.",
+  "style_block_sha256": "0b3a899e5c4251632ca96b994abcfea0efbd26adcb2771491ad978fe44a61fe9",
+  "kinds": {
+   "plate": "een verhaalplaat over twee pagina's",
+   "portrait": "het gezinsportret",
+   "cover": "de kaft",
+   "object": "een voorbeeld van één ding of figuur"
+  },
+  "lights": {
+   "day": "overdag",
+   "evening": "'s avonds"
+  },
+  "style_sentences": [
+   {
+    "text": "Soft, warm watercolour children's picture book illustration with fine coloured-pencil lines.",
+    "kinds": [
+     "plate",
+     "portrait",
+     "cover",
+     "object"
+    ],
+    "lights": [
+     "day",
+     "evening"
+    ]
+   },
+   {
+    "text": "Matte paint, visible paper grain, natural human proportions, rosy cheeks, lively and believable expressions.",
+    "kinds": [
+     "plate",
+     "portrait",
+     "cover",
+     "object"
+    ],
+    "lights": [
+     "day",
+     "evening"
+    ]
+   },
+   {
+    "text": "Warm daylight.",
+    "kinds": [
+     "plate",
+     "portrait",
+     "cover",
+     "object"
+    ],
+    "lights": [
+     "day"
+    ]
+   },
+   {
+    "text": "Plain cream paper, colour #FDEBD4.",
+    "kinds": [
+     "plate",
+     "portrait",
+     "cover",
+     "object"
+    ],
+    "lights": [
+     "day",
+     "evening"
+    ]
+   },
+   {
+    "text": "The scene fades softly into empty cream paper on the left; the left 30 percent of the image stays completely empty.",
+    "kinds": [
+     "plate",
+     "portrait"
+    ],
+    "lights": [
+     "day",
+     "evening"
+    ]
+   },
+   {
+    "text": "No text, no letters, no numbers, no signature, no decorative branches or borders.",
+    "kinds": [
+     "plate",
+     "portrait",
+     "cover",
+     "object"
+    ],
+    "lights": [
+     "day",
+     "evening"
+    ]
+   },
+   {
+    "text": "No glossy skin or hair, no heavy hatching, no 3D render look, no photographic look.",
+    "kinds": [
+     "plate",
+     "portrait",
+     "cover",
+     "object"
+    ],
+    "lights": [
+     "day",
+     "evening"
+    ]
+   }
+  ],
+  "paper_color": "#FDEBD4",
+  "empty_left_percent": 30,
+  "never": [
+   "letters in beeld",
+   "een takje als versiering",
+   "glans op huid of haar",
+   "zware arcering",
+   "3D-look",
+   "foto-look"
+  ],
+  "masters": {
+   "style_master": "VIS-S02",
+   "layout_master": "VIS-L02"
+  },
+  "examples": [
+   {
+    "example": "Noah, pagina 1",
+    "use": "whole_room",
+    "label": "het voorbeeld voor een hele kamer"
+   },
+   {
+    "example": "Noah, pagina 3",
+    "use": "closer",
+    "label": "het voorbeeld voor dichterbij"
+   }
+  ],
+  "examples_note": "De Noah-platen zijn 1774 x 887 pixels, in druk ongeveer 105 ppi; de drukker vraagt minimaal 150. Ze zijn dus goed als stijlvoorbeeld, maar te klein om te drukken.",
+  "no_longer_examples": [
+   {
+    "example": "Sophie in de keuken",
+    "reason": "Geen stijlmaatstaf meer. Haar verhaal blijft wel gelden."
+   }
+  ]
+ }
+}
